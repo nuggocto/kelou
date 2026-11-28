@@ -125,3 +125,37 @@ Waybar module example:
   "on-click-right": "kelou toggle"
 }
 ```
+
+## TUI
+
+Running `kelou` opens the terminal interface built on `libvaxis` (`src/tui.zig`,
+`src/keymap.zig`, and `src/view.zig`). The TUI is the only command that creates
+the data directory (`$XDG_DATA_HOME/kelou` or `~/.local/share/kelou`) and the
+SQLite database.
+
+Keys in the current build (letter shortcuts are case-insensitive; typing into
+an input keeps the case you type):
+
+- `a`: create a new task and make it Current (refused while focus is active)
+- `e`: rename the Current task in place
+- `x`: delete the Current task
+- `Space`: start focus when idle, expired, or on a break; pause or resume focus
+- `p`: pause or resume the active interval (focus or break)
+- `b`: start a break
+- `s`: stop the active timer
+- `t`: edit focus and break durations in minutes (`Tab` switches fields)
+- `q` or `Ctrl-C`: quit
+
+Because `libvaxis`'s event loop owns terminal reads, the TUI spawns one helper
+thread that polls a shared `inotify` watch on the data directory alongside an
+`eventfd` and a wall-clock-aligned 1-second timeout. The helper thread posts
+`.tick`, `.db_changed`, and `.quit` events into the `libvaxis` loop and is
+woken and joined before exit. On `.db_changed`, the main loop checks
+`PRAGMA data_version` and reloads if changed, so right-clicking Waybar to run
+`kelou toggle` shows up immediately even while paused or idle.
+
+`SIGHUP` and `SIGTERM` (sent when a compositor closes the terminal window) run
+an async-signal-safe handler that writes to the helper thread's `eventfd`. The
+helper thread posts `.quit`, letting the main loop exit through its normal
+`defer`s to leave the alternate screen and restore terminal mode. `vaxis.Panic`
+handles terminal recovery on panics.

@@ -248,3 +248,172 @@ test "kelou status --waybar --watch emits idle then running task JSON" {
         parsed.value.class,
     );
 }
+
+extern "c" fn posix_openpt(flags: c_int) c_int;
+extern "c" fn grantpt(fd: c_int) c_int;
+extern "c" fn unlockpt(fd: c_int) c_int;
+extern "c" fn ptsname(fd: c_int) ?[*:0]const u8;
+
+fn writeAllFd(fd: std.posix.fd_t, bytes: []const u8) !void {
+    var written: usize = 0;
+    while (written < bytes.len) {
+        const rc = std.os.linux.write(fd, bytes[written..].ptr, bytes.len - written);
+        switch (std.os.linux.errno(rc)) {
+            .SUCCESS => written += rc,
+            .INTR => continue,
+            else => return error.WriteFailed,
+        }
+    }
+}
+
+fn waitForPtyText(
+    allocator: std.mem.Allocator,
+    master_fd: std.posix.fd_t,
+    accum: *std.ArrayList(u8),
+    needle: []const u8,
+    timeout_ms: i64,
+) !void {
+    const deadline_ms = kelou.clock.nowMs(std.testing.io) + timeout_ms;
+    var tmp: [2048]u8 = undefined;
+
+    while (std.mem.indexOf(u8, accum.items, needle) == null) {
+        const remaining = deadline_ms - kelou.clock.nowMs(std.testing.io);
+        if (remaining <= 0) return error.Timeout;
+
+        var fds = [_]std.posix.pollfd{.{
+            .fd = master_fd,
+            .events = std.posix.POLL.IN,
+            .revents = 0,
+        }};
+        const ready = try std.posix.poll(&fds, @intCast(remaining));
+        if (ready == 0) return error.Timeout;
+
+        const n = std.posix.read(master_fd, &tmp) catch |err| switch (err) {
+            error.InputOutput => return error.EndOfStream,
+            else => return err,
+        };
+        if (n == 0) return error.EndOfStream;
+        try accum.appendSlice(allocator, tmp[0..n]);
+    }
+}
+
+fn waitChildExit(pid: std.posix.pid_t, timeout_ms: i64) !u32 {
+    const linux = std.os.linux;
+    const deadline_ms = kelou.clock.nowMs(std.testing.io) + timeout_ms;
+    var status: i32 = 0;
+
+    while (true) {
+        const rc = linux.waitpid(pid, &status, linux.W.NOHANG);
+        if (linux.errno(rc) == .SUCCESS and rc == @as(usize, @intCast(pid))) {
+            return @bitCast(status);
+        }
+        if (kelou.clock.nowMs(std.testing.io) >= deadline_ms) return error.Timeout;
+        _ = try std.posix.poll(&.{}, 20);
+    }
+}
+
+test "kelou TUI under PTY adds task, starts focus, agrees with status, quits on Q" {
+    const linux = std.os.linux;
+    const allocator = std.testing.allocator;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(data_home);
+
+    const open_flags: c_int = @bitCast(linux.O{ .ACCMODE = .RDWR, .NOCTTY = true });
+    const master_raw = posix_openpt(open_flags);
+    if (master_raw < 0) return error.OpenPtyFailed;
+    const master_fd: std.posix.fd_t = master_raw;
+    defer _ = linux.close(master_fd);
+
+    if (grantpt(master_fd) != 0 or unlockpt(master_fd) != 0) return error.OpenPtyFailed;
+    const slave_name = ptsname(master_fd) orelse return error.OpenPtyFailed;
+
+    const slave_rc = linux.open(slave_name, .{ .ACCMODE = .RDWR, .NOCTTY = true }, 0);
+    if (linux.errno(slave_rc) != .SUCCESS) return error.OpenPtyFailed;
+    const slave_fd: std.posix.fd_t = @intCast(slave_rc);
+
+    var ws: std.posix.winsize = .{ .row = 24, .col = 80, .xpixel = 0, .ypixel = 0 };
+    _ = linux.ioctl(slave_fd, linux.T.IOCSWINSZ, @intFromPtr(&ws));
+
+    const bin_z = try allocator.dupeSentinel(u8, test_options.kelou_bin, 0);
+    defer allocator.free(bin_z);
+    const xdg_env = try std.fmt.allocPrintSentinel(
+        allocator,
+        "XDG_DATA_HOME={s}",
+        .{data_home},
+        0,
+    );
+    defer allocator.free(xdg_env);
+    const home_env = try std.fmt.allocPrintSentinel(allocator, "HOME={s}", .{data_home}, 0);
+    defer allocator.free(home_env);
+    const term_env: [:0]const u8 = "TERM=xterm-256color";
+
+    const argv = [_:null]?[*:0]const u8{bin_z.ptr};
+    const envp = [_:null]?[*:0]const u8{ xdg_env.ptr, home_env.ptr, term_env.ptr };
+
+    const fork_rc = linux.fork();
+    if (linux.errno(fork_rc) != .SUCCESS) {
+        _ = linux.close(slave_fd);
+        return error.ForkFailed;
+    }
+
+    if (fork_rc == 0) {
+        _ = linux.close(master_fd);
+        _ = linux.setsid();
+        _ = linux.ioctl(slave_fd, linux.T.IOCSCTTY, 0);
+        _ = linux.dup2(slave_fd, 0);
+        _ = linux.dup2(slave_fd, 1);
+        _ = linux.dup2(slave_fd, 2);
+        if (slave_fd > 2) _ = linux.close(slave_fd);
+        _ = linux.execve(bin_z.ptr, &argv, &envp);
+        linux.exit_group(127);
+    }
+
+    _ = linux.close(slave_fd);
+    var child_pid: std.posix.pid_t = @intCast(fork_rc);
+    defer if (child_pid > 0) {
+        _ = linux.kill(child_pid, std.posix.SIG.KILL);
+        var reap_status: i32 = 0;
+        _ = linux.waitpid(child_pid, &reap_status, 0);
+    };
+
+    var output: std.ArrayList(u8) = .empty;
+    defer output.deinit(allocator);
+
+    try waitForPtyText(allocator, master_fd, &output, "No current task", 3_000);
+
+    try writeAllFd(master_fd, "a");
+    try waitForPtyText(allocator, master_fd, &output, "New task", 3_000);
+
+    try writeAllFd(master_fd, "Ship the TUI\r");
+    try waitForPtyText(allocator, master_fd, &output, "Ship the TUI", 3_000);
+
+    try writeAllFd(master_fd, " ");
+    try waitForPtyText(allocator, master_fd, &output, "Focus  ", 3_000);
+
+    // Confirm `kelou status` sees the live running focus interval.
+    {
+        const res = try runKelou(allocator, data_home, &.{"status"});
+        defer allocator.free(res.stdout);
+        defer allocator.free(res.stderr);
+
+        try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, res.term);
+        try std.testing.expectEqualStrings("", res.stderr);
+
+        const suffix = " · Ship the TUI\n";
+        try std.testing.expect(std.mem.endsWith(u8, res.stdout, suffix));
+        const time_prefix = res.stdout[0 .. res.stdout.len - suffix.len];
+        try std.testing.expect(isMmSs(time_prefix));
+    }
+
+    // Capital Q must quit cleanly with exit 0 (case-insensitive shortcut rule).
+    try writeAllFd(master_fd, "Q");
+    const exit_status = try waitChildExit(child_pid, 3_000);
+    child_pid = 0;
+
+    try std.testing.expect(linux.W.IFEXITED(exit_status));
+    try std.testing.expectEqual(@as(u8, 0), linux.W.EXITSTATUS(exit_status));
+}
