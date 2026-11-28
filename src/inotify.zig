@@ -1,6 +1,14 @@
 const std = @import("std");
 const linux = std.os.linux;
 
+pub const db_filename = "kelou.db";
+pub const journal_filename = "kelou.db-journal";
+
+pub fn isDatabaseFile(name: []const u8) bool {
+    return std.mem.eql(u8, name, db_filename) or
+        std.mem.eql(u8, name, journal_filename);
+}
+
 pub const EventKind = enum {
     modified,
     created,
@@ -103,7 +111,7 @@ pub const DirWatcher = struct {
             self.event_pos += step;
 
             if (ev.mask & (linux.IN.DELETE_SELF | linux.IN.MOVE_SELF) != 0) {
-                return .{ .name = "kelou.db", .kind = .deleted };
+                return .{ .name = db_filename, .kind = .deleted };
             }
 
             const name = ev.getName() orelse continue;

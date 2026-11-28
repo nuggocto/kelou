@@ -8,8 +8,8 @@ const timer_mod = @import("timer.zig");
 const transition = @import("transition.zig");
 const waybar = @import("waybar.zig");
 
-const db_filename = "kelou.db";
-const journal_filename = "kelou.db-journal";
+const db_filename = inotify.db_filename;
+const journal_filename = inotify.journal_filename;
 const poll_interval_ms: u32 = 1_000;
 
 pub const EventKind = inotify.EventKind;

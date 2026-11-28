@@ -32,8 +32,6 @@ const DurationField = enum {
 };
 
 const query_timeout = std.Io.Duration.fromMilliseconds(250);
-const db_filename = "kelou.db";
-const journal_filename = "kelou.db-journal";
 
 /// Global eventfd descriptor written by SIGHUP/SIGTERM handlers (async-signal-safe).
 var signal_event_fd: std.atomic.Value(i32) = .init(-1);
@@ -116,9 +114,7 @@ fn helperThreadMain(ctx: *HelperContext) void {
         if (nfds == 2 and fds[1].revents & std.posix.POLL.IN != 0) {
             var saw_db_event = false;
             while (watcher.readEvents() catch null) |ev| {
-                if (std.mem.eql(u8, ev.name, db_filename) or
-                    std.mem.eql(u8, ev.name, journal_filename))
-                {
+                if (inotify.isDatabaseFile(ev.name)) {
                     saw_db_event = true;
                 }
             }
@@ -564,6 +560,7 @@ fn draw(vx: *vaxis.Vaxis, app: *AppState) void {
                     .width = field_width,
                     .height = 1,
                 });
+                // Draw the active field last so libvaxis places the terminal cursor in it.
                 if (app.duration_field == .focus) {
                     app.rest_input.draw(rest_win);
                     app.focus_input.draw(focus_win);
@@ -607,13 +604,14 @@ fn titleErrorMessage(err: task.TitleError) []const u8 {
 
 fn storeErrorMessage(err: store.Error) []const u8 {
     return switch (err) {
+        error.Empty,
+        error.TooLong,
+        error.ControlChar,
+        error.InvalidUtf8,
+        => |title_err| titleErrorMessage(title_err),
         error.Busy => "Database is busy; try again",
         error.SchemaTooNew => "This kelou is older than the database",
         error.Corrupt, error.CorruptState => "Database is damaged",
-        error.Empty => "Title cannot be empty",
-        error.TooLong => "Title must be at most 256 bytes",
-        error.ControlChar => "Title cannot contain control characters",
-        error.InvalidUtf8 => "Title must be valid UTF-8",
         else => "Database error",
     };
 }
