@@ -33,6 +33,7 @@ const WatchState = struct {
     watching: bool = false,
     last_data_version: ?i64 = null,
     cached: ?CachedState = null,
+    last_rendered_state: ?timer_mod.State = null,
     retry_poll: bool = false,
     last_line_buf: [waybar.max_line_bytes]u8 = undefined,
     last_line_len: usize = 0,
@@ -45,6 +46,7 @@ const WatchState = struct {
         }
         self.last_data_version = null;
         self.cached = null;
+        self.last_rendered_state = null;
     }
 };
 
@@ -110,6 +112,12 @@ fn nextTimeoutMs(state: *const WatchState, now_ms: i64) ?u32 {
 
     const cached = state.cached orelse return poll_interval_ms;
     const current = timer_mod.stateAt(cached.snapshot.timer, now_ms);
+    // Only allow an indefinite wait once the emitted display matches the current
+    // state; if a deadline crossed after render or during an ignored event, wake
+    // immediately to emit Time's up / Break over.
+    if (state.last_rendered_state != current) {
+        return 0;
+    }
     return switch (current) {
         .focus_running, .rest_running => blk: {
             const rem_in_sec = @mod(now_ms, 1_000);
@@ -126,6 +134,12 @@ fn refresh(
     db_path: [:0]const u8,
     dir_path: [:0]const u8,
 ) !void {
+    // Without an inotify watch, unlink or atomic rename would not notify us,
+    // so close and reopen by path on each fallback poll.
+    if (state.db != null and !state.watching) {
+        state.closeDb();
+    }
+
     if (state.db == null) {
         const exists = platform.fileExists(db_path) catch {
             state.retry_poll = true;
@@ -152,10 +166,6 @@ fn refresh(
         } else |_| {
             state.watching = false;
         }
-    } else if (!state.watching) {
-        if (platform.watchDir(dir_path)) |_| {
-            state.watching = true;
-        } else |_| {}
     }
 
     const version = state.db.?.dataVersion() catch |err| {
@@ -263,6 +273,7 @@ fn renderAndEmit(
     // waybar.max_line_bytes is sized for the worst-case escaped bar text and tooltip.
     const line = waybar.formatLine(&line_buf, display, tooltip) catch unreachable;
     try emitIfChanged(Platform, state, platform, line);
+    state.last_rendered_state = timer_state;
 }
 
 fn emitIdle(
@@ -276,6 +287,7 @@ fn emitIdle(
     // waybar.max_line_bytes is sized for the worst-case escaped bar text and tooltip.
     const line = waybar.formatLine(&line_buf, display, "") catch unreachable;
     try emitIfChanged(Platform, state, platform, line);
+    state.last_rendered_state = null;
 }
 
 fn emitError(
@@ -288,6 +300,7 @@ fn emitError(
     // waybar.max_line_bytes is sized for the worst-case escaped error text and tooltip.
     const line = waybar.formatError(&line_buf, reason) catch unreachable;
     try emitIfChanged(Platform, state, platform, line);
+    state.last_rendered_state = null;
 }
 
 fn emitIfChanged(
@@ -313,6 +326,10 @@ const CallbackFn = *const fn (ctx: *anyopaque) anyerror!void;
 const ScriptAction = union(enum) {
     tick: i64,
     event: FsEvent,
+    tick_event: struct {
+        advance_ms: i64,
+        event: FsEvent,
+    },
     callback: CallbackFn,
     callback_event: struct {
         cb: CallbackFn,
@@ -334,6 +351,8 @@ const ExpectTimeout = union(enum) {
 const SimPlatform = struct {
     allocator: std.mem.Allocator,
     now_ms: i64,
+    now_ms_sequence: ?[]const i64 = null,
+    now_ms_index: usize = 0,
     busy_timeout_ms: c_int = 20,
     steps: []const ScriptStep,
     step_index: usize = 0,
@@ -341,6 +360,7 @@ const SimPlatform = struct {
     wait_calls: usize = 0,
     open_count: usize = 0,
     watch_dir_count: usize = 0,
+    fail_watch_dir: bool = false,
     callback_ctx: ?*anyopaque = null,
     fail_write_after: ?usize = null,
     lines: std.ArrayList([]u8) = .empty,
@@ -355,6 +375,11 @@ const SimPlatform = struct {
     }
 
     pub fn nowMs(self: *SimPlatform) i64 {
+        if (self.now_ms_sequence) |seq| {
+            const idx = @min(self.now_ms_index, seq.len - 1);
+            if (self.now_ms_index < seq.len) self.now_ms_index += 1;
+            return seq[idx];
+        }
         return self.now_ms;
     }
 
@@ -377,6 +402,7 @@ const SimPlatform = struct {
 
     pub fn watchDir(self: *SimPlatform, _: [:0]const u8) !void {
         self.watch_dir_count += 1;
+        if (self.fail_watch_dir) return error.InotifyUnavailable;
     }
 
     pub fn wait(self: *SimPlatform, timeout_ms: ?u32) !?FsEvent {
@@ -398,6 +424,10 @@ const SimPlatform = struct {
                 return null;
             },
             .event => |ev| return ev,
+            .tick_event => |te| {
+                self.now_ms += te.advance_ms;
+                return te.event;
+            },
             .callback => |cb| {
                 try cb(self.callback_ctx.?);
                 return null;
@@ -897,6 +927,220 @@ test "watcher treats empty unmigrated file as idle then picks up migrated db" {
     );
     try std.testing.expectEqualStrings(
         "{\"text\":\"25:00 · First launch\",\"tooltip\":\"First launch\"," ++
+            "\"class\":[\"focus\",\"running\"]}\n",
+        plat.lines.items[1],
+    );
+}
+
+test "watcher emits Time's up when clock crosses deadline between render and timeout" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const db_path = try test_support.dbPath(allocator, &tmp, db_filename);
+    defer allocator.free(db_path);
+    const dir_path = try test_support.dbPath(allocator, &tmp, ".");
+    defer allocator.free(dir_path);
+
+    const start_ms: i64 = 1_700_000_000_000;
+    const deadline_ms = start_ms + timer_mod.Durations.defaults.focus_ms;
+    try createRunningDb(db_path, "Deadline race", start_ms);
+
+    const times = [_]i64{
+        deadline_ms - 500, // initial render sees focus_running
+        deadline_ms + 100, // nextTimeoutMs sees focus_expired -> must return 0
+        deadline_ms + 100, // second render emits Time's up
+        deadline_ms + 100, // nextTimeoutMs now matches rendered state -> null
+    };
+    const steps = [_]ScriptStep{
+        .{ .expect_timeout = .{ .exact = 0 }, .action = .{ .tick = 0 } },
+        .{ .expect_timeout = .none, .action = .stop },
+    };
+
+    var plat: SimPlatform = .{
+        .allocator = allocator,
+        .now_ms = start_ms,
+        .now_ms_sequence = &times,
+        .steps = &steps,
+    };
+    defer plat.deinit();
+
+    try std.testing.expectError(
+        error.EndOfScript,
+        run(SimPlatform, &plat, db_path, dir_path),
+    );
+    try std.testing.expectEqual(@as(usize, 2), plat.lines.items.len);
+    try std.testing.expectEqualStrings(
+        "{\"text\":\"00:01 · Deadline race\",\"tooltip\":\"Deadline race\"," ++
+            "\"class\":[\"focus\",\"running\"]}\n",
+        plat.lines.items[0],
+    );
+    try std.testing.expectEqualStrings(
+        "{\"text\":\"Time's up · Deadline race\",\"tooltip\":\"Deadline race\"," ++
+            "\"class\":[\"focus\",\"expired\"]}\n",
+        plat.lines.items[1],
+    );
+}
+
+test "watcher emits Time's up when an ignored event arrives after deadline" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const db_path = try test_support.dbPath(allocator, &tmp, db_filename);
+    defer allocator.free(db_path);
+    const dir_path = try test_support.dbPath(allocator, &tmp, ".");
+    defer allocator.free(dir_path);
+
+    const start_ms: i64 = 1_700_000_000_000;
+    const deadline_ms = start_ms + timer_mod.Durations.defaults.focus_ms;
+    try createRunningDb(db_path, "Ignored event race", start_ms);
+
+    const steps = [_]ScriptStep{
+        .{ .expect_timeout = .{ .exact = 500 }, .action = .{ .tick_event = .{
+            .advance_ms = 700,
+            .event = .{ .name = "unrelated.tmp", .kind = .modified },
+        } } },
+        .{ .expect_timeout = .{ .exact = 0 }, .action = .{ .tick = 0 } },
+        .{ .expect_timeout = .none, .action = .stop },
+    };
+
+    var plat: SimPlatform = .{
+        .allocator = allocator,
+        .now_ms = deadline_ms - 500,
+        .steps = &steps,
+    };
+    defer plat.deinit();
+
+    try std.testing.expectError(
+        error.EndOfScript,
+        run(SimPlatform, &plat, db_path, dir_path),
+    );
+    try std.testing.expectEqual(@as(usize, 2), plat.lines.items.len);
+    try std.testing.expectEqualStrings(
+        "{\"text\":\"00:01 · Ignored event race\",\"tooltip\":\"Ignored event race\"," ++
+            "\"class\":[\"focus\",\"running\"]}\n",
+        plat.lines.items[0],
+    );
+    try std.testing.expectEqualStrings(
+        "{\"text\":\"Time's up · Ignored event race\",\"tooltip\":\"Ignored event race\"," ++
+            "\"class\":[\"focus\",\"expired\"]}\n",
+        plat.lines.items[1],
+    );
+}
+
+test "open watcher detects user_version upgrade on next change and emits error" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const db_path = try test_support.dbPath(allocator, &tmp, db_filename);
+    defer allocator.free(db_path);
+    const dir_path = try test_support.dbPath(allocator, &tmp, ".");
+    defer allocator.free(dir_path);
+
+    const start_ms: i64 = 1_700_000_000_000;
+    try createRunningDb(db_path, "Live upgrade", start_ms);
+
+    const Ctx = struct {
+        path: [:0]const u8,
+        fn upgradeSchema(ptr: *anyopaque) anyerror!void {
+            const c: *@This() = @ptrCast(@alignCast(ptr));
+            var raw = try @import("sqlite.zig").Db.open(c.path, .read_write);
+            defer raw.close();
+            try raw.exec("PRAGMA user_version = 2;");
+        }
+    };
+    var ctx: Ctx = .{ .path = db_path };
+
+    const steps = [_]ScriptStep{
+        .{ .action = .{ .callback_event = .{
+            .cb = Ctx.upgradeSchema,
+            .event = .{ .name = journal_filename, .kind = .deleted },
+        } } },
+        .{ .expect_timeout = .{ .exact = 1_000 }, .action = .stop },
+    };
+
+    var plat: SimPlatform = .{
+        .allocator = allocator,
+        .now_ms = start_ms,
+        .steps = &steps,
+        .callback_ctx = &ctx,
+    };
+    defer plat.deinit();
+
+    try std.testing.expectError(
+        error.EndOfScript,
+        run(SimPlatform, &plat, db_path, dir_path),
+    );
+    try std.testing.expectEqual(@as(usize, 2), plat.lines.items.len);
+    try std.testing.expectEqualStrings(
+        "{\"text\":\"25:00 · Live upgrade\",\"tooltip\":\"Live upgrade\"," ++
+            "\"class\":[\"focus\",\"running\"]}\n",
+        plat.lines.items[0],
+    );
+    try std.testing.expectEqualStrings(
+        "{\"text\":\"Kelou: binary is out of date\"," ++
+            "\"tooltip\":\"binary is out of date\"," ++
+            "\"class\":[\"error\"]}\n",
+        plat.lines.items[1],
+    );
+}
+
+test "inotify fallback reopens replaced database on poll" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const db_path = try test_support.dbPath(allocator, &tmp, db_filename);
+    defer allocator.free(db_path);
+    const alt_path = try test_support.dbPath(allocator, &tmp, "replacement.db");
+    defer allocator.free(alt_path);
+    const dir_path = try test_support.dbPath(allocator, &tmp, ".");
+    defer allocator.free(dir_path);
+
+    const start_ms: i64 = 1_700_000_000_000;
+    try createRunningDb(db_path, "Before swap", start_ms);
+
+    const Ctx = struct {
+        dir: std.Io.Dir,
+        alt_path: [:0]const u8,
+        start_ms: i64,
+        fn replaceDb(ptr: *anyopaque) anyerror!void {
+            const c: *@This() = @ptrCast(@alignCast(ptr));
+            try createRunningDb(c.alt_path, "After swap", c.start_ms);
+            try c.dir.rename("replacement.db", c.dir, db_filename, std.testing.io);
+        }
+    };
+    var ctx: Ctx = .{ .dir = tmp.dir, .alt_path = alt_path, .start_ms = start_ms };
+
+    const steps = [_]ScriptStep{
+        .{ .expect_timeout = .{ .exact = 1_000 }, .action = .{ .callback = Ctx.replaceDb } },
+        .{ .expect_timeout = .{ .exact = 1_000 }, .action = .stop },
+    };
+
+    var plat: SimPlatform = .{
+        .allocator = allocator,
+        .now_ms = start_ms,
+        .steps = &steps,
+        .fail_watch_dir = true,
+        .callback_ctx = &ctx,
+    };
+    defer plat.deinit();
+
+    try std.testing.expectError(
+        error.EndOfScript,
+        run(SimPlatform, &plat, db_path, dir_path),
+    );
+    try std.testing.expectEqual(@as(usize, 2), plat.open_count);
+    try std.testing.expectEqual(@as(usize, 2), plat.lines.items.len);
+    try std.testing.expectEqualStrings(
+        "{\"text\":\"25:00 · Before swap\",\"tooltip\":\"Before swap\"," ++
+            "\"class\":[\"focus\",\"running\"]}\n",
+        plat.lines.items[0],
+    );
+    try std.testing.expectEqualStrings(
+        "{\"text\":\"25:00 · After swap\",\"tooltip\":\"After swap\"," ++
             "\"class\":[\"focus\",\"running\"]}\n",
         plat.lines.items[1],
     );

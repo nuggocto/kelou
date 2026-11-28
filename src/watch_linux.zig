@@ -57,20 +57,36 @@ pub const LinuxPlatform = struct {
         else
             -1;
 
-        const fd = self.watcher.fileDescriptor() orelse {
-            _ = try std.posix.poll(&.{}, poll_timeout);
-            return null;
-        };
-
-        var fds = [_]std.posix.pollfd{.{
-            .fd = fd,
-            .events = std.posix.POLL.IN,
+        var fds: [2]std.posix.pollfd = undefined;
+        // Poll stdout with events = 0 so the kernel delivers POLLERR/POLLHUP
+        // when Waybar closes its read end, even while idle or paused.
+        fds[0] = .{
+            .fd = std.Io.File.stdout().handle,
+            .events = 0,
             .revents = 0,
-        }};
-        const ready = try std.posix.poll(&fds, poll_timeout);
+        };
+        var nfds: usize = 1;
+        if (self.watcher.fileDescriptor()) |fd| {
+            fds[1] = .{
+                .fd = fd,
+                .events = std.posix.POLL.IN,
+                .revents = 0,
+            };
+            nfds = 2;
+        }
+
+        const ready = try std.posix.poll(fds[0..nfds], poll_timeout);
         if (ready == 0) return null;
 
-        return self.watcher.readEvents();
+        const pipe_closed = std.posix.POLL.ERR | std.posix.POLL.HUP | std.posix.POLL.NVAL;
+        if (fds[0].revents & pipe_closed != 0) {
+            return error.BrokenPipe;
+        }
+
+        if (nfds == 2 and fds[1].revents & std.posix.POLL.IN != 0) {
+            return self.watcher.readEvents();
+        }
+        return null;
     }
 
     pub fn writeLine(self: *LinuxPlatform, bytes: []const u8) !void {
