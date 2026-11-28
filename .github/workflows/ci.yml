@@ -36,14 +36,6 @@ jobs:
       - name: Check format
         run: zig fmt --check build.zig build.zig.zon src tests
 
-      - name: Fetch
-        run: |
-          lscpu | grep -E 'Model name|CPU\(s\):' || true
-          zig build --fetch=all
-
-      - name: Configure
-        run: zig build --help > /dev/null
-
       - name: Test (safe)
         run: zig build test -Doptimize=safe --summary all
 
