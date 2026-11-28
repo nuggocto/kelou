@@ -102,8 +102,11 @@ Zig through these mise tasks or `mise exec -- zig …`.
 - Build: `mise run build`
 - Release build: `mise run release`
 - Install locally: `mise run install`
-- CI: GitHub Actions runs `fmt`, `test`, and `release` on every PR; a PR is
-  only mergeable when CI is green.
+- CI: GitHub Actions uses `mlugg/setup-zig` (which reads the Zig version from
+  `build.zig.zon`) to run format, debug and safe tests, and the release build
+  on every PR; a PR is only mergeable when CI is green. `mise` is for local
+  work only, and `mise.toml` and `build.zig.zon` must name the same Zig
+  version.
 
 - Run the checks relevant to the change.
 - Report which checks passed, failed, or were not run.

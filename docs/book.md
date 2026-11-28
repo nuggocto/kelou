@@ -16,9 +16,11 @@ mise run test
 the test suite in both `debug` and `safe` optimize modes. Use
 `mise run release` to build a stripped `safe` binary (`-Dstrip=false` keeps
 debug info), `mise run install` to install `kelou` into `~/.local/bin`, and
-`mise run fmt` to check formatting. GitHub Actions runs formatting, the debug
-and safe test suites, and the release build on every pull request and push to
-`shrek`.
+`mise run fmt` to check formatting. GitHub Actions uses `mlugg/setup-zig`
+(reading the Zig version from `build.zig.zon`) to run formatting, debug and
+safe tests, and the release build on every pull request and push to `shrek`;
+`mise` is for local work only, and `mise.toml` and `build.zig.zon` must name
+the same Zig version.
 
 ## Timer core
 
