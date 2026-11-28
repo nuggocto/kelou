@@ -73,6 +73,13 @@ pub const LocalTime = struct {
 
 const system_sentinel: u8 = 0;
 
+pub const CivilDate = struct {
+    year: i32,
+    month: u8,
+    day: u8,
+    weekday: u8, // 0 = Sunday .. 6 = Saturday
+};
+
 /// Days from 1970-01-01 to the proleptic Gregorian date `(year, month, day)`,
 /// with `month` in 1..12 and `day` in 1..31 (Howard Hinnant's algorithm).
 pub fn daysFromCivil(year: i32, month: u8, day: u8) i64 {
@@ -86,6 +93,23 @@ pub fn daysFromCivil(year: i32, month: u8, day: u8) i64 {
     const doy: u64 = (153 * (if (m > 2) m - 3 else m + 9) + 2) / 5 + day - 1;
     const doe: u64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     return era * 146097 + @as(i64, @intCast(doe)) - 719468;
+}
+
+/// Inverse of `daysFromCivil`: proleptic Gregorian date and weekday for
+/// `day_number` days since 1970-01-01 (which was a Thursday).
+pub fn civilFromDays(day_number: i64) CivilDate {
+    const z = day_number + 719468;
+    const era: i64 = @divFloor(z, 146097);
+    const doe: u64 = @intCast(z - era * 146097);
+    const yoe: u64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const y: i64 = @as(i64, @intCast(yoe)) + era * 400;
+    const doy: u64 = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const mp: u64 = (5 * doy + 2) / 153;
+    const d: u8 = @intCast(doy - (153 * mp + 2) / 5 + 1);
+    const m: u8 = @intCast(if (mp < 10) mp + 3 else mp - 9);
+    const year: i32 = @intCast(y + @as(i64, @intFromBool(m <= 2)));
+    const weekday: u8 = @intCast(@mod(day_number + 4, 7));
+    return .{ .year = year, .month = m, .day = d, .weekday = weekday };
 }
 
 fn localTm(now_ms: i64) Tm {
@@ -190,18 +214,25 @@ fn utcMs(year: i32, month: u8, day: u8, hour: u8, min: u8) i64 {
         @as(i64, min) * ms_per_minute;
 }
 
-test "daysFromCivil matches known Gregorian dates and leap days" {
-    const Case = struct { i32, u8, u8, i64 };
+test "daysFromCivil and civilFromDays match known Gregorian dates and leap days" {
+    const Case = struct { i32, u8, u8, i64, u8 };
     const cases = [_]Case{
-        .{ 1969, 12, 31, -1 },
-        .{ 1970, 1, 1, 0 },
-        .{ 2000, 2, 29, 11016 },
-        .{ 2000, 3, 1, 11017 },
-        .{ 2024, 2, 29, 19782 },
-        .{ 2026, 11, 28, 20785 },
+        .{ 1969, 12, 31, -1, 3 },
+        .{ 1970, 1, 1, 0, 4 },
+        .{ 2000, 2, 29, 11016, 2 },
+        .{ 2000, 3, 1, 11017, 3 },
+        .{ 2024, 2, 29, 19782, 4 },
+        .{ 2026, 11, 28, 20785, 6 },
     };
     for (cases) |c| {
         try std.testing.expectEqual(c[3], daysFromCivil(c[0], c[1], c[2]));
+        const civil = civilFromDays(c[3]);
+        try std.testing.expectEqual(CivilDate{
+            .year = c[0],
+            .month = c[1],
+            .day = c[2],
+            .weekday = c[4],
+        }, civil);
     }
 }
 

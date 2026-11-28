@@ -179,6 +179,8 @@ an input keeps the case you type):
 - `x`: ask `Delete "<title>"? y/n`; only `y` deletes, any other key cancels
 - `n`: open the notes view for the selected task (`j`/`k` move, `a` add, `e`
   edit, `x` delete with `y/n`, `Esc`/`q` back)
+- `h`: open History (tasks completed before today, grouped by local day;
+  `j`/`k` move, `Enter` reopen into Todo, `Esc`/`q` back)
 - `Space`: start focus when idle, expired, or on a break; pause or resume focus
 - `p`: pause or resume the active interval (focus or break)
 - `b`: start a break
@@ -193,6 +195,13 @@ visible), and **Done today** (completed since local midnight via
 `localtime.LocalTime.system`, up to 100 items). Todo and Done today are loaded
 into a per-reload arena that resets on every refresh, and selection stays on the
 same task id across reloads (clamping if that task disappears).
+
+History (`h`) loads up to 300 tasks completed before local midnight
+(`Store.listCompletedBetween(0, todayStart, 300)`) into its own per-reload
+arena and groups them by local day in `src/view.zig` (newest day first, with
+day headings like `Fri 27 Nov`, adding the year for other years). When the
+limit is reached, it displays `Showing the latest 300`. Pressing `Enter`
+reopens the selected task via `Store.reopenTask` so it returns to Todo.
 
 Adding or editing a note writes to a `0600` temp file in `$XDG_RUNTIME_DIR` (or
 `/tmp`), suspends `libvaxis` and restores cooked mode, runs `$VISUAL` (then
