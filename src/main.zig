@@ -6,6 +6,8 @@ const vaxis = @import("vaxis");
 pub const cli = @import("cli.zig");
 pub const clock = @import("clock.zig");
 pub const commands = @import("commands.zig");
+pub const inotify = @import("inotify.zig");
+pub const keymap = @import("keymap.zig");
 pub const paths = @import("paths.zig");
 pub const sqlite = @import("sqlite.zig");
 pub const store = @import("store.zig");
@@ -14,6 +16,7 @@ pub const test_support = @import("test_support.zig");
 pub const timer = @import("timer.zig");
 pub const transition = @import("transition.zig");
 pub const bar = @import("bar.zig");
+pub const view = @import("view.zig");
 pub const watch = @import("watch.zig");
 pub const watch_linux = @import("watch_linux.zig");
 pub const waybar = @import("waybar.zig");
@@ -47,10 +50,7 @@ pub fn main(init: std.process.Init) !u8 {
     };
 
     switch (command) {
-        .tui => {
-            try tui.run(init.io, allocator, init.environ_map);
-            return 0;
-        },
+        .tui => return runTui(init.io, allocator, init.environ_map),
         .version => {
             try printVersion(init.io);
             return 0;
@@ -59,6 +59,28 @@ pub fn main(init: std.process.Init) !u8 {
         .toggle => return runDbCommand(init.io, init.environ_map, .toggle),
         .status_watch => return runWatch(init.io, init.environ_map),
     }
+}
+
+fn runTui(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    environ_map: *std.process.Environ.Map,
+) !u8 {
+    var dir_buf: [paths.max_path_bytes]u8 = undefined;
+    var db_buf: [paths.max_path_bytes]u8 = undefined;
+    const env = pathsEnv(environ_map);
+
+    const dir_path = paths.dataDir(&dir_buf, env) catch |err| {
+        reportPathError(io, err);
+        return 1;
+    };
+    const db_path = paths.databasePath(&db_buf, env) catch |err| {
+        reportPathError(io, err);
+        return 1;
+    };
+
+    try tui.run(io, allocator, environ_map, dir_path, db_path);
+    return 0;
 }
 
 fn runWatch(io: std.Io, environ_map: *const std.process.Environ.Map) u8 {
@@ -173,6 +195,7 @@ fn writeStderr(io: std.Io, message: []const u8) !void {
 test {
     _ = cli;
     _ = commands;
+    _ = keymap;
     _ = paths;
     _ = sqlite;
     _ = timer;
@@ -180,6 +203,7 @@ test {
     _ = bar;
     _ = task;
     _ = store;
+    _ = view;
     _ = waybar;
     _ = watch;
 }

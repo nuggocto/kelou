@@ -135,6 +135,7 @@ const sql_update_snapshot =
 ;
 
 const sql_insert_task = "INSERT INTO tasks (title) VALUES (?1) RETURNING id;";
+const sql_rename_task = "UPDATE tasks SET title = ?1 WHERE id = ?2;";
 const sql_delete_task = "DELETE FROM tasks WHERE id = ?1;";
 const sql_update_durations =
     "UPDATE state SET focus_minutes = ?1, rest_minutes = ?2 WHERE id = 1;";
@@ -282,6 +283,24 @@ pub const Store = struct {
 
         try tx.commit();
         return task_id;
+    }
+
+    pub fn renameTask(self: *Store, task_id: TaskId, raw_title: []const u8) Error!void {
+        const title = try task.validateTitle(raw_title);
+
+        var tx = try Transaction.begin(&self.db);
+        defer tx.rollbackUnlessCommitted();
+
+        {
+            var stmt = try self.db.prepare(sql_rename_task);
+            defer stmt.finalize();
+
+            try stmt.bindText(1, title);
+            try stmt.bindInt64(2, @backingInt(task_id));
+            if (try stmt.step() != .done) return error.SqliteFailed;
+        }
+
+        try tx.commit();
     }
 
     pub fn setDurations(self: *Store, durations: Durations) Error!void {
@@ -753,4 +772,30 @@ test "read_only connection rejects writes with ReadOnly" {
 
     const next_durations = try Durations.initMinutes(30, 10);
     try std.testing.expectError(error.ReadOnly, ro.setDurations(next_durations));
+}
+
+test "renameTask updates title and refuses invalid titles without changing stored value" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "rename.db");
+    defer std.testing.allocator.free(path);
+
+    var store = try Store.open(path, .create, .{});
+    defer store.close();
+
+    const task_id = try store.createTask("Original title");
+    _ = try store.apply(.{ .switch_task = task_id }, 1_700_000_000_000);
+
+    try store.renameTask(task_id, "  Renamed title  ");
+
+    var title_buf: [task.max_title_bytes]u8 = undefined;
+    const renamed = try store.load(&title_buf);
+    try std.testing.expectEqualStrings("Renamed title", renamed.current_title.?);
+
+    try std.testing.expectError(error.Empty, store.renameTask(task_id, "   "));
+    try std.testing.expectError(error.ControlChar, store.renameTask(task_id, "bad\ntitle"));
+
+    const after_invalid = try store.load(&title_buf);
+    try std.testing.expectEqualStrings("Renamed title", after_invalid.current_title.?);
 }
