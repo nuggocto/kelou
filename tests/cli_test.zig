@@ -349,7 +349,7 @@ fn waitChildExit(pid: std.posix.pid_t, timeout_ms: i64) !u32 {
             return @bitCast(status);
         }
         if (kelou.clock.nowMs(std.testing.io) >= deadline_ms) return error.Timeout;
-        _ = try std.posix.poll(&.{}, 20);
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(20), .awake);
     }
 }
 
