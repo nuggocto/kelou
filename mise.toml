@@ -1,0 +1,17 @@
+[tools]
+zig = "0.17.1"
+
+[tasks.fetch]
+run = "zig build --fetch"
+
+[tasks.fmt]
+run = "zig fmt --check build.zig build.zig.zon src"
+
+[tasks.test]
+run = "zig build test && zig build test -Doptimize=safe"
+
+[tasks.build]
+run = "zig build"
+
+[tasks.release]
+run = "zig build -Doptimize=safe"
