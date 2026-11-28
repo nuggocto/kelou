@@ -1,6 +1,6 @@
 const std = @import("std");
-const store = @import("store.zig");
 const timer = @import("timer.zig");
+const transition = @import("transition.zig");
 
 pub const no_task_placeholder = "No current task. Press a to add one.";
 pub const key_hints =
@@ -33,13 +33,19 @@ pub const Model = struct {
 
 /// Builds the plain view model for the main screen using `timer.stateAt` and
 /// `timer.formatRemaining` so the TUI and Waybar always agree.
-pub fn build(loaded: store.Loaded, now_ms: i64, message: ?[]const u8) Model {
-    const state = timer.stateAt(loaded.snapshot.timer, now_ms);
-    const remaining_ms = timer.remainingMs(loaded.snapshot.timer, now_ms);
+pub fn build(
+    snapshot: transition.Snapshot,
+    durations: timer.Durations,
+    current_title: ?[]const u8,
+    now_ms: i64,
+    message: ?[]const u8,
+) Model {
+    const state = timer.stateAt(snapshot.timer, now_ms);
+    const remaining_ms = timer.remainingMs(snapshot.timer, now_ms);
 
     var model: Model = .{
-        .task_text = loaded.current_title orelse no_task_placeholder,
-        .has_task = loaded.current_title != null,
+        .task_text = current_title orelse no_task_placeholder,
+        .has_task = current_title != null,
         .message = message orelse "",
         .state = state,
     };
@@ -72,8 +78,8 @@ pub fn build(loaded: store.Loaded, now_ms: i64, message: ?[]const u8) Model {
     };
     model.status_len = status_slice.len;
 
-    const focus_min = @divExact(loaded.durations.focus_ms, timer.ms_per_minute);
-    const rest_min = @divExact(loaded.durations.rest_ms, timer.ms_per_minute);
+    const focus_min = @divExact(durations.focus_ms, timer.ms_per_minute);
+    const rest_min = @divExact(durations.rest_ms, timer.ms_per_minute);
     const durations_slice = writeFixed(
         &model.durations_buf,
         "Focus {d}m · Break {d}m",
@@ -113,17 +119,12 @@ fn writeFixed(buf: []u8, comptime fmt: []const u8, args: anytype) []const u8 {
 
 test "build produces expected text for no task, idle, running, paused, and expired" {
     const now_ms: i64 = 1_700_000_000_000;
-    const task_id: @import("transition.zig").TaskId = @fromBackingInt(1);
+    const task_id: transition.TaskId = @fromBackingInt(1);
     const defaults = timer.Durations.defaults;
 
     // No current task.
     {
-        const loaded: store.Loaded = .{
-            .snapshot = .{ .timer = .idle, .current = null },
-            .durations = defaults,
-            .current_title = null,
-        };
-        const m = build(loaded, now_ms, null);
+        const m = build(.{ .timer = .idle, .current = null }, defaults, null, now_ms, null);
         try std.testing.expect(!m.has_task);
         try std.testing.expectEqualStrings(no_task_placeholder, m.task_text);
         try std.testing.expectEqualStrings("Idle", m.statusText());
@@ -133,12 +134,13 @@ test "build produces expected text for no task, idle, running, paused, and expir
 
     // Idle with task.
     {
-        const loaded: store.Loaded = .{
-            .snapshot = .{ .timer = .idle, .current = task_id },
-            .durations = defaults,
-            .current_title = "Fix keyboard navigation",
-        };
-        const m = build(loaded, now_ms, "Ready");
+        const m = build(
+            .{ .timer = .idle, .current = task_id },
+            defaults,
+            "Fix keyboard navigation",
+            now_ms,
+            "Ready",
+        );
         try std.testing.expect(m.has_task);
         try std.testing.expectEqualStrings("Fix keyboard navigation", m.task_text);
         try std.testing.expectEqualStrings("Idle", m.statusText());
@@ -148,8 +150,8 @@ test "build produces expected text for no task, idle, running, paused, and expir
     // Focus running at 18:42 remaining.
     {
         const rem_ms = 18 * timer.ms_per_minute + 42 * timer.ms_per_second;
-        const loaded: store.Loaded = .{
-            .snapshot = .{
+        const m = build(
+            .{
                 .timer = .{ .running = .{
                     .phase = .focus,
                     .deadline_ms = now_ms + rem_ms,
@@ -157,18 +159,19 @@ test "build produces expected text for no task, idle, running, paused, and expir
                 } },
                 .current = task_id,
             },
-            .durations = defaults,
-            .current_title = "Fix keyboard navigation",
-        };
-        const m = build(loaded, now_ms, null);
+            defaults,
+            "Fix keyboard navigation",
+            now_ms,
+            null,
+        );
         try std.testing.expectEqualStrings("Focus  18:42", m.statusText());
     }
 
     // Focus paused.
     {
         const rem_ms = 18 * timer.ms_per_minute + 42 * timer.ms_per_second;
-        const loaded: store.Loaded = .{
-            .snapshot = .{
+        const m = build(
+            .{
                 .timer = .{ .paused = .{
                     .phase = .focus,
                     .remaining_ms = rem_ms,
@@ -176,17 +179,18 @@ test "build produces expected text for no task, idle, running, paused, and expir
                 } },
                 .current = task_id,
             },
-            .durations = defaults,
-            .current_title = "Fix keyboard navigation",
-        };
-        const m = build(loaded, now_ms, null);
+            defaults,
+            "Fix keyboard navigation",
+            now_ms,
+            null,
+        );
         try std.testing.expectEqualStrings("Paused  18:42", m.statusText());
     }
 
     // Focus expired.
     {
-        const loaded: store.Loaded = .{
-            .snapshot = .{
+        const m = build(
+            .{
                 .timer = .{ .running = .{
                     .phase = .focus,
                     .deadline_ms = now_ms,
@@ -194,18 +198,19 @@ test "build produces expected text for no task, idle, running, paused, and expir
                 } },
                 .current = task_id,
             },
-            .durations = defaults,
-            .current_title = "Fix keyboard navigation",
-        };
-        const m = build(loaded, now_ms, null);
+            defaults,
+            "Fix keyboard navigation",
+            now_ms,
+            null,
+        );
         try std.testing.expectEqualStrings("Time's up", m.statusText());
     }
 
     // Break running, paused, and expired.
     {
         const rem_ms = 4 * timer.ms_per_minute + 12 * timer.ms_per_second;
-        const loaded_run: store.Loaded = .{
-            .snapshot = .{
+        const m_run = build(
+            .{
                 .timer = .{ .running = .{
                     .phase = .rest,
                     .deadline_ms = now_ms + rem_ms,
@@ -213,15 +218,16 @@ test "build produces expected text for no task, idle, running, paused, and expir
                 } },
                 .current = null,
             },
-            .durations = try timer.Durations.initMinutes(50, 10),
-            .current_title = null,
-        };
-        const m_run = build(loaded_run, now_ms, null);
+            try timer.Durations.initMinutes(50, 10),
+            null,
+            now_ms,
+            null,
+        );
         try std.testing.expectEqualStrings("Break  04:12", m_run.statusText());
         try std.testing.expectEqualStrings("Focus 50m · Break 10m", m_run.durationsText());
 
-        const loaded_paused: store.Loaded = .{
-            .snapshot = .{
+        const m_paused = build(
+            .{
                 .timer = .{ .paused = .{
                     .phase = .rest,
                     .remaining_ms = rem_ms,
@@ -229,16 +235,15 @@ test "build produces expected text for no task, idle, running, paused, and expir
                 } },
                 .current = null,
             },
-            .durations = defaults,
-            .current_title = null,
-        };
-        try std.testing.expectEqualStrings(
-            "Paused  Break  04:12",
-            build(loaded_paused, now_ms, null).statusText(),
+            defaults,
+            null,
+            now_ms,
+            null,
         );
+        try std.testing.expectEqualStrings("Paused  Break  04:12", m_paused.statusText());
 
-        const loaded_exp: store.Loaded = .{
-            .snapshot = .{
+        const m_exp = build(
+            .{
                 .timer = .{ .running = .{
                     .phase = .rest,
                     .deadline_ms = now_ms - 1,
@@ -246,13 +251,12 @@ test "build produces expected text for no task, idle, running, paused, and expir
                 } },
                 .current = null,
             },
-            .durations = defaults,
-            .current_title = null,
-        };
-        try std.testing.expectEqualStrings(
-            "Break over",
-            build(loaded_exp, now_ms, null).statusText(),
+            defaults,
+            null,
+            now_ms,
+            null,
         );
+        try std.testing.expectEqualStrings("Break over", m_exp.statusText());
     }
 }
 

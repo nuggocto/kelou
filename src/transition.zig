@@ -18,11 +18,21 @@ pub const Action = union(enum) {
     switch_task: TaskId,
     mark_done: TaskId,
     toggle,
+    space,
     start_focus,
     start_break,
     stop,
     delete_task: TaskId,
 };
+
+/// Resolves Space into a core timer action: starts focus when idle, expired,
+/// or on a break; pauses or resumes an active focus interval.
+pub fn resolveSpace(state: State) Action {
+    return switch (state) {
+        .idle, .focus_expired, .rest_running, .rest_paused, .rest_expired => .start_focus,
+        .focus_running, .focus_paused => .toggle,
+    };
+}
 
 pub const TaskEffect = union(enum) {
     mark_done: TaskId,
@@ -57,8 +67,11 @@ pub fn decide(
     }
 
     const state = timer_mod.stateAt(snapshot.timer, now_ms);
+    const resolved = if (action == .space) resolveSpace(state) else action;
 
-    return switch (action) {
+    return switch (resolved) {
+        // resolveSpace only returns .start_focus or .toggle.
+        .space => unreachable,
         .switch_task => |target_id| {
             if (snapshot.current == target_id) return .no_op;
 
@@ -813,6 +826,101 @@ test "transition table covers every cell in PROJECT.md" {
             .expected = .{ .refused = .no_current_task },
         },
 
+        // Space resolved in every state (with a Current task)
+        .{
+            .label = "idle + space",
+            .input_state = .idle,
+            .snapshot = .{ .timer = .idle, .current = task_a },
+            .action = .space,
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = fresh_focus, .current = task_a },
+            } },
+        },
+        .{
+            .label = "focus_running + space",
+            .input_state = .focus_running,
+            .snapshot = .{ .timer = focus_running, .current = task_a },
+            .action = .space,
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = focus_paused, .current = task_a },
+            } },
+        },
+        .{
+            .label = "focus_paused + space",
+            .input_state = .focus_paused,
+            .snapshot = .{ .timer = focus_paused, .current = task_a },
+            .action = .space,
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = focus_running, .current = task_a },
+            } },
+        },
+        .{
+            .label = "focus_expired + space",
+            .input_state = .focus_expired,
+            .snapshot = .{ .timer = focus_expired, .current = task_a },
+            .action = .space,
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = fresh_focus, .current = task_a },
+            } },
+        },
+        .{
+            .label = "rest_running + space",
+            .input_state = .rest_running,
+            .snapshot = .{ .timer = rest_running, .current = task_a },
+            .action = .space,
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = fresh_focus, .current = task_a },
+            } },
+        },
+        .{
+            .label = "rest_paused + space",
+            .input_state = .rest_paused,
+            .snapshot = .{ .timer = rest_paused, .current = task_a },
+            .action = .space,
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = fresh_focus, .current = task_a },
+            } },
+        },
+        .{
+            .label = "rest_expired + space",
+            .input_state = .rest_expired,
+            .snapshot = .{ .timer = rest_expired, .current = task_a },
+            .action = .space,
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = fresh_focus, .current = task_a },
+            } },
+        },
+
+        // Space with no Current task is refused in every non-focus state
+        .{
+            .label = "idle(no current) + space",
+            .input_state = .idle,
+            .snapshot = .{ .timer = .idle, .current = null },
+            .action = .space,
+            .expected = .{ .refused = .no_current_task },
+        },
+        .{
+            .label = "rest_running(no current) + space",
+            .input_state = .rest_running,
+            .snapshot = .{ .timer = rest_running, .current = null },
+            .action = .space,
+            .expected = .{ .refused = .no_current_task },
+        },
+        .{
+            .label = "rest_paused(no current) + space",
+            .input_state = .rest_paused,
+            .snapshot = .{ .timer = rest_paused, .current = null },
+            .action = .space,
+            .expected = .{ .refused = .no_current_task },
+        },
+        .{
+            .label = "rest_expired(no current) + space",
+            .input_state = .rest_expired,
+            .snapshot = .{ .timer = rest_expired, .current = null },
+            .action = .space,
+            .expected = .{ .refused = .no_current_task },
+        },
+
         // Selecting a first Current task when none is set
         .{
             .label = "idle(no current) + switch_task",
@@ -886,6 +994,16 @@ test "pause then resume preserves remaining time to the millisecond" {
     );
 }
 
+test "resolveSpace covers every timer state" {
+    try std.testing.expectEqual(Action.start_focus, resolveSpace(.idle));
+    try std.testing.expectEqual(Action.toggle, resolveSpace(.focus_running));
+    try std.testing.expectEqual(Action.toggle, resolveSpace(.focus_paused));
+    try std.testing.expectEqual(Action.start_focus, resolveSpace(.focus_expired));
+    try std.testing.expectEqual(Action.start_focus, resolveSpace(.rest_running));
+    try std.testing.expectEqual(Action.start_focus, resolveSpace(.rest_paused));
+    try std.testing.expectEqual(Action.start_focus, resolveSpace(.rest_expired));
+}
+
 test "seeded model test preserves invariants across random actions and clock steps" {
     const task_pool = [_]TaskId{
         @fromBackingInt(@intCast(1)),
@@ -945,13 +1063,14 @@ test "seeded model test preserves invariants across random actions and clock ste
                 }
 
                 const task_id = task_pool[rng.intRangeLessThan(usize, 0, task_pool.len)];
-                const action: Action = switch (rng.intRangeAtMost(u8, 0, 6)) {
+                const action: Action = switch (rng.intRangeAtMost(u8, 0, 7)) {
                     0 => .{ .switch_task = task_id },
                     1 => .{ .mark_done = task_id },
                     2 => .toggle,
-                    3 => .start_focus,
-                    4 => .start_break,
-                    5 => .stop,
+                    3 => .space,
+                    4 => .start_focus,
+                    5 => .start_break,
+                    6 => .stop,
                     else => .{ .delete_task = task_id },
                 };
 

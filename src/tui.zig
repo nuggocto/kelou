@@ -77,6 +77,7 @@ const HelperContext = struct {
     dir_path: [:0]const u8,
     event_fd: std.posix.fd_t,
     stop_requested: std.atomic.Value(bool) = .init(false),
+    quit_requested: std.atomic.Value(bool) = .init(false),
 };
 
 fn helperThreadMain(ctx: *HelperContext) void {
@@ -107,6 +108,9 @@ fn helperThreadMain(ctx: *HelperContext) void {
             var counter_buf: [8]u8 = undefined;
             _ = std.posix.read(ctx.event_fd, &counter_buf) catch {};
             if (ctx.stop_requested.load(.acquire)) break;
+            // Record the quit request before posting so a full event queue
+            // cannot drop a SIGHUP/SIGTERM shutdown.
+            ctx.quit_requested.store(true, .release);
             _ = ctx.loop.tryPostEvent(.quit) catch {};
             break;
         }
@@ -129,10 +133,11 @@ const AppState = struct {
     io: std.Io,
     allocator: std.mem.Allocator,
     db: *store.Store,
-    last_data_version: i64,
+    last_data_version: i64 = 0,
     title_buf: [task.max_title_bytes]u8 = undefined,
     loaded: store.Loaded = undefined,
     mode: Mode = .main,
+    edit_task_id: ?transition.TaskId = null,
     message: ?[]const u8 = null,
     title_input: vaxis.widgets.TextInput,
     focus_input: vaxis.widgets.TextInput,
@@ -148,7 +153,6 @@ const AppState = struct {
             .io = io,
             .allocator = allocator,
             .db = db,
-            .last_data_version = try db.dataVersion(),
             .title_input = vaxis.widgets.TextInput.init(allocator),
             .focus_input = vaxis.widgets.TextInput.init(allocator),
             .rest_input = vaxis.widgets.TextInput.init(allocator),
@@ -164,9 +168,19 @@ const AppState = struct {
         self.rest_input.deinit();
     }
 
+    fn currentTitle(self: *const AppState) ?[]const u8 {
+        return self.loaded.currentTitle(&self.title_buf);
+    }
+
     fn reload(self: *AppState) !void {
-        self.loaded = try self.db.load(&self.title_buf);
-        self.last_data_version = try self.db.dataVersion();
+        // Read data_version before loading so a commit in between leaves
+        // last_data_version behind and triggers a reload on the next check.
+        const version = try self.db.dataVersion();
+        var next_title_buf: [task.max_title_bytes]u8 = undefined;
+        const next_loaded = try self.db.load(&next_title_buf);
+        self.title_buf = next_title_buf;
+        self.loaded = next_loaded;
+        self.last_data_version = version;
     }
 
     fn syncIfExternalChange(self: *AppState) void {
@@ -177,13 +191,7 @@ const AppState = struct {
         };
     }
 
-    fn applyAction(self: *AppState, action: transition.Action) void {
-        const now_ms = clock.nowMs(self.io);
-        const outcome = self.db.apply(action, now_ms) catch |err| {
-            self.message = storeErrorMessage(err);
-            return;
-        };
-
+    fn applyOutcome(self: *AppState, outcome: transition.Outcome) void {
         switch (outcome) {
             .changed => {
                 self.message = null;
@@ -199,6 +207,14 @@ const AppState = struct {
                 };
             },
         }
+    }
+
+    fn applyAction(self: *AppState, action: transition.Action) void {
+        const outcome = self.db.apply(action, clock.Clock.system(&self.io)) catch |err| {
+            self.message = storeErrorMessage(err);
+            return;
+        };
+        self.applyOutcome(outcome);
     }
 
     fn handleKey(self: *AppState, key: vaxis.Key) !bool {
@@ -233,7 +249,11 @@ const AppState = struct {
                 self.mode = .new_task;
             },
             .edit_title => {
-                const current_title = self.loaded.current_title orelse {
+                const current_id = self.loaded.snapshot.current orelse {
+                    self.message = "No current task";
+                    return false;
+                };
+                const current_title = self.currentTitle() orelse {
                     self.message = "No current task";
                     return false;
                 };
@@ -242,6 +262,7 @@ const AppState = struct {
                     self.message = "Out of memory";
                     return false;
                 };
+                self.edit_task_id = current_id;
                 self.message = null;
                 self.mode = .edit_title;
             },
@@ -252,10 +273,7 @@ const AppState = struct {
                 };
                 self.applyAction(.{ .delete_task = current_id });
             },
-            .space => {
-                const state = timer.stateAt(self.loaded.snapshot.timer, clock.nowMs(self.io));
-                self.applyAction(keymap.resolveSpace(state));
-            },
+            .space => self.applyAction(.space),
             .pause_resume => self.applyAction(.toggle),
             .start_break => self.applyAction(.start_break),
             .stop => self.applyAction(.stop),
@@ -286,6 +304,7 @@ const AppState = struct {
 
     fn handleTitleInputKey(self: *AppState, key: vaxis.Key) !bool {
         if (key.matches(vaxis.Key.escape, .{})) {
+            self.edit_task_id = null;
             self.mode = .main;
             self.message = null;
             return false;
@@ -302,22 +321,26 @@ const AppState = struct {
             };
 
             if (self.mode == .new_task) {
-                const task_id = self.db.createTask(valid) catch |err| {
+                const outcome = self.db.createCurrentTask(
+                    valid,
+                    clock.Clock.system(&self.io),
+                ) catch |err| {
                     self.message = storeErrorMessage(err);
                     return false;
                 };
                 self.mode = .main;
-                self.applyAction(.{ .switch_task = task_id });
+                self.applyOutcome(outcome);
             } else {
-                const current_id = self.loaded.snapshot.current orelse {
+                const target_id = self.edit_task_id orelse {
                     self.mode = .main;
                     self.message = "No current task";
                     return false;
                 };
-                self.db.renameTask(current_id, valid) catch |err| {
+                self.db.renameTask(target_id, valid) catch |err| {
                     self.message = storeErrorMessage(err);
                     return false;
                 };
+                self.edit_task_id = null;
                 self.mode = .main;
                 self.message = null;
                 try self.reload();
@@ -425,7 +448,7 @@ pub fn run(
     try vx.setTitle(tty.writer(), "Kelou");
     try vx.queryTerminal(tty.writer(), query_timeout);
 
-    while (true) {
+    while (!helper_ctx.quit_requested.load(.acquire)) {
         const event = loop.nextEvent() catch |err| switch (err) {
             error.Closed, error.EndOfStream => break,
             else => return err,
@@ -436,35 +459,37 @@ pub fn run(
             .key_press => |key| {
                 const should_quit = try app.handleKey(key);
                 if (should_quit) break;
-                draw(&vx, &app);
-                try vx.render(tty.writer());
+                try drawAndRender(&vx, &tty, &app);
             },
             .winsize => |ws| {
                 try vx.resize(allocator, tty.writer(), ws);
-                draw(&vx, &app);
-                try vx.render(tty.writer());
+                try drawAndRender(&vx, &tty, &app);
             },
             .tick => {
                 app.syncIfExternalChange();
-                draw(&vx, &app);
-                try vx.render(tty.writer());
+                try drawAndRender(&vx, &tty, &app);
             },
             .db_changed => {
                 app.syncIfExternalChange();
-                draw(&vx, &app);
-                try vx.render(tty.writer());
+                try drawAndRender(&vx, &tty, &app);
             },
         }
     }
 }
 
-fn draw(vx: *vaxis.Vaxis, app: *AppState) void {
+fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
     const win = vx.window();
     win.clear();
     win.hideCursor();
 
     const now_ms = clock.nowMs(app.io);
-    const model = view.build(app.loaded, now_ms, app.message);
+    const model = view.build(
+        app.loaded.snapshot,
+        app.loaded.durations,
+        app.currentTitle(),
+        now_ms,
+        app.message,
+    );
 
     const pad: u16 = 2;
     const label_width: u16 = 14;
@@ -592,6 +617,10 @@ fn draw(vx: *vaxis.Vaxis, app: *AppState) void {
             .style = .{ .dim = true },
         }}, .{ .row_offset = win.height - 2, .col_offset = pad, .wrap = .none });
     }
+
+    // Render while `model` is still on the stack: libvaxis cells borrow the
+    // slices passed to `win.print` until `vx.render` flushes them.
+    try vx.render(tty.writer());
 }
 
 fn titleErrorMessage(err: task.TitleError) []const u8 {
@@ -610,6 +639,7 @@ fn storeErrorMessage(err: store.Error) []const u8 {
         error.ControlChar,
         error.InvalidUtf8,
         => |title_err| titleErrorMessage(title_err),
+        error.TaskNotFound => "That task changed; reopen the editor",
         error.Busy => "Database is busy; try again",
         error.SchemaTooNew => "This kelou is older than the database",
         error.Corrupt, error.CorruptState => "Database is damaged",

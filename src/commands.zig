@@ -1,5 +1,6 @@
 const std = @import("std");
 const bar = @import("bar.zig");
+const clock = @import("clock.zig");
 const store = @import("store.zig");
 const task = @import("task.zig");
 const test_support = @import("test_support.zig");
@@ -46,7 +47,12 @@ pub fn status(
     const state = timer_mod.stateAt(loaded.snapshot.timer, now_ms);
     const remaining_ms = timer_mod.remainingMs(loaded.snapshot.timer, now_ms);
     var bar_buf: [bar.max_text_len]u8 = undefined;
-    const display = bar.render(&bar_buf, state, remaining_ms, loaded.current_title);
+    const display = bar.render(
+        &bar_buf,
+        state,
+        remaining_ms,
+        loaded.currentTitle(&title_buf),
+    );
 
     if (display.text.len == 0) return 0;
 
@@ -57,7 +63,7 @@ pub fn status(
 pub fn toggle(
     io: std.Io,
     db_path: [:0]const u8,
-    now_ms: i64,
+    time_source: clock.Clock,
     open_options: OpenOptions,
     stderr: *std.Io.Writer,
 ) u8 {
@@ -76,7 +82,7 @@ pub fn toggle(
     };
     defer db.close();
 
-    _ = db.apply(.toggle, now_ms) catch |err| {
+    _ = db.apply(.toggle, time_source) catch |err| {
         writeDbError(stderr, db_path, err);
         return 1;
     };
@@ -144,7 +150,7 @@ test "status and toggle on missing file exit 0, print nothing, and create nothin
 
     try std.testing.expectEqual(
         @as(u8, 0),
-        toggle(std.testing.io, path, now_ms, .{}, &err),
+        toggle(std.testing.io, path, clock.Clock.fixed(&now_ms), .{}, &err),
     );
     try std.testing.expectEqualStrings("", err.buffered());
     try std.testing.expectEqual(@as(usize, 0), try test_support.countDirEntries(tmp.dir));
@@ -175,7 +181,7 @@ test "status and toggle treat an empty unmigrated file as idle and exit 0" {
 
     try std.testing.expectEqual(
         @as(u8, 0),
-        toggle(std.testing.io, path, now_ms, .{}, &err),
+        toggle(std.testing.io, path, clock.Clock.fixed(&now_ms), .{}, &err),
     );
     try std.testing.expectEqualStrings("", err.buffered());
 }
@@ -195,8 +201,8 @@ test "status and toggle follow running, paused, resumed, and expired states" {
         defer db.close();
 
         const task_id = try db.createTask("Fix keyboard navigation");
-        _ = try db.apply(.{ .switch_task = task_id }, start_ms);
-        _ = try db.apply(.start_focus, start_ms);
+        _ = try db.apply(.{ .switch_task = task_id }, clock.Clock.fixed(&start_ms));
+        _ = try db.apply(.start_focus, clock.Clock.fixed(&start_ms));
     }
 
     var out_buf: [512]u8 = undefined;
@@ -217,7 +223,10 @@ test "status and toggle follow running, paused, resumed, and expired states" {
     // First toggle pauses.
     {
         var err = std.Io.Writer.fixed(&err_buf);
-        try std.testing.expectEqual(@as(u8, 0), toggle(std.testing.io, path, now_ms, .{}, &err));
+        try std.testing.expectEqual(
+            @as(u8, 0),
+            toggle(std.testing.io, path, clock.Clock.fixed(&now_ms), .{}, &err),
+        );
         try std.testing.expectEqualStrings("", err.buffered());
     }
     {
@@ -240,7 +249,7 @@ test "status and toggle follow running, paused, resumed, and expired states" {
         var err = std.Io.Writer.fixed(&err_buf);
         try std.testing.expectEqual(
             @as(u8, 0),
-            toggle(std.testing.io, path, resume_ms, .{}, &err),
+            toggle(std.testing.io, path, clock.Clock.fixed(&resume_ms), .{}, &err),
         );
         try std.testing.expectEqualStrings("", err.buffered());
     }
@@ -274,7 +283,7 @@ test "status and toggle follow running, paused, resumed, and expired states" {
         var err = std.Io.Writer.fixed(&err_buf);
         try std.testing.expectEqual(
             @as(u8, 0),
-            toggle(std.testing.io, path, expired_ms, .{}, &err),
+            toggle(std.testing.io, path, clock.Clock.fixed(&expired_ms), .{}, &err),
         );
         try std.testing.expectEqualStrings("", err.buffered());
     }
@@ -313,7 +322,7 @@ test "status and toggle report SchemaTooNew and Busy errors with exit 1" {
         var err = std.Io.Writer.fixed(&err_buf);
         try std.testing.expectEqual(
             @as(u8, 1),
-            toggle(std.testing.io, future_path, now_ms, .{}, &err),
+            toggle(std.testing.io, future_path, clock.Clock.fixed(&now_ms), .{}, &err),
         );
         try std.testing.expectEqualStrings(want_new, err.buffered());
     }
@@ -332,7 +341,13 @@ test "status and toggle report SchemaTooNew and Busy errors with exit 1" {
         var err = std.Io.Writer.fixed(&err_buf);
         try std.testing.expectEqual(
             @as(u8, 1),
-            toggle(std.testing.io, busy_path, now_ms, .{ .busy_timeout_ms = 20 }, &err),
+            toggle(
+                std.testing.io,
+                busy_path,
+                clock.Clock.fixed(&now_ms),
+                .{ .busy_timeout_ms = 20 },
+                &err,
+            ),
         );
         try std.testing.expectEqualStrings(
             "kelou: the database is busy; try again\n",
