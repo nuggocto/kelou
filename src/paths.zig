@@ -4,6 +4,7 @@ pub const max_path_bytes: usize = std.fs.max_path_bytes;
 
 pub const Env = struct {
     xdg_data_home: ?[]const u8 = null,
+    xdg_config_home: ?[]const u8 = null,
     home: ?[]const u8 = null,
 };
 
@@ -34,6 +35,32 @@ pub fn databasePath(buf: []u8, env: Env) Error![:0]const u8 {
     const total = dir.len + suffix.len;
     buf[total] = 0;
     return buf[0..total :0];
+}
+
+/// Resolves the daily quotes path (`$XDG_CONFIG_HOME/kelou/quotes.txt` or
+/// `$HOME/.config/kelou/quotes.txt`) into `buf` as a NUL-terminated path.
+pub fn quotesPath(buf: []u8, env: Env) Error![:0]const u8 {
+    if (usableAbsolute(env.xdg_config_home)) |xdg| {
+        return joinPath(buf, &.{ trimTrailingSlashes(xdg), "/kelou/quotes.txt" });
+    }
+
+    const home = usableAbsolute(env.home) orelse return error.NoHome;
+    return joinPath(buf, &.{ trimTrailingSlashes(home), "/.config/kelou/quotes.txt" });
+}
+
+/// Shortens `path` with a leading `~` when it sits under `home`.
+/// Returns a slice inside `buf`, or `path` unchanged if it does not match.
+pub fn shortenHome(buf: []u8, path: []const u8, home: ?[]const u8) []const u8 {
+    const h = usableAbsolute(home) orelse return path;
+    const prefix = trimTrailingSlashes(h);
+    if (prefix.len == 0 or path.len <= prefix.len) return path;
+    if (!std.mem.startsWith(u8, path, prefix) or path[prefix.len] != '/') return path;
+
+    const rest = path[prefix.len..];
+    if (1 + rest.len > buf.len) return path;
+    buf[0] = '~';
+    @memcpy(buf[1..][0..rest.len], rest);
+    return buf[0 .. 1 + rest.len];
 }
 
 fn usableAbsolute(value: ?[]const u8) ?[]const u8 {
@@ -95,4 +122,22 @@ test "dataDir and databasePath follow XDG rules and buffer bounds" {
     try std.testing.expectError(error.PathTooLong, dataDir(&short_dir, env));
     var short_db: ["/tmp/x/kelou/kelou.db".len]u8 = undefined;
     try std.testing.expectError(error.PathTooLong, databasePath(&short_db, env));
+
+    try std.testing.expectEqualStrings(
+        "/tmp/cfg/kelou/quotes.txt",
+        try quotesPath(&buf, .{ .xdg_config_home = "/tmp/cfg/", .home = "/h/a" }),
+    );
+    try std.testing.expectEqualStrings(
+        "/h/a/.config/kelou/quotes.txt",
+        try quotesPath(&buf, .{ .xdg_config_home = "rel", .home = "/h/a/" }),
+    );
+    var disp: [max_path_bytes]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "~/.config/kelou/quotes.txt",
+        shortenHome(&disp, "/h/a/.config/kelou/quotes.txt", "/h/a/"),
+    );
+    try std.testing.expectEqualStrings(
+        "/h/a2/.config/kelou/quotes.txt",
+        shortenHome(&disp, "/h/a2/.config/kelou/quotes.txt", "/h/a"),
+    );
 }

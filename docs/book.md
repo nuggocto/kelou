@@ -203,6 +203,16 @@ day headings like `Fri 27 Nov`, adding the year for other years). When the
 limit is reached, it displays `Showing the latest 300`. Pressing `Enter`
 reopens the selected task via `Store.reopenTask` so it returns to Todo.
 
+The daily quote (`src/quotes.zig`) is read only from the user's
+`$XDG_CONFIG_HOME/kelou/quotes.txt` (default `~/.config/kelou/quotes.txt`,
+resolved by `paths.quotesPath`). Kelou ships no built-in list and never creates
+the file. On TUI start and on local midnight reloads, it reads at most 64 KiB
+into a fixed buffer, skips blank, over-512-byte, or invalid UTF-8 lines, and
+picks `dayNumber mod usable_count`. A missing, unreadable, or empty file shows
+a dim path hint (`Add quotes to ~/.config/kelou/quotes.txt`); a file over
+64 KiB shows `quotes.txt is over 64 KiB`. Waybar and `kelou status` never show
+quotes.
+
 Adding or editing a note writes to a `0600` temp file in `$XDG_RUNTIME_DIR` (or
 `/tmp`), suspends `libvaxis` and restores cooked mode, runs `$VISUAL` (then
 `$EDITOR`, then `vi`) through `sh -c '$EDITOR_CMD "$1"'`, and re-enters raw mode

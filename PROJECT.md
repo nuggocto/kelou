@@ -81,23 +81,28 @@ Done today is a view of tasks completed on the local calendar date. Nothing
 gets deleted at midnight. History groups completed tasks by local day, newest
 day first. Pressing `Enter` reopens the selected task into Todo.
 
-The quote list is a text file in the source tree, one quote per line, built
-into the binary with `@embedFile`. Use only public-domain quotes. Pick the line
-with the local day number modulo the number of usable lines. The local day
-number is the count of days from 1970-01-01 to today's *local* date, computed
-from the year, month and day that `localtime_r` returns. Unix seconds divided
-by 86400 gives the UTC date and is wrong here. The quote stays put across
-restarts and advances at local midnight. An open TUI wakes at the next local
-midnight to change the quote and Done today. It finds that moment with
-`mktime` on tomorrow's 00:00, not by adding 24 hours, because DST days last
-23 or 25 hours.
+Kelou ships no built-in quotes, so users pick their own and there are no
+copyright questions. Instead, the TUI reads
+`$XDG_CONFIG_HOME/kelou/quotes.txt` (default `~/.config/kelou/quotes.txt`),
+one quote per line, and never creates or writes that file. A usable line is
+valid UTF-8, non-empty after trimming whitespace, and at most 512 bytes; Kelou
+skips other lines.
 
-A personal `$XDG_CONFIG_HOME/kelou/quotes.txt` (default
-`~/.config/kelou/quotes.txt`) replaces the built-in list. A usable line is
-valid UTF-8, non-empty after trimming whitespace and at most 512 bytes.
-Kelou skips other lines. If the file is over 64 KiB or has no usable lines,
-Kelou uses the built-in list and the TUI shows a one-line warning with the
-reason.
+Pick the daily quote with the local day number modulo the number of usable
+lines. The local day number is the count of days from 1970-01-01 to today's
+*local* date, computed from the year, month, and day that `localtime_r`
+returns. Unix seconds divided by 86400 gives the UTC date and is wrong here.
+The quote stays put across restarts and advances at local midnight. An open TUI
+wakes at the next local midnight to reload the quote and Done today. It finds
+that moment with `mktime` on tomorrow's 00:00, not by adding 24 hours, because
+DST days last 23 or 25 hours.
+
+Kelou reads `quotes.txt` on TUI start and on the midnight reload into a fixed
+64 KiB buffer. If the file is missing, unreadable, or has no usable lines, the
+TUI shows a dim hint (`Add quotes to ~/.config/kelou/quotes.txt`, using the
+resolved path shortened with `~` under `$HOME`). If the file is over 64 KiB,
+the TUI shows no quote and the dim warning `quotes.txt is over 64 KiB`. Waybar
+and `kelou status` never show quotes.
 
 ## One timer, two views
 
@@ -418,7 +423,7 @@ second timer, a scratch file for the next step, or a terminal kept visible.
   `docs/decisions/0002-libvaxis-for-the-tui.md`.
 - Enforce the bounds above: `quotes.txt` at most 64 KiB, quote lines at most
   512 bytes, task titles at most 256 bytes, notes at most 4 KiB, durations 1 to
-  180 minutes. Refuse input over a bound or fall back as described. Never
+  180 minutes. Refuse input over a bound or warn/skip as described. Never
   truncate silently.
 - Keep the core pure. Given the stored timer, the task state, an action and
   `now`, it returns the new state or a refusal. The clock, local-time

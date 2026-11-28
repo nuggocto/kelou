@@ -12,6 +12,7 @@ pub const keymap = @import("keymap.zig");
 pub const localtime = @import("localtime.zig");
 pub const open = @import("open.zig");
 pub const paths = @import("paths.zig");
+pub const quotes = @import("quotes.zig");
 pub const sqlite = @import("sqlite.zig");
 pub const store = @import("store.zig");
 pub const task = @import("task.zig");
@@ -123,6 +124,7 @@ fn printVersion(stdout: *std.Io.Writer) !u8 {
 fn pathsEnv(environ_map: *const std.process.Environ.Map) paths.Env {
     return .{
         .xdg_data_home = environ_map.get("XDG_DATA_HOME"),
+        .xdg_config_home = environ_map.get("XDG_CONFIG_HOME"),
         .home = environ_map.get("HOME"),
     };
 }
@@ -150,6 +152,7 @@ test {
     _ = localtime;
     _ = open;
     _ = paths;
+    _ = quotes;
     _ = sqlite;
     _ = timer;
     _ = transition;

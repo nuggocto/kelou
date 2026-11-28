@@ -92,6 +92,22 @@ session's reload command).
 - `kelou toggle` pauses or resumes the active interval, and does nothing when
   idle or expired.
 
+### Daily quote
+
+Put one quote per line in `$XDG_CONFIG_HOME/kelou/quotes.txt` (default
+`~/.config/kelou/quotes.txt`). Kelou ships no quotes of its own and never
+creates or writes that file, so you can put any lines you like in it.
+
+Kelou picks one usable line per day (valid UTF-8, up to 512 bytes; file up to
+64 KiB) and advances at local midnight. Edits appear the next time you open
+Kelou. Example:
+
+```text
+Waste no more time arguing what a good person should be. Be one. — Marcus Aurelius
+Luck is what happens when preparation meets opportunity. — Seneca
+One thing at a time.
+```
+
 ### Data
 
 Kelou stores its database at `$XDG_DATA_HOME/kelou/kelou.db` (default
