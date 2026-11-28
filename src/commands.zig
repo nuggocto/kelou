@@ -127,231 +127,126 @@ fn writeDbError(stderr: *std.Io.Writer, db_path: []const u8, err: CommandError) 
     stderr.flush() catch {};
 }
 
-test "status and toggle on missing file exit 0, print nothing, and create nothing" {
+test "status and toggle on missing or empty file exit 0 silently and create nothing" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-
     const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
     defer std.testing.allocator.free(path);
 
     const now_ms: i64 = 1_700_000_000_000;
+    var ob: [256]u8 = undefined;
+    var eb: [256]u8 = undefined;
+    var out = std.Io.Writer.fixed(&ob);
+    var err = std.Io.Writer.fixed(&eb);
 
-    var out_buf: [512]u8 = undefined;
-    var err_buf: [512]u8 = undefined;
-    var out = std.Io.Writer.fixed(&out_buf);
-    var err = std.Io.Writer.fixed(&err_buf);
-
-    try std.testing.expectEqual(
-        @as(u8, 0),
-        status(std.testing.io, path, now_ms, .{}, &out, &err),
-    );
-    try std.testing.expectEqualStrings("", out.buffered());
-    try std.testing.expectEqualStrings("", err.buffered());
-
+    try std.testing.expectEqual(@as(u8, 0), status(std.testing.io, path, now_ms, .{}, &out, &err));
     try std.testing.expectEqual(
         @as(u8, 0),
         toggle(std.testing.io, path, clock.Clock.fixed(&now_ms), .{}, &err),
     );
+    try std.testing.expectEqualStrings("", out.buffered());
     try std.testing.expectEqualStrings("", err.buffered());
     try std.testing.expectEqual(@as(usize, 0), try test_support.countDirEntries(tmp.dir));
-}
 
-test "status and toggle treat an empty unmigrated file as idle and exit 0" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const empty_file = try tmp.dir.createFile(std.testing.io, "kelou.db", .{});
-    empty_file.close(std.testing.io);
-
-    const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
-    defer std.testing.allocator.free(path);
-
-    const now_ms: i64 = 1_700_000_000_000;
-    var out_buf: [512]u8 = undefined;
-    var err_buf: [512]u8 = undefined;
-    var out = std.Io.Writer.fixed(&out_buf);
-    var err = std.Io.Writer.fixed(&err_buf);
-
-    try std.testing.expectEqual(
-        @as(u8, 0),
-        status(std.testing.io, path, now_ms, .{}, &out, &err),
-    );
-    try std.testing.expectEqualStrings("", out.buffered());
-    try std.testing.expectEqualStrings("", err.buffered());
-
+    // Empty unmigrated file (user_version 0) is also treated as idle.
+    const empty = try tmp.dir.createFile(std.testing.io, "kelou.db", .{});
+    empty.close(std.testing.io);
+    try std.testing.expectEqual(@as(u8, 0), status(std.testing.io, path, now_ms, .{}, &out, &err));
     try std.testing.expectEqual(
         @as(u8, 0),
         toggle(std.testing.io, path, clock.Clock.fixed(&now_ms), .{}, &err),
     );
+    try std.testing.expectEqualStrings("", out.buffered());
     try std.testing.expectEqualStrings("", err.buffered());
 }
 
-test "status and toggle follow running, paused, resumed, and expired states" {
+test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, and Busy" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-
     const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
     defer std.testing.allocator.free(path);
 
     const now_ms: i64 = 1_700_000_500_000;
     const start_ms = now_ms - 378_000;
-
     {
         var db = try Store.open(path, .create, .{});
         defer db.close();
-
-        const task_id = try db.createTask("Fix keyboard navigation");
-        _ = try db.apply(.{ .switch_task = task_id }, clock.Clock.fixed(&start_ms));
+        _ = try db.createCurrentTask("Fix nav", clock.Clock.fixed(&start_ms));
         _ = try db.apply(.start_focus, clock.Clock.fixed(&start_ms));
     }
 
-    var out_buf: [512]u8 = undefined;
-    var err_buf: [512]u8 = undefined;
+    var ob: [256]u8 = undefined;
+    var eb: [256]u8 = undefined;
 
-    // Running at 18:42 remaining.
+    // Running -> toggle pause -> toggle resume -> expired no-op.
     {
-        var out = std.Io.Writer.fixed(&out_buf);
-        var err = std.Io.Writer.fixed(&err_buf);
+        var out = std.Io.Writer.fixed(&ob);
+        var err = std.Io.Writer.fixed(&eb);
         try std.testing.expectEqual(
             @as(u8, 0),
             status(std.testing.io, path, now_ms, .{}, &out, &err),
         );
-        try std.testing.expectEqualStrings("18:42 · Fix keyboard navigation\n", out.buffered());
-        try std.testing.expectEqualStrings("", err.buffered());
-    }
-
-    // First toggle pauses.
-    {
-        var err = std.Io.Writer.fixed(&err_buf);
+        try std.testing.expectEqualStrings("18:42 · Fix nav\n", out.buffered());
         try std.testing.expectEqual(
             @as(u8, 0),
             toggle(std.testing.io, path, clock.Clock.fixed(&now_ms), .{}, &err),
         );
-        try std.testing.expectEqualStrings("", err.buffered());
-    }
-    {
-        var out = std.Io.Writer.fixed(&out_buf);
-        var err = std.Io.Writer.fixed(&err_buf);
+        out = std.Io.Writer.fixed(&ob);
         try std.testing.expectEqual(
             @as(u8, 0),
             status(std.testing.io, path, now_ms + 60_000, .{}, &out, &err),
         );
-        try std.testing.expectEqualStrings(
-            "Paused · 18:42 · Fix keyboard navigation\n",
-            out.buffered(),
-        );
-        try std.testing.expectEqualStrings("", err.buffered());
-    }
-
-    // Second toggle resumes.
-    const resume_ms = now_ms + 60_000;
-    {
-        var err = std.Io.Writer.fixed(&err_buf);
+        try std.testing.expectEqualStrings("Paused · 18:42 · Fix nav\n", out.buffered());
+        const resume_ms = now_ms + 60_000;
         try std.testing.expectEqual(
             @as(u8, 0),
             toggle(std.testing.io, path, clock.Clock.fixed(&resume_ms), .{}, &err),
         );
-        try std.testing.expectEqualStrings("", err.buffered());
-    }
-    {
-        var out = std.Io.Writer.fixed(&out_buf);
-        var err = std.Io.Writer.fixed(&err_buf);
+        const exp_ms = resume_ms + 20 * timer_mod.ms_per_minute;
+        out = std.Io.Writer.fixed(&ob);
         try std.testing.expectEqual(
             @as(u8, 0),
-            status(std.testing.io, path, resume_ms, .{}, &out, &err),
+            status(std.testing.io, path, exp_ms, .{}, &out, &err),
         );
-        try std.testing.expectEqualStrings("18:42 · Fix keyboard navigation\n", out.buffered());
-        try std.testing.expectEqualStrings("", err.buffered());
-    }
-
-    // Expired prints Time's up, and toggle is a no-op with exit 0.
-    const expired_ms = resume_ms + 20 * timer_mod.ms_per_minute;
-    {
-        var out = std.Io.Writer.fixed(&out_buf);
-        var err = std.Io.Writer.fixed(&err_buf);
+        try std.testing.expectEqualStrings("Time's up · Fix nav\n", out.buffered());
         try std.testing.expectEqual(
             @as(u8, 0),
-            status(std.testing.io, path, expired_ms, .{}, &out, &err),
-        );
-        try std.testing.expectEqualStrings(
-            "Time's up · Fix keyboard navigation\n",
-            out.buffered(),
+            toggle(std.testing.io, path, clock.Clock.fixed(&exp_ms), .{}, &err),
         );
         try std.testing.expectEqualStrings("", err.buffered());
     }
+
+    // Busy lock -> exit 1 with busy message.
     {
-        var err = std.Io.Writer.fixed(&err_buf);
-        try std.testing.expectEqual(
-            @as(u8, 0),
-            toggle(std.testing.io, path, clock.Clock.fixed(&expired_ms), .{}, &err),
-        );
-        try std.testing.expectEqualStrings("", err.buffered());
-    }
-}
-
-test "status and toggle report SchemaTooNew and Busy errors with exit 1" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const now_ms: i64 = 1_700_000_000_000;
-
-    // SchemaTooNew
-    const future_path = try test_support.dbPath(std.testing.allocator, &tmp, "future.db");
-    defer std.testing.allocator.free(future_path);
-    {
-        var db = try Store.open(future_path, .create, .{});
-        defer db.close();
-        try db.db.exec("PRAGMA user_version = 99;");
-    }
-
-    var out_buf: [512]u8 = undefined;
-    var err_buf: [512]u8 = undefined;
-    const want_new = "kelou: this kelou is older than the database; update kelou\n";
-
-    {
-        var out = std.Io.Writer.fixed(&out_buf);
-        var err = std.Io.Writer.fixed(&err_buf);
-        try std.testing.expectEqual(
-            @as(u8, 1),
-            status(std.testing.io, future_path, now_ms, .{}, &out, &err),
-        );
-        try std.testing.expectEqualStrings("", out.buffered());
-        try std.testing.expectEqualStrings(want_new, err.buffered());
-    }
-    {
-        var err = std.Io.Writer.fixed(&err_buf);
-        try std.testing.expectEqual(
-            @as(u8, 1),
-            toggle(std.testing.io, future_path, clock.Clock.fixed(&now_ms), .{}, &err),
-        );
-        try std.testing.expectEqualStrings(want_new, err.buffered());
-    }
-
-    // Busy lock
-    const busy_path = try test_support.dbPath(std.testing.allocator, &tmp, "busy.db");
-    defer std.testing.allocator.free(busy_path);
-
-    var locker = try Store.open(busy_path, .create, .{ .busy_timeout_ms = 50 });
-    defer locker.close();
-
-    try locker.db.exec("BEGIN IMMEDIATE;");
-    defer locker.db.exec("ROLLBACK;") catch {};
-
-    {
-        var err = std.Io.Writer.fixed(&err_buf);
-        try std.testing.expectEqual(
-            @as(u8, 1),
-            toggle(
-                std.testing.io,
-                busy_path,
-                clock.Clock.fixed(&now_ms),
-                .{ .busy_timeout_ms = 20 },
-                &err,
-            ),
-        );
+        var locker = try Store.open(path, .read_write, .{ .busy_timeout_ms = 50 });
+        defer locker.close();
+        try locker.db.exec("BEGIN IMMEDIATE;");
+        defer locker.db.exec("ROLLBACK;") catch {};
+        var err = std.Io.Writer.fixed(&eb);
+        const clk = clock.Clock.fixed(&now_ms);
+        const rc = toggle(std.testing.io, path, clk, .{ .busy_timeout_ms = 20 }, &err);
+        try std.testing.expectEqual(@as(u8, 1), rc);
         try std.testing.expectEqualStrings(
             "kelou: the database is busy; try again\n",
             err.buffered(),
         );
     }
+
+    // Newer schema -> exit 1 with out-of-date message.
+    {
+        var db = try Store.open(path, .read_write, .{});
+        defer db.close();
+        try db.db.exec("PRAGMA user_version = 99;");
+    }
+    var out = std.Io.Writer.fixed(&ob);
+    var err = std.Io.Writer.fixed(&eb);
+    const want_new = "kelou: this kelou is older than the database; update kelou\n";
+    try std.testing.expectEqual(@as(u8, 1), status(std.testing.io, path, now_ms, .{}, &out, &err));
+    try std.testing.expectEqualStrings(want_new, err.buffered());
+    err = std.Io.Writer.fixed(&eb);
+    try std.testing.expectEqual(
+        @as(u8, 1),
+        toggle(std.testing.io, path, clock.Clock.fixed(&now_ms), .{}, &err),
+    );
+    try std.testing.expectEqualStrings(want_new, err.buffered());
 }

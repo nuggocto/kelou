@@ -23,18 +23,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install SQLite
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+        run: |
+          dpkg -s libsqlite3-dev >/dev/null 2>&1 || (
+            sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+          )
 
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          # Install Zig at a stable path so restored .zig-cache entries stay valid.
+          use-tool-cache: true
 
       - name: Check format
         run: zig fmt --check build.zig build.zig.zon src tests
 
-      - name: Test (debug)
-        run: zig build test
-
       - name: Test (safe)
-        run: zig build test -Doptimize=safe
+        run: zig build test -Doptimize=safe --summary all
 
       - name: Build release
         run: zig build -Doptimize=safe

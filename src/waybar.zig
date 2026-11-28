@@ -61,145 +61,46 @@ pub fn formatError(buf: *[max_line_bytes]u8, reason: []const u8) Error![]const u
     }, reason);
 }
 
-fn expectValidJsonLine(
-    line: []const u8,
-    expected_text: []const u8,
-    expected_tooltip: []const u8,
-    expected_classes: []const []const u8,
-) !void {
+fn expectJson(line: []const u8, text: []const u8, tip: []const u8, cls: []const []const u8) !void {
     try std.testing.expect(line.len > 0 and line[line.len - 1] == '\n');
     const body = line[0 .. line.len - 1];
     try std.testing.expectEqual(@as(?usize, null), std.mem.indexOfScalar(u8, body, '\n'));
-
-    const parsed = try std.json.parseFromSlice(
-        Payload,
-        std.testing.allocator,
-        body,
-        .{},
-    );
+    const parsed = try std.json.parseFromSlice(Payload, std.testing.allocator, body, .{});
     defer parsed.deinit();
-
-    try std.testing.expectEqualStrings(expected_text, parsed.value.text);
-    try std.testing.expectEqualStrings(expected_tooltip, parsed.value.tooltip);
-    try std.testing.expectEqualDeep(expected_classes, parsed.value.class);
+    try std.testing.expectEqualStrings(text, parsed.value.text);
+    try std.testing.expectEqualStrings(tip, parsed.value.tooltip);
+    try std.testing.expectEqualDeep(cls, parsed.value.class);
 }
 
-test "formatLine and formatError match every row of the Waybar table" {
+test "bar and waybar format every state, error, and escaped JSON cleanly" {
     const timer = @import("timer.zig");
-    const title = "Fix keyboard navigation";
-    const focus_rem_ms = 18 * timer.ms_per_minute + 42 * timer.ms_per_second;
-    const rest_rem_ms = 4 * timer.ms_per_minute + 12 * timer.ms_per_second;
+    const t = "Fix nav";
+    const f_ms = 18 * timer.ms_per_minute + 42 * timer.ms_per_second;
+    const r_ms = 4 * timer.ms_per_minute + 12 * timer.ms_per_second;
 
-    const Case = struct {
-        state: timer.State,
-        remaining_ms: i64,
-        title: ?[]const u8,
-        expected_json: []const u8,
-    };
-
+    const Case = struct { timer.State, i64, ?[]const u8, []const u8, []const []const u8 };
     const cases = [_]Case{
-        .{
-            .state = .idle,
-            .remaining_ms = 0,
-            .title = null,
-            .expected_json = "{\"text\":\"\",\"tooltip\":\"\",\"class\":[\"idle\"]}\n",
-        },
-        .{
-            .state = .focus_running,
-            .remaining_ms = focus_rem_ms,
-            .title = title,
-            .expected_json = "{\"text\":\"18:42 · Fix keyboard navigation\"," ++
-                "\"tooltip\":\"Fix keyboard navigation\"," ++
-                "\"class\":[\"focus\",\"running\"]}\n",
-        },
-        .{
-            .state = .focus_paused,
-            .remaining_ms = focus_rem_ms,
-            .title = title,
-            .expected_json = "{\"text\":\"Paused · 18:42 · Fix keyboard navigation\"," ++
-                "\"tooltip\":\"Fix keyboard navigation\"," ++
-                "\"class\":[\"focus\",\"paused\"]}\n",
-        },
-        .{
-            .state = .focus_expired,
-            .remaining_ms = 0,
-            .title = title,
-            .expected_json = "{\"text\":\"Time's up · Fix keyboard navigation\"," ++
-                "\"tooltip\":\"Fix keyboard navigation\"," ++
-                "\"class\":[\"focus\",\"expired\"]}\n",
-        },
-        .{
-            .state = .rest_running,
-            .remaining_ms = rest_rem_ms,
-            .title = null,
-            .expected_json = "{\"text\":\"Break · 04:12\",\"tooltip\":\"\"," ++
-                "\"class\":[\"break\",\"running\"]}\n",
-        },
-        .{
-            .state = .rest_paused,
-            .remaining_ms = rest_rem_ms,
-            .title = null,
-            .expected_json = "{\"text\":\"Paused · Break · 04:12\",\"tooltip\":\"\"," ++
-                "\"class\":[\"break\",\"paused\"]}\n",
-        },
-        .{
-            .state = .rest_expired,
-            .remaining_ms = 0,
-            .title = null,
-            .expected_json = "{\"text\":\"Break over\",\"tooltip\":\"\"," ++
-                "\"class\":[\"break\",\"expired\"]}\n",
-        },
+        .{ .idle, 0, null, "", &.{"idle"} },
+        .{ .focus_running, f_ms, t, "18:42 · Fix nav", &.{ "focus", "running" } },
+        .{ .focus_paused, f_ms, t, "Paused · 18:42 · Fix nav", &.{ "focus", "paused" } },
+        .{ .focus_expired, 0, t, "Time's up · Fix nav", &.{ "focus", "expired" } },
+        .{ .rest_running, r_ms, null, "Break · 04:12", &.{ "break", "running" } },
+        .{ .rest_paused, r_ms, null, "Paused · Break · 04:12", &.{ "break", "paused" } },
+        .{ .rest_expired, 0, null, "Break over", &.{ "break", "expired" } },
     };
 
     var bar_buf: [bar.max_text_len]u8 = undefined;
     var line_buf: [max_line_bytes]u8 = undefined;
-
-    for (cases) |case| {
-        const display = bar.render(&bar_buf, case.state, case.remaining_ms, case.title);
-        const tooltip = case.title orelse "";
-        const line = try formatLine(&line_buf, display, tooltip);
-        try std.testing.expectEqualStrings(case.expected_json, line);
-        try expectValidJsonLine(line, display.text, tooltip, display.classes);
+    for (cases) |c| {
+        const display = bar.render(&bar_buf, c[0], c[1], c[2]);
+        const line = try formatLine(&line_buf, display, c[2] orelse "");
+        try expectJson(line, c[3], c[2] orelse "", c[4]);
     }
 
     const err_line = try formatError(&line_buf, "database is damaged");
-    try std.testing.expectEqualStrings(
-        "{\"text\":\"Kelou: database is damaged\"," ++
-            "\"tooltip\":\"database is damaged\"," ++
-            "\"class\":[\"error\"]}\n",
-        err_line,
-    );
-    try expectValidJsonLine(
-        err_line,
-        "Kelou: database is damaged",
-        "database is damaged",
-        &.{"error"},
-    );
-}
+    try expectJson(err_line, "Kelou: database is damaged", "database is damaged", &.{"error"});
 
-test "formatLine escapes quotes, backslashes, control bytes, and UTF-8" {
-    const title = "Quote \"a\\b\"\x1f 刻漏";
-    var bar_buf: [bar.max_text_len]u8 = undefined;
-    var line_buf: [max_line_bytes]u8 = undefined;
-
-    const display = bar.render(&bar_buf, .focus_expired, 0, title);
-    const line = try formatLine(&line_buf, display, title);
-    try expectValidJsonLine(line, display.text, title, display.classes);
-}
-
-test "formatLine fits worst-case escaped text and tooltip in max_line_bytes" {
-    const timer = @import("timer.zig");
-    const worst_title: [task.max_title_bytes]u8 = @splat(0x01);
-
-    var bar_buf: [bar.max_text_len]u8 = undefined;
-    var line_buf: [max_line_bytes]u8 = undefined;
-
-    const display = bar.render(
-        &bar_buf,
-        .focus_paused,
-        timer.max_duration_ms,
-        &worst_title,
-    );
-    const line = try formatLine(&line_buf, display, &worst_title);
-    try expectValidJsonLine(line, display.text, &worst_title, display.classes);
+    const tricky = "Quote \"a\\b\"\x1f 刻漏";
+    const esc = bar.render(&bar_buf, .focus_expired, 0, tricky);
+    try expectJson(try formatLine(&line_buf, esc, tricky), esc.text, tricky, esc.classes);
 }

@@ -3,7 +3,6 @@ const linux = std.os.linux;
 const vaxis = @import("vaxis");
 
 const clock = @import("clock.zig");
-const inotify = @import("inotify.zig");
 const keymap = @import("keymap.zig");
 const store = @import("store.zig");
 const task = @import("task.zig");
@@ -15,7 +14,6 @@ const Event = union(enum) {
     key_press: vaxis.Key,
     winsize: vaxis.Winsize,
     tick,
-    db_changed,
     quit,
 };
 
@@ -32,6 +30,7 @@ const DurationField = enum {
 };
 
 const query_timeout = std.Io.Duration.fromMilliseconds(250);
+const poll_interval_ms: i32 = 250;
 
 /// Global eventfd descriptor written by SIGHUP/SIGTERM handlers (async-signal-safe).
 var signal_event_fd: std.atomic.Value(i32) = .init(-1);
@@ -72,33 +71,21 @@ fn restoreSignalHandlers() void {
 }
 
 const HelperContext = struct {
-    io: std.Io,
     loop: *vaxis.Loop(Event),
-    dir_path: [:0]const u8,
     event_fd: std.posix.fd_t,
     stop_requested: std.atomic.Value(bool) = .init(false),
     quit_requested: std.atomic.Value(bool) = .init(false),
 };
 
 fn helperThreadMain(ctx: *HelperContext) void {
-    var watcher: inotify.DirWatcher = .{};
-    defer watcher.deinit();
-
-    watcher.watchDir(ctx.dir_path) catch {};
-
     while (!ctx.stop_requested.load(.acquire)) {
-        const now_ms = clock.nowMs(ctx.io);
-        const timeout_ms: i32 = @intCast(1_000 - @mod(now_ms, 1_000));
+        var fds = [_]std.posix.pollfd{.{
+            .fd = ctx.event_fd,
+            .events = std.posix.POLL.IN,
+            .revents = 0,
+        }};
 
-        var fds: [2]std.posix.pollfd = undefined;
-        var nfds: usize = 1;
-        fds[0] = .{ .fd = ctx.event_fd, .events = std.posix.POLL.IN, .revents = 0 };
-        if (watcher.fileDescriptor()) |wfd| {
-            fds[1] = .{ .fd = wfd, .events = std.posix.POLL.IN, .revents = 0 };
-            nfds = 2;
-        }
-
-        const ready = std.posix.poll(fds[0..nfds], timeout_ms) catch continue;
+        const ready = std.posix.poll(&fds, poll_interval_ms) catch continue;
         if (ready == 0) {
             _ = ctx.loop.tryPostEvent(.tick) catch {};
             continue;
@@ -113,18 +100,6 @@ fn helperThreadMain(ctx: *HelperContext) void {
             ctx.quit_requested.store(true, .release);
             _ = ctx.loop.tryPostEvent(.quit) catch {};
             break;
-        }
-
-        if (nfds == 2 and fds[1].revents & std.posix.POLL.IN != 0) {
-            var saw_db_event = false;
-            while (watcher.readEvents() catch null) |ev| {
-                if (inotify.isDatabaseFile(ev.name)) {
-                    saw_db_event = true;
-                }
-            }
-            if (saw_db_event) {
-                _ = ctx.loop.tryPostEvent(.db_changed) catch {};
-            }
         }
     }
 }
@@ -432,9 +407,7 @@ pub fn run(
     defer restoreSignalHandlers();
 
     var helper_ctx: HelperContext = .{
-        .io = io,
         .loop = &loop,
-        .dir_path = dir_path,
         .event_fd = event_fd,
     };
     const helper = try std.Thread.spawn(.{}, helperThreadMain, .{&helper_ctx});
@@ -466,10 +439,6 @@ pub fn run(
                 try drawAndRender(&vx, &tty, &app);
             },
             .tick => {
-                app.syncIfExternalChange();
-                try drawAndRender(&vx, &tty, &app);
-            },
-            .db_changed => {
                 app.syncIfExternalChange();
                 try drawAndRender(&vx, &tty, &app);
             },

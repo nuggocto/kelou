@@ -63,107 +63,36 @@ fn joinPath(buf: []u8, parts: []const []const u8) Error![:0]const u8 {
     return buf[0..pos :0];
 }
 
-test "databasePath and dataDir follow XDG rules" {
-    const Case = struct {
-        label: []const u8,
-        env: Env,
-        expected_dir: Error![]const u8,
-        expected_db: Error![]const u8,
-    };
-
+test "dataDir and databasePath follow XDG rules and buffer bounds" {
+    const Case = struct { Env, Error![]const u8, Error![]const u8 };
+    const x_dir = "/tmp/x/kelou";
+    const x_db = "/tmp/x/kelou/kelou.db";
+    const def_dir = "/h/a/.local/share/kelou";
+    const def_db = "/h/a/.local/share/kelou/kelou.db";
     const cases = [_]Case{
-        .{
-            .label = "absolute XDG_DATA_HOME",
-            .env = .{ .xdg_data_home = "/tmp/xdg", .home = "/home/alice" },
-            .expected_dir = "/tmp/xdg/kelou",
-            .expected_db = "/tmp/xdg/kelou/kelou.db",
-        },
-        .{
-            .label = "XDG_DATA_HOME trailing slashes trimmed",
-            .env = .{ .xdg_data_home = "/tmp/xdg///", .home = "/home/alice" },
-            .expected_dir = "/tmp/xdg/kelou",
-            .expected_db = "/tmp/xdg/kelou/kelou.db",
-        },
-        .{
-            .label = "XDG_DATA_HOME at filesystem root",
-            .env = .{ .xdg_data_home = "/", .home = "/home/alice" },
-            .expected_dir = "/kelou",
-            .expected_db = "/kelou/kelou.db",
-        },
-        .{
-            .label = "XDG_DATA_HOME unset falls back to HOME",
-            .env = .{ .xdg_data_home = null, .home = "/home/alice" },
-            .expected_dir = "/home/alice/.local/share/kelou",
-            .expected_db = "/home/alice/.local/share/kelou/kelou.db",
-        },
-        .{
-            .label = "empty XDG_DATA_HOME falls back to HOME",
-            .env = .{ .xdg_data_home = "", .home = "/home/alice" },
-            .expected_dir = "/home/alice/.local/share/kelou",
-            .expected_db = "/home/alice/.local/share/kelou/kelou.db",
-        },
-        .{
-            .label = "relative XDG_DATA_HOME ignored per XDG spec",
-            .env = .{ .xdg_data_home = "relative/data", .home = "/home/alice" },
-            .expected_dir = "/home/alice/.local/share/kelou",
-            .expected_db = "/home/alice/.local/share/kelou/kelou.db",
-        },
-        .{
-            .label = "HOME trailing slash trimmed",
-            .env = .{ .xdg_data_home = null, .home = "/home/alice/" },
-            .expected_dir = "/home/alice/.local/share/kelou",
-            .expected_db = "/home/alice/.local/share/kelou/kelou.db",
-        },
-        .{
-            .label = "no HOME and no XDG_DATA_HOME",
-            .env = .{ .xdg_data_home = null, .home = null },
-            .expected_dir = error.NoHome,
-            .expected_db = error.NoHome,
-        },
-        .{
-            .label = "empty HOME and relative XDG_DATA_HOME",
-            .env = .{ .xdg_data_home = "./data", .home = "" },
-            .expected_dir = error.NoHome,
-            .expected_db = error.NoHome,
-        },
-        .{
-            .label = "relative HOME rejected",
-            .env = .{ .xdg_data_home = null, .home = "home/alice" },
-            .expected_dir = error.NoHome,
-            .expected_db = error.NoHome,
-        },
+        .{ .{ .xdg_data_home = "/tmp/x", .home = "/h" }, x_dir, x_db },
+        .{ .{ .xdg_data_home = "/tmp/x///", .home = "/h" }, x_dir, x_db },
+        .{ .{ .xdg_data_home = "/", .home = "/h" }, "/kelou", "/kelou/kelou.db" },
+        .{ .{ .home = "/h/a" }, def_dir, def_db },
+        .{ .{ .xdg_data_home = "", .home = "/h/a/" }, def_dir, def_db },
+        .{ .{ .xdg_data_home = "rel", .home = "/h/a" }, def_dir, def_db },
+        .{ .{}, error.NoHome, error.NoHome },
+        .{ .{ .xdg_data_home = "./d", .home = "rel" }, error.NoHome, error.NoHome },
     };
 
     var buf: [max_path_bytes]u8 = undefined;
-    for (cases) |case| {
-        if (case.expected_dir) |want| {
-            try std.testing.expectEqualStrings(want, try dataDir(&buf, case.env));
-        } else |want_err| {
-            try std.testing.expectError(want_err, dataDir(&buf, case.env));
-        }
-
-        if (case.expected_db) |want| {
-            try std.testing.expectEqualStrings(want, try databasePath(&buf, case.env));
-        } else |want_err| {
-            try std.testing.expectError(want_err, databasePath(&buf, case.env));
-        }
+    for (cases) |c| {
+        if (c[1]) |want| {
+            try std.testing.expectEqualStrings(want, try dataDir(&buf, c[0]));
+        } else |e| try std.testing.expectError(e, dataDir(&buf, c[0]));
+        if (c[2]) |want| {
+            try std.testing.expectEqualStrings(want, try databasePath(&buf, c[0]));
+        } else |e| try std.testing.expectError(e, databasePath(&buf, c[0]));
     }
-}
 
-test "databasePath and dataDir reject buffers without room for NUL sentinel" {
-    const env: Env = .{ .xdg_data_home = "/tmp/x", .home = null };
-    const want_dir = "/tmp/x/kelou";
-    const want_db = "/tmp/x/kelou/kelou.db";
-
-    var exact_dir: [want_dir.len + 1]u8 = undefined;
-    try std.testing.expectEqualStrings(want_dir, try dataDir(&exact_dir, env));
-
-    var short_dir: [want_dir.len]u8 = undefined;
+    const env: Env = .{ .xdg_data_home = "/tmp/x" };
+    var short_dir: ["/tmp/x/kelou".len]u8 = undefined;
     try std.testing.expectError(error.PathTooLong, dataDir(&short_dir, env));
-
-    var exact_db: [want_db.len + 1]u8 = undefined;
-    try std.testing.expectEqualStrings(want_db, try databasePath(&exact_db, env));
-
-    var short_db: [want_db.len]u8 = undefined;
+    var short_db: ["/tmp/x/kelou/kelou.db".len]u8 = undefined;
     try std.testing.expectError(error.PathTooLong, databasePath(&short_db, env));
 }

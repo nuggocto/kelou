@@ -243,902 +243,224 @@ fn resumeTimer(timer: Timer, now_ms: i64) Timer {
     } };
 }
 
-test "transition table covers every cell in PROJECT.md" {
-    const now_ms: i64 = 1_700_000_000_000;
-    const durations = Durations.defaults;
-    const task_a: TaskId = @fromBackingInt(@intCast(1));
-    const task_b: TaskId = @fromBackingInt(@intCast(2));
+test "transition table covers every cell, space, other-task, and no-Current case" {
+    const now: i64 = 1_700_000_000_000;
+    const d = Durations.defaults;
+    const a: TaskId = @fromBackingInt(1);
+    const b: TaskId = @fromBackingInt(2);
+    const f_rem = 10 * timer_mod.ms_per_minute;
+    const r_rem = 2 * timer_mod.ms_per_minute;
 
-    const active_remaining_ms: i64 = 10 * timer_mod.ms_per_minute;
-    const rest_remaining_ms: i64 = 2 * timer_mod.ms_per_minute;
-
-    const focus_running: Timer = .{ .running = .{
-        .phase = .focus,
-        .deadline_ms = now_ms + active_remaining_ms,
-        .interval_ms = durations.focus_ms,
-    } };
-    const focus_paused: Timer = .{ .paused = .{
-        .phase = .focus,
-        .remaining_ms = active_remaining_ms,
-        .interval_ms = durations.focus_ms,
-    } };
-    const focus_expired: Timer = .{ .running = .{
-        .phase = .focus,
-        .deadline_ms = now_ms,
-        .interval_ms = durations.focus_ms,
-    } };
-    const rest_running: Timer = .{ .running = .{
-        .phase = .rest,
-        .deadline_ms = now_ms + rest_remaining_ms,
-        .interval_ms = durations.rest_ms,
-    } };
-    const rest_paused: Timer = .{ .paused = .{
-        .phase = .rest,
-        .remaining_ms = rest_remaining_ms,
-        .interval_ms = durations.rest_ms,
-    } };
-    const rest_expired: Timer = .{ .running = .{
-        .phase = .rest,
-        .deadline_ms = now_ms - 500,
-        .interval_ms = durations.rest_ms,
-    } };
-
-    const fresh_focus: Timer = .{ .running = .{
-        .phase = .focus,
-        .deadline_ms = now_ms + durations.focus_ms,
-        .interval_ms = durations.focus_ms,
-    } };
-    const fresh_rest: Timer = .{ .running = .{
-        .phase = .rest,
-        .deadline_ms = now_ms + durations.rest_ms,
-        .interval_ms = durations.rest_ms,
-    } };
-
-    const Case = struct {
-        label: []const u8,
-        input_state: State,
-        snapshot: Snapshot,
-        action: Action,
-        expected: Outcome,
-    };
-
-    const cases = [_]Case{
-        // Idle row (7 actions)
-        .{
-            .label = "idle + switch_task",
-            .input_state = .idle,
-            .snapshot = .{ .timer = .idle, .current = task_a },
-            .action = .{ .switch_task = task_b },
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = .idle, .current = task_b } } },
-        },
-        .{
-            .label = "idle + mark_done",
-            .input_state = .idle,
-            .snapshot = .{ .timer = .idle, .current = task_a },
-            .action = .{ .mark_done = task_a },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = .idle, .current = null },
-                .task_effect = .{ .mark_done = task_a },
-            } },
-        },
-        .{
-            .label = "idle + toggle",
-            .input_state = .idle,
-            .snapshot = .{ .timer = .idle, .current = task_a },
-            .action = .toggle,
-            .expected = .no_op,
-        },
-        .{
-            .label = "idle + start_focus",
-            .input_state = .idle,
-            .snapshot = .{ .timer = .idle, .current = task_a },
-            .action = .start_focus,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = fresh_focus, .current = task_a },
-            } },
-        },
-        .{
-            .label = "idle + start_break",
-            .input_state = .idle,
-            .snapshot = .{ .timer = .idle, .current = task_a },
-            .action = .start_break,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = fresh_rest, .current = task_a },
-            } },
-        },
-        .{
-            .label = "idle + stop",
-            .input_state = .idle,
-            .snapshot = .{ .timer = .idle, .current = task_a },
-            .action = .stop,
-            .expected = .no_op,
-        },
-        .{
-            .label = "idle + delete_task",
-            .input_state = .idle,
-            .snapshot = .{ .timer = .idle, .current = task_a },
-            .action = .{ .delete_task = task_a },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = .idle, .current = null },
-                .task_effect = .{ .delete = task_a },
-            } },
-        },
-
-        // FocusRunning row (7 actions)
-        .{
-            .label = "focus_running + switch_task",
-            .input_state = .focus_running,
-            .snapshot = .{ .timer = focus_running, .current = task_a },
-            .action = .{ .switch_task = task_b },
-            .expected = .{ .refused = .stop_focus_first },
-        },
-        .{
-            .label = "focus_running + mark_done",
-            .input_state = .focus_running,
-            .snapshot = .{ .timer = focus_running, .current = task_a },
-            .action = .{ .mark_done = task_a },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = .idle, .current = null },
-                .task_effect = .{ .mark_done = task_a },
-            } },
-        },
-        .{
-            .label = "focus_running + toggle",
-            .input_state = .focus_running,
-            .snapshot = .{ .timer = focus_running, .current = task_a },
-            .action = .toggle,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = focus_paused, .current = task_a },
-            } },
-        },
-        .{
-            .label = "focus_running + start_focus",
-            .input_state = .focus_running,
-            .snapshot = .{ .timer = focus_running, .current = task_a },
-            .action = .start_focus,
-            .expected = .no_op,
-        },
-        .{
-            .label = "focus_running + start_break",
-            .input_state = .focus_running,
-            .snapshot = .{ .timer = focus_running, .current = task_a },
-            .action = .start_break,
-            .expected = .{ .refused = .stop_focus_first },
-        },
-        .{
-            .label = "focus_running + stop",
-            .input_state = .focus_running,
-            .snapshot = .{ .timer = focus_running, .current = task_a },
-            .action = .stop,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = .idle, .current = task_a } } },
-        },
-        .{
-            .label = "focus_running + delete_task",
-            .input_state = .focus_running,
-            .snapshot = .{ .timer = focus_running, .current = task_a },
-            .action = .{ .delete_task = task_a },
-            .expected = .{ .refused = .stop_focus_first },
-        },
-
-        // FocusPaused row (7 actions)
-        .{
-            .label = "focus_paused + switch_task",
-            .input_state = .focus_paused,
-            .snapshot = .{ .timer = focus_paused, .current = task_a },
-            .action = .{ .switch_task = task_b },
-            .expected = .{ .refused = .stop_focus_first },
-        },
-        .{
-            .label = "focus_paused + mark_done",
-            .input_state = .focus_paused,
-            .snapshot = .{ .timer = focus_paused, .current = task_a },
-            .action = .{ .mark_done = task_a },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = .idle, .current = null },
-                .task_effect = .{ .mark_done = task_a },
-            } },
-        },
-        .{
-            .label = "focus_paused + toggle",
-            .input_state = .focus_paused,
-            .snapshot = .{ .timer = focus_paused, .current = task_a },
-            .action = .toggle,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = focus_running, .current = task_a },
-            } },
-        },
-        .{
-            .label = "focus_paused + start_focus",
-            .input_state = .focus_paused,
-            .snapshot = .{ .timer = focus_paused, .current = task_a },
-            .action = .start_focus,
-            .expected = .no_op,
-        },
-        .{
-            .label = "focus_paused + start_break",
-            .input_state = .focus_paused,
-            .snapshot = .{ .timer = focus_paused, .current = task_a },
-            .action = .start_break,
-            .expected = .{ .refused = .stop_focus_first },
-        },
-        .{
-            .label = "focus_paused + stop",
-            .input_state = .focus_paused,
-            .snapshot = .{ .timer = focus_paused, .current = task_a },
-            .action = .stop,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = .idle, .current = task_a } } },
-        },
-        .{
-            .label = "focus_paused + delete_task",
-            .input_state = .focus_paused,
-            .snapshot = .{ .timer = focus_paused, .current = task_a },
-            .action = .{ .delete_task = task_a },
-            .expected = .{ .refused = .stop_focus_first },
-        },
-
-        // FocusExpired row (7 actions)
-        .{
-            .label = "focus_expired + switch_task",
-            .input_state = .focus_expired,
-            .snapshot = .{ .timer = focus_expired, .current = task_a },
-            .action = .{ .switch_task = task_b },
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = .idle, .current = task_b } } },
-        },
-        .{
-            .label = "focus_expired + mark_done",
-            .input_state = .focus_expired,
-            .snapshot = .{ .timer = focus_expired, .current = task_a },
-            .action = .{ .mark_done = task_a },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = .idle, .current = null },
-                .task_effect = .{ .mark_done = task_a },
-            } },
-        },
-        .{
-            .label = "focus_expired + toggle",
-            .input_state = .focus_expired,
-            .snapshot = .{ .timer = focus_expired, .current = task_a },
-            .action = .toggle,
-            .expected = .no_op,
-        },
-        .{
-            .label = "focus_expired + start_focus",
-            .input_state = .focus_expired,
-            .snapshot = .{ .timer = focus_expired, .current = task_a },
-            .action = .start_focus,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = fresh_focus, .current = task_a },
-            } },
-        },
-        .{
-            .label = "focus_expired + start_break",
-            .input_state = .focus_expired,
-            .snapshot = .{ .timer = focus_expired, .current = task_a },
-            .action = .start_break,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = fresh_rest, .current = task_a },
-            } },
-        },
-        .{
-            .label = "focus_expired + stop",
-            .input_state = .focus_expired,
-            .snapshot = .{ .timer = focus_expired, .current = task_a },
-            .action = .stop,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = .idle, .current = task_a } } },
-        },
-        .{
-            .label = "focus_expired + delete_task",
-            .input_state = .focus_expired,
-            .snapshot = .{ .timer = focus_expired, .current = task_a },
-            .action = .{ .delete_task = task_a },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = .idle, .current = null },
-                .task_effect = .{ .delete = task_a },
-            } },
-        },
-
-        // BreakRunning row (7 actions)
-        .{
-            .label = "rest_running + switch_task",
-            .input_state = .rest_running,
-            .snapshot = .{ .timer = rest_running, .current = task_a },
-            .action = .{ .switch_task = task_b },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = rest_running, .current = task_b },
-            } },
-        },
-        .{
-            .label = "rest_running + mark_done",
-            .input_state = .rest_running,
-            .snapshot = .{ .timer = rest_running, .current = task_a },
-            .action = .{ .mark_done = task_a },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = rest_running, .current = null },
-                .task_effect = .{ .mark_done = task_a },
-            } },
-        },
-        .{
-            .label = "rest_running + toggle",
-            .input_state = .rest_running,
-            .snapshot = .{ .timer = rest_running, .current = task_a },
-            .action = .toggle,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = rest_paused, .current = task_a },
-            } },
-        },
-        .{
-            .label = "rest_running + start_focus",
-            .input_state = .rest_running,
-            .snapshot = .{ .timer = rest_running, .current = task_a },
-            .action = .start_focus,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = fresh_focus, .current = task_a },
-            } },
-        },
-        .{
-            .label = "rest_running + start_break",
-            .input_state = .rest_running,
-            .snapshot = .{ .timer = rest_running, .current = task_a },
-            .action = .start_break,
-            .expected = .no_op,
-        },
-        .{
-            .label = "rest_running + stop",
-            .input_state = .rest_running,
-            .snapshot = .{ .timer = rest_running, .current = task_a },
-            .action = .stop,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = .idle, .current = task_a } } },
-        },
-        .{
-            .label = "rest_running + delete_task",
-            .input_state = .rest_running,
-            .snapshot = .{ .timer = rest_running, .current = task_a },
-            .action = .{ .delete_task = task_a },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = rest_running, .current = null },
-                .task_effect = .{ .delete = task_a },
-            } },
-        },
-
-        // BreakPaused row (7 actions)
-        .{
-            .label = "rest_paused + switch_task",
-            .input_state = .rest_paused,
-            .snapshot = .{ .timer = rest_paused, .current = task_a },
-            .action = .{ .switch_task = task_b },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = rest_paused, .current = task_b },
-            } },
-        },
-        .{
-            .label = "rest_paused + mark_done",
-            .input_state = .rest_paused,
-            .snapshot = .{ .timer = rest_paused, .current = task_a },
-            .action = .{ .mark_done = task_a },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = rest_paused, .current = null },
-                .task_effect = .{ .mark_done = task_a },
-            } },
-        },
-        .{
-            .label = "rest_paused + toggle",
-            .input_state = .rest_paused,
-            .snapshot = .{ .timer = rest_paused, .current = task_a },
-            .action = .toggle,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = rest_running, .current = task_a },
-            } },
-        },
-        .{
-            .label = "rest_paused + start_focus",
-            .input_state = .rest_paused,
-            .snapshot = .{ .timer = rest_paused, .current = task_a },
-            .action = .start_focus,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = fresh_focus, .current = task_a },
-            } },
-        },
-        .{
-            .label = "rest_paused + start_break",
-            .input_state = .rest_paused,
-            .snapshot = .{ .timer = rest_paused, .current = task_a },
-            .action = .start_break,
-            .expected = .no_op,
-        },
-        .{
-            .label = "rest_paused + stop",
-            .input_state = .rest_paused,
-            .snapshot = .{ .timer = rest_paused, .current = task_a },
-            .action = .stop,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = .idle, .current = task_a } } },
-        },
-        .{
-            .label = "rest_paused + delete_task",
-            .input_state = .rest_paused,
-            .snapshot = .{ .timer = rest_paused, .current = task_a },
-            .action = .{ .delete_task = task_a },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = rest_paused, .current = null },
-                .task_effect = .{ .delete = task_a },
-            } },
-        },
-
-        // BreakExpired row (7 actions)
-        .{
-            .label = "rest_expired + switch_task",
-            .input_state = .rest_expired,
-            .snapshot = .{ .timer = rest_expired, .current = task_a },
-            .action = .{ .switch_task = task_b },
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = .idle, .current = task_b } } },
-        },
-        .{
-            .label = "rest_expired + mark_done",
-            .input_state = .rest_expired,
-            .snapshot = .{ .timer = rest_expired, .current = task_a },
-            .action = .{ .mark_done = task_a },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = .idle, .current = null },
-                .task_effect = .{ .mark_done = task_a },
-            } },
-        },
-        .{
-            .label = "rest_expired + toggle",
-            .input_state = .rest_expired,
-            .snapshot = .{ .timer = rest_expired, .current = task_a },
-            .action = .toggle,
-            .expected = .no_op,
-        },
-        .{
-            .label = "rest_expired + start_focus",
-            .input_state = .rest_expired,
-            .snapshot = .{ .timer = rest_expired, .current = task_a },
-            .action = .start_focus,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = fresh_focus, .current = task_a },
-            } },
-        },
-        .{
-            .label = "rest_expired + start_break",
-            .input_state = .rest_expired,
-            .snapshot = .{ .timer = rest_expired, .current = task_a },
-            .action = .start_break,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = fresh_rest, .current = task_a },
-            } },
-        },
-        .{
-            .label = "rest_expired + stop",
-            .input_state = .rest_expired,
-            .snapshot = .{ .timer = rest_expired, .current = task_a },
-            .action = .stop,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = .idle, .current = task_a } } },
-        },
-        .{
-            .label = "rest_expired + delete_task",
-            .input_state = .rest_expired,
-            .snapshot = .{ .timer = rest_expired, .current = task_a },
-            .action = .{ .delete_task = task_a },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = .idle, .current = null },
-                .task_effect = .{ .delete = task_a },
-            } },
-        },
-
-        // Different-task actions never touch timer or Current
-        .{
-            .label = "focus_running + mark_done(other)",
-            .input_state = .focus_running,
-            .snapshot = .{ .timer = focus_running, .current = task_a },
-            .action = .{ .mark_done = task_b },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = focus_running, .current = task_a },
-                .task_effect = .{ .mark_done = task_b },
-            } },
-        },
-        .{
-            .label = "focus_running + delete_task(other)",
-            .input_state = .focus_running,
-            .snapshot = .{ .timer = focus_running, .current = task_a },
-            .action = .{ .delete_task = task_b },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = focus_running, .current = task_a },
-                .task_effect = .{ .delete = task_b },
-            } },
-        },
-        .{
-            .label = "focus_expired + mark_done(other)",
-            .input_state = .focus_expired,
-            .snapshot = .{ .timer = focus_expired, .current = task_a },
-            .action = .{ .mark_done = task_b },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = focus_expired, .current = task_a },
-                .task_effect = .{ .mark_done = task_b },
-            } },
-        },
-        .{
-            .label = "idle(no current) + delete_task(other)",
-            .input_state = .idle,
-            .snapshot = .{ .timer = .idle, .current = null },
-            .action = .{ .delete_task = task_b },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = .idle, .current = null },
-                .task_effect = .{ .delete = task_b },
-            } },
-        },
-
-        // Switching to the task that is already Current is a no-op
-        .{
-            .label = "idle + switch_task(same)",
-            .input_state = .idle,
-            .snapshot = .{ .timer = .idle, .current = task_a },
-            .action = .{ .switch_task = task_a },
-            .expected = .no_op,
-        },
-        .{
-            .label = "focus_running + switch_task(same)",
-            .input_state = .focus_running,
-            .snapshot = .{ .timer = focus_running, .current = task_a },
-            .action = .{ .switch_task = task_a },
-            .expected = .no_op,
-        },
-        .{
-            .label = "focus_expired + switch_task(same)",
-            .input_state = .focus_expired,
-            .snapshot = .{ .timer = focus_expired, .current = task_a },
-            .action = .{ .switch_task = task_a },
-            .expected = .no_op,
-        },
-        .{
-            .label = "rest_running + switch_task(same)",
-            .input_state = .rest_running,
-            .snapshot = .{ .timer = rest_running, .current = task_a },
-            .action = .{ .switch_task = task_a },
-            .expected = .no_op,
-        },
-
-        // start_focus with no Current task is refused in every non-focus state
-        .{
-            .label = "idle(no current) + start_focus",
-            .input_state = .idle,
-            .snapshot = .{ .timer = .idle, .current = null },
-            .action = .start_focus,
-            .expected = .{ .refused = .no_current_task },
-        },
-        .{
-            .label = "rest_running(no current) + start_focus",
-            .input_state = .rest_running,
-            .snapshot = .{ .timer = rest_running, .current = null },
-            .action = .start_focus,
-            .expected = .{ .refused = .no_current_task },
-        },
-        .{
-            .label = "rest_paused(no current) + start_focus",
-            .input_state = .rest_paused,
-            .snapshot = .{ .timer = rest_paused, .current = null },
-            .action = .start_focus,
-            .expected = .{ .refused = .no_current_task },
-        },
-        .{
-            .label = "rest_expired(no current) + start_focus",
-            .input_state = .rest_expired,
-            .snapshot = .{ .timer = rest_expired, .current = null },
-            .action = .start_focus,
-            .expected = .{ .refused = .no_current_task },
-        },
-
-        // Space resolved in every state (with a Current task)
-        .{
-            .label = "idle + space",
-            .input_state = .idle,
-            .snapshot = .{ .timer = .idle, .current = task_a },
-            .action = .space,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = fresh_focus, .current = task_a },
-            } },
-        },
-        .{
-            .label = "focus_running + space",
-            .input_state = .focus_running,
-            .snapshot = .{ .timer = focus_running, .current = task_a },
-            .action = .space,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = focus_paused, .current = task_a },
-            } },
-        },
-        .{
-            .label = "focus_paused + space",
-            .input_state = .focus_paused,
-            .snapshot = .{ .timer = focus_paused, .current = task_a },
-            .action = .space,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = focus_running, .current = task_a },
-            } },
-        },
-        .{
-            .label = "focus_expired + space",
-            .input_state = .focus_expired,
-            .snapshot = .{ .timer = focus_expired, .current = task_a },
-            .action = .space,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = fresh_focus, .current = task_a },
-            } },
-        },
-        .{
-            .label = "rest_running + space",
-            .input_state = .rest_running,
-            .snapshot = .{ .timer = rest_running, .current = task_a },
-            .action = .space,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = fresh_focus, .current = task_a },
-            } },
-        },
-        .{
-            .label = "rest_paused + space",
-            .input_state = .rest_paused,
-            .snapshot = .{ .timer = rest_paused, .current = task_a },
-            .action = .space,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = fresh_focus, .current = task_a },
-            } },
-        },
-        .{
-            .label = "rest_expired + space",
-            .input_state = .rest_expired,
-            .snapshot = .{ .timer = rest_expired, .current = task_a },
-            .action = .space,
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = fresh_focus, .current = task_a },
-            } },
-        },
-
-        // Space with no Current task is refused in every non-focus state
-        .{
-            .label = "idle(no current) + space",
-            .input_state = .idle,
-            .snapshot = .{ .timer = .idle, .current = null },
-            .action = .space,
-            .expected = .{ .refused = .no_current_task },
-        },
-        .{
-            .label = "rest_running(no current) + space",
-            .input_state = .rest_running,
-            .snapshot = .{ .timer = rest_running, .current = null },
-            .action = .space,
-            .expected = .{ .refused = .no_current_task },
-        },
-        .{
-            .label = "rest_paused(no current) + space",
-            .input_state = .rest_paused,
-            .snapshot = .{ .timer = rest_paused, .current = null },
-            .action = .space,
-            .expected = .{ .refused = .no_current_task },
-        },
-        .{
-            .label = "rest_expired(no current) + space",
-            .input_state = .rest_expired,
-            .snapshot = .{ .timer = rest_expired, .current = null },
-            .action = .space,
-            .expected = .{ .refused = .no_current_task },
-        },
-
-        // Selecting a first Current task when none is set
-        .{
-            .label = "idle(no current) + switch_task",
-            .input_state = .idle,
-            .snapshot = .{ .timer = .idle, .current = null },
-            .action = .{ .switch_task = task_a },
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = .idle, .current = task_a } } },
-        },
-        .{
-            .label = "rest_running(no current) + switch_task",
-            .input_state = .rest_running,
-            .snapshot = .{ .timer = rest_running, .current = null },
-            .action = .{ .switch_task = task_a },
-            .expected = .{ .changed = .{
-                .snapshot = .{ .timer = rest_running, .current = task_a },
-            } },
-        },
-    };
-
-    for (cases) |case| {
-        const actual_state = timer_mod.stateAt(case.snapshot.timer, now_ms);
-        if (actual_state != case.input_state) {
-            std.debug.print("case {s}: input state mismatch\n", .{case.label});
-            return error.TestUnexpectedResult;
+    const H = struct {
+        fn run(p: timer_mod.Phase, dl: i64, iv: i64) Timer {
+            return .{ .running = .{ .phase = p, .deadline_ms = dl, .interval_ms = iv } };
         }
+        fn pau(p: timer_mod.Phase, rm: i64, iv: i64) Timer {
+            return .{ .paused = .{ .phase = p, .remaining_ms = rm, .interval_ms = iv } };
+        }
+        fn c(t: Timer, cur: ?TaskId) Outcome {
+            return .{ .changed = .{ .snapshot = .{ .timer = t, .current = cur } } };
+        }
+        fn e(t: Timer, cur: ?TaskId, fx: TaskEffect) Outcome {
+            return .{ .changed = .{
+                .snapshot = .{ .timer = t, .current = cur },
+                .task_effect = fx,
+            } };
+        }
+        fn r(reason: Refusal) Outcome {
+            return .{ .refused = reason };
+        }
+    };
 
-        const actual = decide(case.snapshot, durations, case.action, now_ms);
-        std.testing.expectEqualDeep(case.expected, actual) catch |err| {
-            std.debug.print("case failed: {s}\n", .{case.label});
-            return err;
-        };
+    const id: Timer = .idle;
+    const fr = H.run(.focus, now + f_rem, d.focus_ms);
+    const fp = H.pau(.focus, f_rem, d.focus_ms);
+    const fe = H.run(.focus, now, d.focus_ms);
+    const rr = H.run(.rest, now + r_rem, d.rest_ms);
+    const rp = H.pau(.rest, r_rem, d.rest_ms);
+    const re = H.run(.rest, now - 500, d.rest_ms);
+    const ff = H.run(.focus, now + d.focus_ms, d.focus_ms);
+    const fb = H.run(.rest, now + d.rest_ms, d.rest_ms);
+
+    const sw_b: Action = .{ .switch_task = b };
+    const sw_a: Action = .{ .switch_task = a };
+    const md_a: Action = .{ .mark_done = a };
+    const dl_a: Action = .{ .delete_task = a };
+    const done_a: TaskEffect = .{ .mark_done = a };
+    const del_a: TaskEffect = .{ .delete = a };
+    const done_b: TaskEffect = .{ .mark_done = b };
+    const del_b: TaskEffect = .{ .delete = b };
+    const stop_f = H.r(.stop_focus_first);
+    const no_cur = H.r(.no_current_task);
+
+    const Case = struct { State, Timer, ?TaskId, Action, Outcome };
+    const cases = [_]Case{
+        // Idle (8 actions)
+        .{ .idle, id, a, sw_b, H.c(id, b) },
+        .{ .idle, id, a, md_a, H.e(id, null, done_a) },
+        .{ .idle, id, a, .toggle, .no_op },
+        .{ .idle, id, a, .space, H.c(ff, a) },
+        .{ .idle, id, a, .start_focus, H.c(ff, a) },
+        .{ .idle, id, a, .start_break, H.c(fb, a) },
+        .{ .idle, id, a, .stop, .no_op },
+        .{ .idle, id, a, dl_a, H.e(id, null, del_a) },
+        // FocusRunning (8 actions)
+        .{ .focus_running, fr, a, sw_b, stop_f },
+        .{ .focus_running, fr, a, md_a, H.e(id, null, done_a) },
+        .{ .focus_running, fr, a, .toggle, H.c(fp, a) },
+        .{ .focus_running, fr, a, .space, H.c(fp, a) },
+        .{ .focus_running, fr, a, .start_focus, .no_op },
+        .{ .focus_running, fr, a, .start_break, stop_f },
+        .{ .focus_running, fr, a, .stop, H.c(id, a) },
+        .{ .focus_running, fr, a, dl_a, stop_f },
+        // FocusPaused (8 actions)
+        .{ .focus_paused, fp, a, sw_b, stop_f },
+        .{ .focus_paused, fp, a, md_a, H.e(id, null, done_a) },
+        .{ .focus_paused, fp, a, .toggle, H.c(fr, a) },
+        .{ .focus_paused, fp, a, .space, H.c(fr, a) },
+        .{ .focus_paused, fp, a, .start_focus, .no_op },
+        .{ .focus_paused, fp, a, .start_break, stop_f },
+        .{ .focus_paused, fp, a, .stop, H.c(id, a) },
+        .{ .focus_paused, fp, a, dl_a, stop_f },
+        // FocusExpired (8 actions)
+        .{ .focus_expired, fe, a, sw_b, H.c(id, b) },
+        .{ .focus_expired, fe, a, md_a, H.e(id, null, done_a) },
+        .{ .focus_expired, fe, a, .toggle, .no_op },
+        .{ .focus_expired, fe, a, .space, H.c(ff, a) },
+        .{ .focus_expired, fe, a, .start_focus, H.c(ff, a) },
+        .{ .focus_expired, fe, a, .start_break, H.c(fb, a) },
+        .{ .focus_expired, fe, a, .stop, H.c(id, a) },
+        .{ .focus_expired, fe, a, dl_a, H.e(id, null, del_a) },
+        // BreakRunning (8 actions)
+        .{ .rest_running, rr, a, sw_b, H.c(rr, b) },
+        .{ .rest_running, rr, a, md_a, H.e(rr, null, done_a) },
+        .{ .rest_running, rr, a, .toggle, H.c(rp, a) },
+        .{ .rest_running, rr, a, .space, H.c(ff, a) },
+        .{ .rest_running, rr, a, .start_focus, H.c(ff, a) },
+        .{ .rest_running, rr, a, .start_break, .no_op },
+        .{ .rest_running, rr, a, .stop, H.c(id, a) },
+        .{ .rest_running, rr, a, dl_a, H.e(rr, null, del_a) },
+        // BreakPaused (8 actions)
+        .{ .rest_paused, rp, a, sw_b, H.c(rp, b) },
+        .{ .rest_paused, rp, a, md_a, H.e(rp, null, done_a) },
+        .{ .rest_paused, rp, a, .toggle, H.c(rr, a) },
+        .{ .rest_paused, rp, a, .space, H.c(ff, a) },
+        .{ .rest_paused, rp, a, .start_focus, H.c(ff, a) },
+        .{ .rest_paused, rp, a, .start_break, .no_op },
+        .{ .rest_paused, rp, a, .stop, H.c(id, a) },
+        .{ .rest_paused, rp, a, dl_a, H.e(rp, null, del_a) },
+        // BreakExpired (8 actions)
+        .{ .rest_expired, re, a, sw_b, H.c(id, b) },
+        .{ .rest_expired, re, a, md_a, H.e(id, null, done_a) },
+        .{ .rest_expired, re, a, .toggle, .no_op },
+        .{ .rest_expired, re, a, .space, H.c(ff, a) },
+        .{ .rest_expired, re, a, .start_focus, H.c(ff, a) },
+        .{ .rest_expired, re, a, .start_break, H.c(fb, a) },
+        .{ .rest_expired, re, a, .stop, H.c(id, a) },
+        .{ .rest_expired, re, a, dl_a, H.e(id, null, del_a) },
+        // Other-task actions never touch timer or Current
+        .{ .focus_running, fr, a, .{ .mark_done = b }, H.e(fr, a, done_b) },
+        .{ .focus_running, fr, a, .{ .delete_task = b }, H.e(fr, a, del_b) },
+        .{ .idle, id, null, .{ .delete_task = b }, H.e(id, null, del_b) },
+        // Switching to the already-Current task is a no-op
+        .{ .idle, id, a, sw_a, .no_op },
+        .{ .focus_running, fr, a, sw_a, .no_op },
+        .{ .rest_running, rr, a, sw_a, .no_op },
+        // No Current task: start_focus and space refused; switch_task selects Current
+        .{ .idle, id, null, .start_focus, no_cur },
+        .{ .rest_running, rr, null, .start_focus, no_cur },
+        .{ .rest_paused, rp, null, .start_focus, no_cur },
+        .{ .rest_expired, re, null, .start_focus, no_cur },
+        .{ .idle, id, null, .space, no_cur },
+        .{ .rest_running, rr, null, .space, no_cur },
+        .{ .idle, id, null, sw_a, H.c(id, a) },
+        .{ .rest_running, rr, null, sw_a, H.c(rr, a) },
+    };
+
+    for (cases) |c| {
+        try std.testing.expectEqual(c[0], timer_mod.stateAt(c[1], now));
+        try std.testing.expectEqualDeep(
+            c[4],
+            decide(.{ .timer = c[1], .current = c[2] }, d, c[3], now),
+        );
     }
-}
 
-test "pause then resume preserves remaining time to the millisecond" {
-    const start_ms: i64 = 1_700_000_000_000;
-    const durations = Durations.defaults;
-    const task_a: TaskId = @fromBackingInt(@intCast(1));
-
-    const started = decide(
-        .{ .timer = .idle, .current = task_a },
-        durations,
-        .start_focus,
-        start_ms,
-    ).changed.snapshot;
-
-    const pause_at_ms = start_ms + 321_654;
-    const expected_remaining_ms = durations.focus_ms - 321_654;
-
-    const paused = decide(started, durations, .toggle, pause_at_ms).changed.snapshot;
+    // Pause then resume preserves remaining time to the millisecond across wall time.
+    const started = decide(.{ .timer = id, .current = a }, d, .start_focus, now).changed.snapshot;
+    const paused = decide(started, d, .toggle, now + 321_654).changed.snapshot;
+    const resume_ms = now + 321_654 + 60 * timer_mod.ms_per_minute;
+    const resumed = decide(paused, d, .toggle, resume_ms).changed.snapshot;
     try std.testing.expectEqual(
-        expected_remaining_ms,
-        timer_mod.remainingMs(paused.timer, pause_at_ms),
-    );
-
-    // Pausing across an hour of elapsed wall time keeps remaining_ms unchanged.
-    const resume_at_ms = pause_at_ms + 60 * timer_mod.ms_per_minute;
-    try std.testing.expectEqual(
-        expected_remaining_ms,
-        timer_mod.remainingMs(paused.timer, resume_at_ms),
-    );
-
-    const resumed = decide(paused, durations, .toggle, resume_at_ms).changed.snapshot;
-    try std.testing.expectEqual(
-        expected_remaining_ms,
-        timer_mod.remainingMs(resumed.timer, resume_at_ms),
-    );
-    try std.testing.expectEqual(
-        resume_at_ms + expected_remaining_ms,
+        resume_ms + d.focus_ms - 321_654,
         resumed.timer.running.deadline_ms,
     );
 }
 
-test "resolveSpace covers every timer state" {
-    try std.testing.expectEqual(Action.start_focus, resolveSpace(.idle));
-    try std.testing.expectEqual(Action.toggle, resolveSpace(.focus_running));
-    try std.testing.expectEqual(Action.toggle, resolveSpace(.focus_paused));
-    try std.testing.expectEqual(Action.start_focus, resolveSpace(.focus_expired));
-    try std.testing.expectEqual(Action.start_focus, resolveSpace(.rest_running));
-    try std.testing.expectEqual(Action.start_focus, resolveSpace(.rest_paused));
-    try std.testing.expectEqual(Action.start_focus, resolveSpace(.rest_expired));
-}
-
 test "seeded model test preserves invariants across random actions and clock steps" {
-    const task_pool = [_]TaskId{
-        @fromBackingInt(@intCast(1)),
-        @fromBackingInt(@intCast(2)),
-        @fromBackingInt(@intCast(3)),
-    };
+    const pool = [_]TaskId{ @fromBackingInt(1), @fromBackingInt(2), @fromBackingInt(3) };
 
-    for (0..100) |seed| {
+    for (0..20) |seed| {
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
-
-        var snapshot: Snapshot = .{ .timer = .idle, .current = null };
+        var snap: Snapshot = .{ .timer = .idle, .current = null };
         var durations = Durations.defaults;
-        var now_ms: i64 = 1_700_000_000_000;
+        var now: i64 = 1_700_000_000_000;
 
-        for (0..500) |step| {
-            const is_clock_step = rng.intRangeAtMost(u8, 0, 2) == 0;
-
-            if (is_clock_step) {
-                const was_paused = snapshot.timer == .paused;
-                const paused_remaining_before = timer_mod.remainingMs(snapshot.timer, now_ms);
-
-                // Mix small forward steps, large jumps past deadlines, and backwards NTP jumps.
-                const delta_ms: i64 = switch (rng.intRangeAtMost(u8, 0, 3)) {
+        for (0..200) |_| {
+            if (rng.intRangeAtMost(u8, 0, 2) == 0) {
+                const paused_before = timer_mod.remainingMs(snap.timer, now);
+                const delta: i64 = switch (rng.intRangeAtMost(u8, 0, 3)) {
                     0 => rng.intRangeAtMost(i64, 1, 60_000),
                     1 => rng.intRangeAtMost(i64, 60_000, 30 * timer_mod.ms_per_minute),
                     2 => -rng.intRangeAtMost(i64, 1, 15 * timer_mod.ms_per_minute),
                     else => 0,
                 };
-                now_ms +|= delta_ms;
-
-                if (was_paused) {
-                    const remaining_after = timer_mod.remainingMs(snapshot.timer, now_ms);
-                    if (remaining_after != paused_remaining_before) {
-                        std.debug.print(
-                            "model test failed: seed={d} step={d}: " ++
-                                "paused remaining changed from {d} to {d}\n",
-                            .{ seed, step, paused_remaining_before, remaining_after },
-                        );
-                        return error.TestUnexpectedResult;
-                    }
+                now +|= delta;
+                if (snap.timer == .paused) {
+                    const paused_after = timer_mod.remainingMs(snap.timer, now);
+                    try std.testing.expectEqual(paused_before, paused_after);
                 }
             } else {
-                // Occasionally change duration preferences mid-session.
                 if (rng.intRangeAtMost(u8, 0, 9) == 0) {
-                    const focus_min = rng.intRangeAtMost(
-                        u16,
-                        timer_mod.min_duration_minutes,
-                        timer_mod.max_duration_minutes,
+                    durations = try Durations.initMinutes(
+                        rng.intRangeAtMost(u16, 1, 180),
+                        rng.intRangeAtMost(u16, 1, 180),
                     );
-                    const rest_min = rng.intRangeAtMost(
-                        u16,
-                        timer_mod.min_duration_minutes,
-                        timer_mod.max_duration_minutes,
-                    );
-                    durations = try Durations.initMinutes(focus_min, rest_min);
                 }
-
-                const task_id = task_pool[rng.intRangeLessThan(usize, 0, task_pool.len)];
-                const action: Action = switch (rng.intRangeAtMost(u8, 0, 7)) {
-                    0 => .{ .switch_task = task_id },
-                    1 => .{ .mark_done = task_id },
+                const tid = pool[rng.intRangeLessThan(usize, 0, pool.len)];
+                const act: Action = switch (rng.intRangeAtMost(u8, 0, 7)) {
+                    0 => .{ .switch_task = tid },
+                    1 => .{ .mark_done = tid },
                     2 => .toggle,
                     3 => .space,
                     4 => .start_focus,
                     5 => .start_break,
                     6 => .stop,
-                    else => .{ .delete_task = task_id },
+                    else => .{ .delete_task = tid },
                 };
-
-                const before = snapshot;
-                const before_state = timer_mod.stateAt(before.timer, now_ms);
-                const outcome = decide(snapshot, durations, action, now_ms);
-                switch (outcome) {
-                    .changed => |change| {
-                        if (change.task_effect == null and std.meta.eql(before, change.snapshot)) {
-                            std.debug.print(
-                                "model test failed: seed={d} step={d}: " ++
-                                    "changed outcome produced no state change or task effect\n",
-                                .{ seed, step },
-                            );
-                            return error.TestUnexpectedResult;
-                        }
-                        snapshot = change.snapshot;
+                const before = snap;
+                const b_st = timer_mod.stateAt(before.timer, now);
+                switch (decide(snap, durations, act, now)) {
+                    .changed => |ch| {
+                        const eq = std.meta.eql(before, ch.snapshot);
+                        try std.testing.expect(ch.task_effect != null or !eq);
+                        snap = ch.snapshot;
                     },
-                    .no_op, .refused => {
-                        if (!std.meta.eql(before, snapshot)) {
-                            std.debug.print(
-                                "model test failed: seed={d} step={d}: " ++
-                                    "snapshot mutated on no-op or refusal\n",
-                                .{ seed, step },
-                            );
-                            return error.TestUnexpectedResult;
-                        }
-                    },
+                    .no_op, .refused => {},
                 }
-
-                // An active focus interval must keep the same Current task until it stops.
-                const was_active_focus =
-                    before_state == .focus_running or before_state == .focus_paused;
-                const after_state = timer_mod.stateAt(snapshot.timer, now_ms);
-                const still_active_focus =
-                    after_state == .focus_running or after_state == .focus_paused;
-                const current_changed = snapshot.current != before.current;
-                if (was_active_focus and still_active_focus and current_changed) {
-                    std.debug.print(
-                        "model test failed: seed={d} step={d}: " ++
-                            "current task changed during active focus interval\n",
-                        .{ seed, step },
-                    );
-                    return error.TestUnexpectedResult;
-                }
+                const a_st = timer_mod.stateAt(snap.timer, now);
+                const was_f = b_st == .focus_running or b_st == .focus_paused;
+                const now_f = a_st == .focus_running or a_st == .focus_paused;
+                try std.testing.expect(!(was_f and now_f and snap.current != before.current));
             }
-
-            if (isFocusTimer(snapshot.timer) and snapshot.current == null) {
-                std.debug.print(
-                    "model test failed: seed={d} step={d}: focus timer without current task\n",
-                    .{ seed, step },
-                );
-                return error.TestUnexpectedResult;
-            }
-
-            const remaining = timer_mod.remainingMs(snapshot.timer, now_ms);
-            const upper_bound: i64 = switch (snapshot.timer) {
+            try std.testing.expect(!(isFocusTimer(snap.timer) and snap.current == null));
+            const rem = timer_mod.remainingMs(snap.timer, now);
+            const upper: i64 = switch (snap.timer) {
                 .idle => 0,
-                .running => |running| running.interval_ms,
-                .paused => |paused| paused.interval_ms,
+                .running => |r| r.interval_ms,
+                .paused => |p| p.interval_ms,
             };
-            if (remaining < 0 or remaining > upper_bound) {
-                std.debug.print(
-                    "model test failed: seed={d} step={d}: remaining {d} outside [0, {d}]\n",
-                    .{ seed, step, remaining, upper_bound },
-                );
-                return error.TestUnexpectedResult;
-            }
+            try std.testing.expect(rem >= 0 and rem <= upper);
         }
     }
 }

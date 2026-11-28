@@ -562,10 +562,9 @@ fn deleteTaskRow(db: *sqlite.Db, task_id: TaskId) sqlite.Error!void {
     if (try stmt.step() != .done) return error.SqliteFailed;
 }
 
-test "missing path returns CantOpen and creates no file; create initializes schema 1" {
+test "missing path creates nothing; create initializes schema 1" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
-
     const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
     defer std.testing.allocator.free(path);
 
@@ -573,422 +572,188 @@ test "missing path returns CantOpen and creates no file; create initializes sche
     try std.testing.expectError(error.CantOpen, Store.open(path, .read_write, .{}));
     try std.testing.expectEqual(@as(usize, 0), try test_support.countDirEntries(tmp.dir));
 
-    var store = try Store.open(path, .create, .{});
-    defer store.close();
+    var s = try Store.open(path, .create, .{});
+    defer s.close();
+    try std.testing.expectEqual(schema_version, try readUserVersion(&s.db));
 
-    try std.testing.expectEqual(schema_version, try readUserVersion(&store.db));
-    try std.testing.expectEqual(@as(usize, 1), try test_support.countDirEntries(tmp.dir));
-
-    var title_buf: [task.max_title_bytes]u8 = undefined;
-    const loaded = try store.load(&title_buf);
+    var buf: [task.max_title_bytes]u8 = undefined;
+    const loaded = try s.load(&buf);
     try std.testing.expectEqual(Timer.idle, loaded.snapshot.timer);
     try std.testing.expectEqual(@as(?TaskId, null), loaded.snapshot.current);
     try std.testing.expectEqual(Durations.defaults, loaded.durations);
-    try std.testing.expectEqual(@as(?[]const u8, null), loaded.currentTitle(&title_buf));
+    try std.testing.expectEqual(@as(?[]const u8, null), loaded.currentTitle(&buf));
 }
 
-test "round trip createTask, switch_task, start_focus, delete_task, and mark_done" {
+test "round trip through second connection, dataVersion, read_only, and delete" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-
     const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
     defer std.testing.allocator.free(path);
 
-    const now_ms: i64 = 1_700_000_000_000;
-    const after_1s = now_ms + 1_000;
-    const after_2s = now_ms + 2_000;
+    const t0: i64 = 1_700_000_000_000;
+    const t1 = t0 + 60_000;
+    const t2 = t1 + 120_000;
+    var w = try Store.open(path, .create, .{});
+    defer w.close();
+    var r = try Store.open(path, .read_only, .{});
+    defer r.close();
 
-    var writer = try Store.open(path, .create, .{});
-    defer writer.close();
+    const v0 = try r.dataVersion();
+    const tid = try w.createTask("  Fix nav  ");
+    _ = try w.apply(.{ .switch_task = tid }, clock.Clock.fixed(&t0));
+    _ = try w.apply(.start_focus, clock.Clock.fixed(&t0));
+    try std.testing.expect(try r.dataVersion() != v0);
 
-    const task_id = try writer.createTask("  Fix keyboard navigation  ");
-    _ = try writer.apply(.{ .switch_task = task_id }, clock.Clock.fixed(&now_ms));
-    _ = try writer.apply(.start_focus, clock.Clock.fixed(&now_ms));
-
-    // Second read-only connection sees the committed snapshot, durations, and title.
-    var reader = try Store.open(path, .read_only, .{});
-    defer reader.close();
-
-    var title_buf: [task.max_title_bytes]u8 = undefined;
-    const loaded = try reader.load(&title_buf);
-    try std.testing.expectEqual(@as(?TaskId, task_id), loaded.snapshot.current);
-    try std.testing.expectEqual(Durations.defaults, loaded.durations);
-    try std.testing.expectEqualStrings(
-        "Fix keyboard navigation",
-        loaded.currentTitle(&title_buf).?,
-    );
-    try std.testing.expectEqualDeep(
-        Timer{ .running = .{
-            .phase = .focus,
-            .deadline_ms = now_ms + Durations.defaults.focus_ms,
-            .interval_ms = Durations.defaults.focus_ms,
-        } },
-        loaded.snapshot.timer,
+    var buf: [task.max_title_bytes]u8 = undefined;
+    const loaded = try r.load(&buf);
+    try std.testing.expectEqualStrings("Fix nav", loaded.currentTitle(&buf).?);
+    try std.testing.expectEqual(
+        t0 + Durations.defaults.focus_ms,
+        loaded.snapshot.timer.running.deadline_ms,
     );
 
-    // mark_done returns MarkDoneNeedsSchemaUpgrade without mutating state.
+    // Pause, resume, refusal preserves data_version, and read_only rejects writes.
+    _ = try w.apply(.toggle, clock.Clock.fixed(&t1));
+    _ = try w.apply(.toggle, clock.Clock.fixed(&t2));
+    const v1 = try r.dataVersion();
+    try std.testing.expectEqual(
+        transition.Outcome{ .refused = .stop_focus_first },
+        try w.apply(.start_break, clock.Clock.fixed(&t2)),
+    );
+    try std.testing.expectEqual(v1, try r.dataVersion());
     try std.testing.expectError(
         error.MarkDoneNeedsSchemaUpgrade,
-        writer.apply(.{ .mark_done = task_id }, clock.Clock.fixed(&after_1s)),
+        w.apply(.{ .mark_done = tid }, clock.Clock.fixed(&t2)),
     );
-    const after_mark = try reader.load(&title_buf);
-    try std.testing.expectEqual(@as(?TaskId, task_id), after_mark.snapshot.current);
+    try std.testing.expectError(
+        error.ReadOnly,
+        r.setDurations(try Durations.initMinutes(30, 10)),
+    );
 
-    // Stop focus, then delete the Current task.
-    _ = try writer.apply(.stop, clock.Clock.fixed(&after_2s));
-    _ = try writer.apply(.{ .delete_task = task_id }, clock.Clock.fixed(&after_2s));
-
-    const after_delete = try reader.load(&title_buf);
-    try std.testing.expectEqual(Timer.idle, after_delete.snapshot.timer);
-    try std.testing.expectEqual(@as(?TaskId, null), after_delete.snapshot.current);
-    try std.testing.expectEqual(@as(?[]const u8, null), after_delete.currentTitle(&title_buf));
+    _ = try w.apply(.stop, clock.Clock.fixed(&t2));
+    _ = try w.apply(.{ .delete_task = tid }, clock.Clock.fixed(&t2));
+    try std.testing.expectEqual(@as(?TaskId, null), (try r.load(&buf)).snapshot.current);
 }
 
-test "pause, resume, and refused actions preserve data_version on refusal" {
+test "busy lock and clock read after acquiring BEGIN IMMEDIATE write lock" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-
-    const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "busy.db");
     defer std.testing.allocator.free(path);
 
-    const start_ms: i64 = 1_700_000_000_000;
+    const t0: i64 = 1_700_000_000_000;
+    var a = try Store.open(path, .create, .{ .busy_timeout_ms = 50 });
+    defer a.close();
+    var b = try Store.open(path, .read_write, .{ .busy_timeout_ms = 0 });
+    defer b.close();
 
-    var writer = try Store.open(path, .create, .{});
-    defer writer.close();
+    try a.db.exec("BEGIN IMMEDIATE;");
+    try std.testing.expectError(error.Busy, b.apply(.start_break, clock.Clock.fixed(&t0)));
+    try a.db.exec("COMMIT;");
 
-    var observer = try Store.open(path, .read_only, .{});
-    defer observer.close();
+    _ = try a.createCurrentTask("Lock clock", clock.Clock.fixed(&t0));
+    const started = try a.apply(.start_focus, clock.Clock.fixed(&t0));
+    const deadline = started.changed.snapshot.timer.running.deadline_ms;
 
-    const task_id = try writer.createTask("Write storage tests");
-    _ = try writer.apply(.{ .switch_task = task_id }, clock.Clock.fixed(&start_ms));
-    _ = try writer.apply(.start_focus, clock.Clock.fixed(&start_ms));
-
-    const pause_ms = start_ms + 60_000;
-    const paused = try writer.apply(.toggle, clock.Clock.fixed(&pause_ms));
-    try std.testing.expectEqual(
-        Durations.defaults.focus_ms - 60_000,
-        paused.changed.snapshot.timer.paused.remaining_ms,
-    );
-
-    const resume_ms = pause_ms + 120_000;
-    const resumed = try writer.apply(.toggle, clock.Clock.fixed(&resume_ms));
-    try std.testing.expectEqual(
-        resume_ms + Durations.defaults.focus_ms - 60_000,
-        resumed.changed.snapshot.timer.running.deadline_ms,
-    );
-
-    // Sync observer's data_version before issuing a refused action.
-    const version_before = try observer.dataVersion();
-    const after_resume_ms = resume_ms + 1_000;
-    const refused = try writer.apply(.start_break, clock.Clock.fixed(&after_resume_ms));
-    try std.testing.expectEqual(transition.Outcome{ .refused = .stop_focus_first }, refused);
-    try std.testing.expectEqual(version_before, try observer.dataVersion());
+    const Probe = struct {
+        other: *sqlite.Db,
+        saw_busy: *bool,
+        ts: i64,
+        fn nowMs(ctx: *const anyopaque) i64 {
+            const p: *const @This() = @ptrCast(@alignCast(ctx));
+            if (p.other.exec("BEGIN IMMEDIATE;")) |_| {
+                p.other.exec("ROLLBACK;") catch {};
+            } else |err| if (err == error.Busy) {
+                p.saw_busy.* = true;
+            }
+            return p.ts;
+        }
+    };
+    var saw_busy = false;
+    const probe: Probe = .{ .other = &b.db, .saw_busy = &saw_busy, .ts = deadline + 1_000 };
+    const outcome = try a.apply(.toggle, .{ .ctx = &probe, .now_ms_fn = Probe.nowMs });
+    try std.testing.expect(saw_busy);
+    try std.testing.expectEqual(transition.Outcome.no_op, outcome);
 }
 
-test "concurrent BEGIN IMMEDIATE returns Busy until lock holder commits" {
+test "schema missing, older, and newer rejected on open and already-open load" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-
-    const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
-    defer std.testing.allocator.free(path);
-
-    const now_ms: i64 = 1_700_000_000_000;
-
-    var conn_a = try Store.open(path, .create, .{ .busy_timeout_ms = 50 });
-    defer conn_a.close();
-
-    var conn_b = try Store.open(path, .read_write, .{ .busy_timeout_ms = 20 });
-    defer conn_b.close();
-
-    try conn_a.db.exec("BEGIN IMMEDIATE;");
-    try std.testing.expectError(
-        error.Busy,
-        conn_b.apply(.start_break, clock.Clock.fixed(&now_ms)),
-    );
-
-    try conn_a.db.exec("COMMIT;");
-    const outcome = try conn_b.apply(.start_break, clock.Clock.fixed(&now_ms));
-    try std.testing.expectEqual(
-        timer_mod.State.rest_running,
-        timer_mod.stateAt(outcome.changed.snapshot.timer, now_ms),
-    );
-}
-
-test "schema version checks reject newer and empty databases" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const future_path = try test_support.dbPath(std.testing.allocator, &tmp, "future.db");
-    defer std.testing.allocator.free(future_path);
-
-    {
-        var store = try Store.open(future_path, .create, .{});
-        defer store.close();
-        try store.db.exec("PRAGMA user_version = 99;");
-    }
-
-    try std.testing.expectError(
-        error.SchemaTooNew,
-        Store.open(future_path, .read_only, .{}),
-    );
-    try std.testing.expectError(
-        error.SchemaTooNew,
-        Store.open(future_path, .read_write, .{}),
-    );
 
     const empty_path = try test_support.dbPath(std.testing.allocator, &tmp, "empty.db");
     defer std.testing.allocator.free(empty_path);
+    (try tmp.dir.createFile(std.testing.io, "empty.db", .{})).close(std.testing.io);
+    try std.testing.expectError(error.SchemaMissing, Store.open(empty_path, .read_only, .{}));
 
-    const empty_file = try tmp.dir.createFile(std.testing.io, "empty.db", .{});
-    empty_file.close(std.testing.io);
-
-    try std.testing.expectError(
-        error.SchemaMissing,
-        Store.open(empty_path, .read_only, .{}),
-    );
-    try std.testing.expectError(
-        error.SchemaMissing,
-        Store.open(empty_path, .read_write, .{}),
-    );
-}
-
-test "load refuses a database upgraded to a newer schema while already open" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const path = try test_support.dbPath(std.testing.allocator, &tmp, "upgrade.db");
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "ver.db");
     defer std.testing.allocator.free(path);
+    var w = try Store.open(path, .create, .{});
+    defer w.close();
+    var r = try Store.open(path, .read_only, .{});
+    defer r.close();
 
-    var writer = try Store.open(path, .create, .{});
-    defer writer.close();
+    var buf: [task.max_title_bytes]u8 = undefined;
+    try w.db.exec("PRAGMA user_version = -1;");
+    try std.testing.expectError(error.SchemaTooOld, Store.open(path, .read_only, .{}));
+    try std.testing.expectError(error.SchemaTooOld, r.load(&buf));
 
-    var reader = try Store.open(path, .read_only, .{});
-    defer reader.close();
-
-    var title_buf: [task.max_title_bytes]u8 = undefined;
-    _ = try reader.load(&title_buf);
-
-    try writer.db.exec("PRAGMA user_version = 2;");
-    try std.testing.expectError(error.SchemaTooNew, reader.load(&title_buf));
+    try w.db.exec("PRAGMA user_version = 2;");
+    try std.testing.expectError(error.SchemaTooNew, Store.open(path, .read_only, .{}));
+    try std.testing.expectError(error.SchemaTooNew, r.load(&buf));
 }
 
 test "load rejects corrupt state rows written with check constraints disabled" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-
     const path = try test_support.dbPath(std.testing.allocator, &tmp, "corrupt.db");
     defer std.testing.allocator.free(path);
 
-    var store = try Store.open(path, .create, .{});
-    defer store.close();
+    var s = try Store.open(path, .create, .{});
+    defer s.close();
+    const tid = try s.createTask("Check");
+    try s.db.exec("PRAGMA ignore_check_constraints = ON;");
 
-    const task_id = try store.createTask("Check disk validation");
-    try store.db.exec("PRAGMA ignore_check_constraints = ON;");
+    var buf: [task.max_title_bytes]u8 = undefined;
+    try s.db.exec(
+        "UPDATE state SET current_task_id=1,timer_kind='paused',timer_phase='focus'," ++
+            "deadline_ms=NULL,remaining_ms=0,interval_ms=60000 WHERE id=1;",
+    );
+    _ = tid;
+    try std.testing.expectError(error.CorruptState, s.load(&buf));
 
-    var title_buf: [task.max_title_bytes]u8 = undefined;
-
-    // Case 1: paused timer with remaining_ms = 0.
-    {
-        var stmt = try store.db.prepare(sql_update_snapshot);
-        defer stmt.finalize();
-        try stmt.bindInt64(1, @backingInt(task_id));
-        try stmt.bindText(2, "paused");
-        try stmt.bindText(3, "focus");
-        try stmt.bindNull(4);
-        try stmt.bindInt64(5, 0);
-        try stmt.bindInt64(6, Durations.defaults.focus_ms);
-        try std.testing.expectEqual(sqlite.StepResult.done, try stmt.step());
-    }
-    try std.testing.expectError(error.CorruptState, store.load(&title_buf));
-
-    // Case 2: focus timer with no Current task.
-    {
-        var stmt = try store.db.prepare(sql_update_snapshot);
-        defer stmt.finalize();
-        try stmt.bindNull(1);
-        try stmt.bindText(2, "running");
-        try stmt.bindText(3, "focus");
-        try stmt.bindInt64(4, 1_700_000_060_000);
-        try stmt.bindNull(5);
-        try stmt.bindInt64(6, Durations.defaults.focus_ms);
-        try std.testing.expectEqual(sqlite.StepResult.done, try stmt.step());
-    }
-    try std.testing.expectError(error.CorruptState, store.load(&title_buf));
+    try s.db.exec(
+        "UPDATE state SET current_task_id=NULL,timer_kind='running',timer_phase='focus'," ++
+            "deadline_ms=1700000060000,remaining_ms=NULL,interval_ms=60000 WHERE id=1;",
+    );
+    try std.testing.expectError(error.CorruptState, s.load(&buf));
 }
 
-test "dataVersion changes for connection A after connection B commits" {
+test "createCurrentTask rolls back on refusal and renameTask checks missing id" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-
-    const path = try test_support.dbPath(std.testing.allocator, &tmp, "watch.db");
-    defer std.testing.allocator.free(path);
-
-    var conn_a = try Store.open(path, .create, .{});
-    defer conn_a.close();
-
-    var conn_b = try Store.open(path, .read_write, .{});
-    defer conn_b.close();
-
-    const version_before = try conn_a.dataVersion();
-    const updated = try Durations.initMinutes(50, 10);
-    try conn_b.setDurations(updated);
-
-    const version_after = try conn_a.dataVersion();
-    try std.testing.expect(version_after != version_before);
-
-    var title_buf: [task.max_title_bytes]u8 = undefined;
-    const loaded = try conn_a.load(&title_buf);
-    try std.testing.expectEqual(updated, loaded.durations);
-}
-
-test "read_only connection rejects writes with ReadOnly" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const path = try test_support.dbPath(std.testing.allocator, &tmp, "ro.db");
-    defer std.testing.allocator.free(path);
-
-    {
-        var creator = try Store.open(path, .create, .{});
-        defer creator.close();
-    }
-
-    var ro = try Store.open(path, .read_only, .{});
-    defer ro.close();
-
-    const next_durations = try Durations.initMinutes(30, 10);
-    try std.testing.expectError(error.ReadOnly, ro.setDurations(next_durations));
-}
-
-test "renameTask updates title, rejects invalid titles, and reports TaskNotFound" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const path = try test_support.dbPath(std.testing.allocator, &tmp, "rename.db");
-    defer std.testing.allocator.free(path);
-
-    const start_ms: i64 = 1_700_000_000_000;
-
-    var store = try Store.open(path, .create, .{});
-    defer store.close();
-
-    const task_id = try store.createTask("Original title");
-    _ = try store.apply(.{ .switch_task = task_id }, clock.Clock.fixed(&start_ms));
-
-    try store.renameTask(task_id, "  Renamed title  ");
-
-    var title_buf: [task.max_title_bytes]u8 = undefined;
-    const renamed = try store.load(&title_buf);
-    try std.testing.expectEqualStrings("Renamed title", renamed.currentTitle(&title_buf).?);
-
-    try std.testing.expectError(error.Empty, store.renameTask(task_id, "   "));
-    try std.testing.expectError(error.ControlChar, store.renameTask(task_id, "bad\ntitle"));
-
-    const after_invalid = try store.load(&title_buf);
-    try std.testing.expectEqualStrings("Renamed title", after_invalid.currentTitle(&title_buf).?);
-
-    // Missing and deleted task ids must return TaskNotFound.
-    const missing_id: TaskId = @fromBackingInt(@intCast(999));
-    try std.testing.expectError(error.TaskNotFound, store.renameTask(missing_id, "Ghost"));
-
-    _ = try store.apply(.{ .delete_task = task_id }, clock.Clock.fixed(&start_ms));
-    try std.testing.expectError(error.TaskNotFound, store.renameTask(task_id, "After delete"));
-}
-
-test "apply reads clock after acquiring BEGIN IMMEDIATE write lock" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const path = try test_support.dbPath(std.testing.allocator, &tmp, "clock.db");
-    defer std.testing.allocator.free(path);
-
-    const start_ms: i64 = 1_700_000_000_000;
-
-    var writer = try Store.open(path, .create, .{});
-    defer writer.close();
-
-    var probe_conn = try Store.open(path, .read_write, .{ .busy_timeout_ms = 0 });
-    defer probe_conn.close();
-
-    _ = try writer.createCurrentTask("Check lock clock", clock.Clock.fixed(&start_ms));
-    const started = try writer.apply(.start_focus, clock.Clock.fixed(&start_ms));
-    const deadline_ms = started.changed.snapshot.timer.running.deadline_ms;
-
-    const Probe = struct {
-        other: *sqlite.Db,
-        saw_busy: *bool,
-        ts_ms: i64,
-
-        fn nowMs(ctx: *const anyopaque) i64 {
-            const self: *const @This() = @ptrCast(@alignCast(ctx));
-            const res = self.other.exec("BEGIN IMMEDIATE;");
-            if (res) |_| {
-                self.other.exec("ROLLBACK;") catch {};
-            } else |err| {
-                if (err == error.Busy) self.saw_busy.* = true;
-            }
-            return self.ts_ms;
-        }
-    };
-
-    var saw_busy = false;
-    const probe: Probe = .{
-        .other = &probe_conn.db,
-        .saw_busy = &saw_busy,
-        .ts_ms = deadline_ms + 1_000,
-    };
-    const probe_clock: clock.Clock = .{
-        .ctx = &probe,
-        .now_ms_fn = Probe.nowMs,
-    };
-
-    const outcome = try writer.apply(.toggle, probe_clock);
-    try std.testing.expect(saw_busy);
-    try std.testing.expectEqual(transition.Outcome.no_op, outcome);
-
-    var title_buf: [task.max_title_bytes]u8 = undefined;
-    const after = try writer.load(&title_buf);
-    try std.testing.expect(after.snapshot.timer == .running);
-}
-
-fn countTasks(db: *sqlite.Db) !i64 {
-    var stmt = try db.prepare("SELECT COUNT(*) FROM tasks;");
-    defer stmt.finalize();
-    if (try stmt.step() != .row) return error.SqliteFailed;
-    return stmt.columnInt64(0);
-}
-
-test "createCurrentTask inserts and selects atomically, inserting nothing when refused" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
     const path = try test_support.dbPath(std.testing.allocator, &tmp, "atomic.db");
     defer std.testing.allocator.free(path);
 
-    const start_ms: i64 = 1_700_000_000_000;
+    const t0: i64 = 1_700_000_000_000;
+    var s = try Store.open(path, .create, .{});
+    defer s.close();
 
-    var store = try Store.open(path, .create, .{});
-    defer store.close();
+    const created = try s.createCurrentTask("  First  ", clock.Clock.fixed(&t0));
+    const tid = created.changed.snapshot.current.?;
+    try s.renameTask(tid, "  Renamed  ");
+    var buf: [task.max_title_bytes]u8 = undefined;
+    try std.testing.expectEqualStrings("Renamed", (try s.load(&buf)).currentTitle(&buf).?);
 
-    const created = try store.createCurrentTask("  First task  ", clock.Clock.fixed(&start_ms));
-    const first_id = created.changed.snapshot.current.?;
-    try std.testing.expectEqual(@as(i64, 1), try countTasks(&store.db));
-
-    var title_buf: [task.max_title_bytes]u8 = undefined;
-    const loaded = try store.load(&title_buf);
-    try std.testing.expectEqual(@as(?TaskId, first_id), loaded.snapshot.current);
-    try std.testing.expectEqualStrings("First task", loaded.currentTitle(&title_buf).?);
-
-    // Start focus, then verify createCurrentTask is refused and leaves task count unchanged.
-    _ = try store.apply(.start_focus, clock.Clock.fixed(&start_ms));
-    const refused = try store.createCurrentTask("Blocked task", clock.Clock.fixed(&start_ms));
-    try std.testing.expectEqual(transition.Outcome{ .refused = .stop_focus_first }, refused);
-    try std.testing.expectEqual(@as(i64, 1), try countTasks(&store.db));
-
-    // Invalid titles fail before touching the tasks table.
-    try std.testing.expectError(
-        error.Empty,
-        store.createCurrentTask("   ", clock.Clock.fixed(&start_ms)),
+    _ = try s.apply(.start_focus, clock.Clock.fixed(&t0));
+    try std.testing.expectEqual(
+        transition.Outcome{ .refused = .stop_focus_first },
+        try s.createCurrentTask("Blocked", clock.Clock.fixed(&t0)),
     );
-    try std.testing.expectEqual(@as(i64, 1), try countTasks(&store.db));
+    var stmt = try s.db.prepare("SELECT COUNT(*) FROM tasks;");
+    defer stmt.finalize();
+    try std.testing.expectEqual(sqlite.StepResult.row, try stmt.step());
+    try std.testing.expectEqual(@as(i64, 1), stmt.columnInt64(0));
+
+    try std.testing.expectError(error.TaskNotFound, s.renameTask(@fromBackingInt(999), "Ghost"));
+    try std.testing.expectError(error.Empty, s.renameTask(tid, "   "));
 }

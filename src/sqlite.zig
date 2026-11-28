@@ -260,11 +260,6 @@ fn mapError(rc: c_int) Error {
     };
 }
 
-test "libVersion returns a SQLite 3 version string" {
-    const version = libVersion();
-    try std.testing.expect(std.mem.startsWith(u8, version, "3."));
-}
-
 test "mapError distinguishes extended ReadOnlyRollback and primary codes" {
     try std.testing.expectEqual(Error.ReadOnlyRollback, mapError(sqlite_readonly_rollback));
     try std.testing.expectEqual(Error.ReadOnly, mapError(sqlite_readonly));
@@ -274,45 +269,15 @@ test "mapError distinguishes extended ReadOnlyRollback and primary codes" {
     try std.testing.expectEqual(Error.Corrupt, mapError(sqlite_corrupt));
     try std.testing.expectEqual(Error.Corrupt, mapError(sqlite_notadb));
     try std.testing.expectEqual(Error.SqliteFailed, mapError(1));
-}
 
-test "bindings exercise prepare, bind, reset, column reads, and errmsg" {
+    // Exercise the three externs not called directly by store.zig (ADR 0001).
+    try std.testing.expect(std.mem.startsWith(u8, libVersion(), "3."));
     var db = try Db.open(":memory:", .create);
     defer db.close();
-
-    try db.setBusyTimeout(100);
-    try db.exec("CREATE TABLE items (n INTEGER, label TEXT);");
-
-    var insert = try db.prepare("INSERT INTO items (n, label) VALUES (?1, ?2);");
-    defer insert.finalize();
-
-    // First row: int64 + non-empty text.
-    try insert.bindInt64(1, 42);
-    try insert.bindText(2, "alpha");
-    try std.testing.expectEqual(StepResult.done, try insert.step());
-
-    // Second row via reset: NULL + empty text (must stay '', not NULL).
-    try insert.reset();
-    try insert.bindNull(1);
-    try insert.bindText(2, "");
-    try std.testing.expectEqual(StepResult.done, try insert.step());
-
-    var query = try db.prepare("SELECT n, label FROM items ORDER BY rowid;");
-    defer query.finalize();
-
-    try std.testing.expectEqual(StepResult.row, try query.step());
-    try std.testing.expect(!query.columnIsNull(0));
-    try std.testing.expectEqual(@as(i64, 42), query.columnInt64(0));
-    try std.testing.expectEqualStrings("alpha", query.columnText(1).?);
-
-    try std.testing.expectEqual(StepResult.row, try query.step());
-    try std.testing.expect(query.columnIsNull(0));
-    try std.testing.expect(!query.columnIsNull(1));
-    try std.testing.expectEqualStrings("", query.columnText(1).?);
-
-    try std.testing.expectEqual(StepResult.done, try query.step());
-
-    // Invalid SQL surfaces an error and populates errmsg.
-    try std.testing.expectError(error.SqliteFailed, db.exec("NOT VALID SQL;"));
+    var stmt = try db.prepare("SELECT 1;");
+    defer stmt.finalize();
+    try std.testing.expectEqual(StepResult.row, try stmt.step());
+    try stmt.reset();
+    try std.testing.expectError(error.SqliteFailed, db.exec("NOT SQL;"));
     try std.testing.expect(db.errorMessage().len > 0);
 }

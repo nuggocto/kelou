@@ -65,53 +65,33 @@ fn isWatchFlags(first: []const u8, second: []const u8) bool {
     return waybar_then_watch or watch_then_waybar;
 }
 
-test "parse accepts every valid invocation" {
-    try std.testing.expectEqual(Command.tui, try parse(&.{}));
-    try std.testing.expectEqual(Command.version, try parse(&.{"--version"}));
-    try std.testing.expectEqual(Command.status, try parse(&.{"status"}));
-    try std.testing.expectEqual(
-        Command.status_watch,
-        try parse(&.{ "status", "--waybar", "--watch" }),
-    );
-    try std.testing.expectEqual(
-        Command.status_watch,
-        try parse(&.{ "status", "--watch", "--waybar" }),
-    );
-    try std.testing.expectEqual(Command.toggle, try parse(&.{"toggle"}));
-    try std.testing.expectEqual(Command.open, try parse(&.{"open"}));
-}
-
-test "parse rejects unknown commands" {
-    try std.testing.expectError(error.UnknownCommand, parse(&.{"bogus"}));
-    try std.testing.expectError(error.UnknownCommand, parse(&.{""}));
-    try std.testing.expectError(error.UnknownCommand, parse(&.{"--help"}));
-    try std.testing.expectError(error.UnknownCommand, parse(&.{ "bogus", "extra" }));
-}
-
-test "parse rejects incomplete or duplicate status flags" {
-    try std.testing.expectError(error.InvalidArguments, parse(&.{ "status", "--waybar" }));
-    try std.testing.expectError(error.InvalidArguments, parse(&.{ "status", "--watch" }));
-    try std.testing.expectError(
-        error.InvalidArguments,
-        parse(&.{ "status", "--waybar", "--waybar" }),
-    );
-    try std.testing.expectError(
-        error.InvalidArguments,
-        parse(&.{ "status", "--watch", "--watch" }),
-    );
-    try std.testing.expectError(
-        error.InvalidArguments,
-        parse(&.{ "status", "--waybar", "--bogus" }),
-    );
-}
-
-test "parse rejects extra arguments" {
-    try std.testing.expectError(error.InvalidArguments, parse(&.{ "--version", "extra" }));
-    try std.testing.expectError(error.InvalidArguments, parse(&.{ "toggle", "extra" }));
-    try std.testing.expectError(error.InvalidArguments, parse(&.{ "open", "extra" }));
-    try std.testing.expectError(error.InvalidArguments, parse(&.{ "status", "extra" }));
-    try std.testing.expectError(
-        error.InvalidArguments,
-        parse(&.{ "status", "--waybar", "--watch", "extra" }),
-    );
+test "parse handles every valid command and rejects unknown or extra args" {
+    const Case = struct { args: []const []const u8, want: ParseError!Command };
+    const cases = [_]Case{
+        .{ .args = &.{}, .want = .tui },
+        .{ .args = &.{"--version"}, .want = .version },
+        .{ .args = &.{"status"}, .want = .status },
+        .{ .args = &.{ "status", "--waybar", "--watch" }, .want = .status_watch },
+        .{ .args = &.{ "status", "--watch", "--waybar" }, .want = .status_watch },
+        .{ .args = &.{"toggle"}, .want = .toggle },
+        .{ .args = &.{"open"}, .want = .open },
+        .{ .args = &.{"bogus"}, .want = error.UnknownCommand },
+        .{ .args = &.{""}, .want = error.UnknownCommand },
+        .{ .args = &.{"--help"}, .want = error.UnknownCommand },
+        .{ .args = &.{ "status", "--waybar" }, .want = error.InvalidArguments },
+        .{ .args = &.{ "status", "--watch" }, .want = error.InvalidArguments },
+        .{ .args = &.{ "status", "--waybar", "--waybar" }, .want = error.InvalidArguments },
+        .{ .args = &.{ "status", "--waybar", "--bogus" }, .want = error.InvalidArguments },
+        .{ .args = &.{ "--version", "extra" }, .want = error.InvalidArguments },
+        .{ .args = &.{ "toggle", "extra" }, .want = error.InvalidArguments },
+        .{ .args = &.{ "open", "extra" }, .want = error.InvalidArguments },
+        .{ .args = &.{ "status", "--waybar", "--watch", "extra" }, .want = error.InvalidArguments },
+    };
+    for (cases) |c| {
+        if (c.want) |want| {
+            try std.testing.expectEqual(want, try parse(c.args));
+        } else |want_err| {
+            try std.testing.expectError(want_err, parse(c.args));
+        }
+    }
 }

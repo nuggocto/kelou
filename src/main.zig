@@ -3,10 +3,10 @@ const builtin = @import("builtin");
 const build_options = @import("build_options");
 const vaxis = @import("vaxis");
 
+pub const bar = @import("bar.zig");
 pub const cli = @import("cli.zig");
 pub const clock = @import("clock.zig");
 pub const commands = @import("commands.zig");
-pub const inotify = @import("inotify.zig");
 pub const keymap = @import("keymap.zig");
 pub const open = @import("open.zig");
 pub const paths = @import("paths.zig");
@@ -16,7 +16,6 @@ pub const task = @import("task.zig");
 pub const test_support = @import("test_support.zig");
 pub const timer = @import("timer.zig");
 pub const transition = @import("transition.zig");
-pub const bar = @import("bar.zig");
 pub const view = @import("view.zig");
 pub const watch = @import("watch.zig");
 pub const watch_linux = @import("watch_linux.zig");
@@ -38,7 +37,7 @@ pub fn main(init: std.process.Init) !u8 {
     _ = args_iter.skip();
     while (args_iter.next()) |arg| {
         if (arg_count == arg_buf.len) {
-            try writeStderr(init.io, cli.usage);
+            writeStderr(init.io, cli.usage);
             return 2;
         }
         arg_buf[arg_count] = arg;
@@ -46,118 +45,77 @@ pub fn main(init: std.process.Init) !u8 {
     }
 
     const command = cli.parse(arg_buf[0..arg_count]) catch {
-        try writeStderr(init.io, cli.usage);
+        writeStderr(init.io, cli.usage);
         return 2;
     };
 
-    switch (command) {
-        .tui => return runTui(init.io, allocator, init.environ_map),
-        .version => {
-            try printVersion(init.io);
-            return 0;
-        },
-        .status => return runDbCommand(init.io, init.environ_map, .status),
-        .toggle => return runDbCommand(init.io, init.environ_map, .toggle),
-        .open => return runOpen(init.io, allocator, init.environ_map),
-        .status_watch => return runWatch(init.io, init.environ_map),
-    }
-}
+    var out_buf: [512]u8 = undefined;
+    var err_buf: [512]u8 = undefined;
+    var out_w: std.Io.File.Writer = .initStreaming(.stdout(), init.io, &out_buf);
+    var err_w: std.Io.File.Writer = .initStreaming(.stderr(), init.io, &err_buf);
+    const env = pathsEnv(init.environ_map);
 
-fn runOpen(
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    environ_map: *const std.process.Environ.Map,
-) u8 {
-    var stderr_buf: [512]u8 = undefined;
-    var stderr_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &stderr_buf);
-    return open.run(io, allocator, environ_map, &stderr_writer.interface);
+    return switch (command) {
+        .tui => try runTui(init.io, allocator, init.environ_map, env),
+        .version => try printVersion(&out_w.interface),
+        .status => runStatus(init.io, env, &out_w.interface, &err_w.interface),
+        .toggle => runToggle(init.io, env, &err_w.interface),
+        .open => open.run(init.io, allocator, init.environ_map, &err_w.interface),
+        .status_watch => runWatch(init.io, env, &err_w.interface),
+    };
 }
 
 fn runTui(
     io: std.Io,
     allocator: std.mem.Allocator,
     environ_map: *std.process.Environ.Map,
+    env: paths.Env,
 ) !u8 {
     var dir_buf: [paths.max_path_bytes]u8 = undefined;
     var db_buf: [paths.max_path_bytes]u8 = undefined;
-    const env = pathsEnv(environ_map);
-
-    const dir_path = paths.dataDir(&dir_buf, env) catch |err| {
-        reportPathError(io, err);
-        return 1;
-    };
-    const db_path = paths.databasePath(&db_buf, env) catch |err| {
-        reportPathError(io, err);
-        return 1;
-    };
-
+    const dir_path = paths.dataDir(&dir_buf, env) catch |err| return failPath(io, err);
+    const db_path = paths.databasePath(&db_buf, env) catch |err| return failPath(io, err);
     try tui.run(io, allocator, environ_map, dir_path, db_path);
     return 0;
 }
 
-fn runWatch(io: std.Io, environ_map: *const std.process.Environ.Map) u8 {
-    var dir_buf: [paths.max_path_bytes]u8 = undefined;
+fn runStatus(
+    io: std.Io,
+    env: paths.Env,
+    stdout: *std.Io.Writer,
+    stderr: *std.Io.Writer,
+) u8 {
     var db_buf: [paths.max_path_bytes]u8 = undefined;
-    const env = pathsEnv(environ_map);
+    const db_path = paths.databasePath(&db_buf, env) catch |err| return failPath(io, err);
+    return commands.status(io, db_path, clock.nowMs(io), .{}, stdout, stderr);
+}
 
-    const dir_path = paths.dataDir(&dir_buf, env) catch |err| {
-        reportPathError(io, err);
-        return 1;
-    };
-    const db_path = paths.databasePath(&db_buf, env) catch |err| {
-        reportPathError(io, err);
-        return 1;
-    };
+fn runToggle(io: std.Io, env: paths.Env, stderr: *std.Io.Writer) u8 {
+    var db_buf: [paths.max_path_bytes]u8 = undefined;
+    const db_path = paths.databasePath(&db_buf, env) catch |err| return failPath(io, err);
+    return commands.toggle(io, db_path, clock.Clock.system(&io), .{}, stderr);
+}
 
+fn runWatch(io: std.Io, env: paths.Env, stderr: *std.Io.Writer) u8 {
+    var db_buf: [paths.max_path_bytes]u8 = undefined;
+    const db_path = paths.databasePath(&db_buf, env) catch |err| return failPath(io, err);
     var platform = watch_linux.LinuxPlatform.init(io);
-    defer platform.deinit();
-
-    watch.run(watch_linux.LinuxPlatform, &platform, db_path, dir_path) catch |err| {
+    watch.run(watch_linux.LinuxPlatform, &platform, db_path) catch |err| {
         if (err == error.BrokenPipe) return 0;
-        var err_buf: [256]u8 = undefined;
-        var err_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &err_buf);
-        err_writer.interface.print(
-            "kelou: watcher failed: {s}\n",
-            .{@errorName(err)},
-        ) catch {};
-        err_writer.interface.flush() catch {};
+        stderr.print("kelou: watcher failed: {s}\n", .{@errorName(err)}) catch {};
+        stderr.flush() catch {};
         return 1;
     };
     return 0;
 }
 
-fn runDbCommand(
-    io: std.Io,
-    environ_map: *const std.process.Environ.Map,
-    kind: enum { status, toggle },
-) u8 {
-    var path_buf: [paths.max_path_bytes]u8 = undefined;
-    const db_path = resolveDbPath(io, environ_map, &path_buf) orelse return 1;
-
-    var stderr_buf: [512]u8 = undefined;
-    var stderr_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &stderr_buf);
-
-    return switch (kind) {
-        .status => {
-            var stdout_buf: [512]u8 = undefined;
-            var stdout_writer: std.Io.File.Writer = .initStreaming(.stdout(), io, &stdout_buf);
-            return commands.status(
-                io,
-                db_path,
-                clock.nowMs(io),
-                .{},
-                &stdout_writer.interface,
-                &stderr_writer.interface,
-            );
-        },
-        .toggle => commands.toggle(
-            io,
-            db_path,
-            clock.Clock.system(&io),
-            .{},
-            &stderr_writer.interface,
-        ),
-    };
+fn printVersion(stdout: *std.Io.Writer) !u8 {
+    try stdout.print("kelou {s} (SQLite {s})\n", .{
+        build_options.version,
+        sqlite.libVersion(),
+    });
+    try stdout.flush();
+    return 0;
 }
 
 fn pathsEnv(environ_map: *const std.process.Environ.Map) paths.Env {
@@ -167,40 +125,19 @@ fn pathsEnv(environ_map: *const std.process.Environ.Map) paths.Env {
     };
 }
 
-fn resolveDbPath(
-    io: std.Io,
-    environ_map: *const std.process.Environ.Map,
-    buf: *[paths.max_path_bytes]u8,
-) ?[:0]const u8 {
-    return paths.databasePath(buf, pathsEnv(environ_map)) catch |err| {
-        reportPathError(io, err);
-        return null;
-    };
-}
-
-fn reportPathError(io: std.Io, err: paths.Error) void {
-    const msg = switch (err) {
+fn failPath(io: std.Io, err: paths.Error) u8 {
+    writeStderr(io, switch (err) {
         error.NoHome => "kelou: HOME is not set\n",
         error.PathTooLong => "kelou: database path is too long\n",
-    };
-    writeStderr(io, msg) catch {};
-}
-
-fn printVersion(io: std.Io) !void {
-    var stdout_buf: [256]u8 = undefined;
-    var stdout_writer: std.Io.File.Writer = .initStreaming(.stdout(), io, &stdout_buf);
-    try stdout_writer.interface.print("kelou {s} (SQLite {s})\n", .{
-        build_options.version,
-        sqlite.libVersion(),
     });
-    try stdout_writer.interface.flush();
+    return 1;
 }
 
-fn writeStderr(io: std.Io, message: []const u8) !void {
-    var stderr_buf: [256]u8 = undefined;
-    var stderr_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &stderr_buf);
-    try stderr_writer.interface.writeAll(message);
-    try stderr_writer.interface.flush();
+fn writeStderr(io: std.Io, message: []const u8) void {
+    var buf: [256]u8 = undefined;
+    var writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &buf);
+    writer.interface.writeAll(message) catch return;
+    writer.interface.flush() catch {};
 }
 
 test {

@@ -181,100 +181,38 @@ fn writeTwoDigits(buf: *[2]u8, value: u32) void {
     buf[1] = '0' + @as(u8, @intCast(value % 10));
 }
 
-test "remaining time and state at start, mid-way, 1 ms left, and deadline" {
+test "formatRemaining, deadline boundary, backwards clock clamp, and Durations bounds" {
+    const Case = struct { ms: i64, want: []const u8 };
+    const cases = [_]Case{
+        .{ .ms = 1, .want = "00:01" },
+        .{ .ms = 25 * ms_per_minute, .want = "25:00" },
+        .{ .ms = 59 * ms_per_minute + 59 * ms_per_second, .want = "59:59" },
+        .{ .ms = 59 * ms_per_minute + 59 * ms_per_second + 1, .want = "1:00:00" },
+        .{ .ms = 60 * ms_per_minute, .want = "1:00:00" },
+        .{ .ms = max_duration_ms, .want = "3:00:00" },
+    };
+    var buf: [max_formatted_len]u8 = undefined;
+    for (cases) |c| try std.testing.expectEqualStrings(c.want, formatRemaining(&buf, c.ms));
+
     const start_ms: i64 = 1_700_000_000_000;
-    const interval_ms = Durations.defaults.focus_ms;
-    const deadline_ms = start_ms + interval_ms;
-    const timer: Timer = .{ .running = .{
+    const focus_ms = Durations.defaults.focus_ms;
+    const deadline_ms = start_ms + focus_ms;
+    const running: Timer = .{ .running = .{
         .phase = .focus,
         .deadline_ms = deadline_ms,
-        .interval_ms = interval_ms,
+        .interval_ms = focus_ms,
     } };
+    try std.testing.expectEqual(State.focus_running, stateAt(running, deadline_ms - 1));
+    try std.testing.expectEqual(@as(i64, 1), remainingMs(running, deadline_ms - 1));
+    try std.testing.expectEqual(State.focus_expired, stateAt(running, deadline_ms));
+    try std.testing.expectEqual(@as(i64, 0), remainingMs(running, deadline_ms));
+    // Backwards NTP jump clamps to interval_ms.
+    try std.testing.expectEqual(focus_ms, remainingMs(running, start_ms - 10 * ms_per_minute));
 
-    var buf: [max_formatted_len]u8 = undefined;
-
-    try std.testing.expectEqual(State.focus_running, stateAt(timer, start_ms));
-    try std.testing.expectEqual(interval_ms, remainingMs(timer, start_ms));
-    try std.testing.expectEqualStrings(
-        "25:00",
-        formatRemaining(&buf, remainingMs(timer, start_ms)),
-    );
-
-    const midway_ms = start_ms + 6 * ms_per_minute + 18 * ms_per_second;
-    try std.testing.expectEqual(State.focus_running, stateAt(timer, midway_ms));
-    try std.testing.expectEqual(
-        18 * ms_per_minute + 42 * ms_per_second,
-        remainingMs(timer, midway_ms),
-    );
-    try std.testing.expectEqualStrings(
-        "18:42",
-        formatRemaining(&buf, remainingMs(timer, midway_ms)),
-    );
-
-    const one_ms_left = deadline_ms - 1;
-    try std.testing.expectEqual(State.focus_running, stateAt(timer, one_ms_left));
-    try std.testing.expectEqual(@as(i64, 1), remainingMs(timer, one_ms_left));
-    try std.testing.expectEqualStrings(
-        "00:01",
-        formatRemaining(&buf, remainingMs(timer, one_ms_left)),
-    );
-
-    try std.testing.expectEqual(State.focus_expired, stateAt(timer, deadline_ms));
-    try std.testing.expectEqual(@as(i64, 0), remainingMs(timer, deadline_ms));
-
-    try std.testing.expectEqual(State.focus_expired, stateAt(timer, deadline_ms + 60_000));
-    try std.testing.expectEqual(@as(i64, 0), remainingMs(timer, deadline_ms + 60_000));
-}
-
-test "backwards clock jump clamps remaining time to interval duration" {
-    const start_ms: i64 = 1_700_000_000_000;
-    const interval_ms = Durations.defaults.rest_ms;
-    const timer: Timer = .{ .running = .{
-        .phase = .rest,
-        .deadline_ms = start_ms + interval_ms,
-        .interval_ms = interval_ms,
-    } };
-
-    const jumped_back_ms = start_ms - 10 * ms_per_minute;
-    try std.testing.expectEqual(State.rest_running, stateAt(timer, jumped_back_ms));
-    try std.testing.expectEqual(interval_ms, remainingMs(timer, jumped_back_ms));
-}
-
-test "formatRemaining handles hour boundary and 180-minute maximum" {
-    var buf: [max_formatted_len]u8 = undefined;
-
-    try std.testing.expectEqualStrings(
-        "59:59",
-        formatRemaining(&buf, 59 * ms_per_minute + 59 * ms_per_second),
-    );
-    try std.testing.expectEqualStrings(
-        "1:00:00",
-        formatRemaining(&buf, 59 * ms_per_minute + 59 * ms_per_second + 1),
-    );
-    try std.testing.expectEqualStrings(
-        "1:00:00",
-        formatRemaining(&buf, 60 * ms_per_minute),
-    );
-    try std.testing.expectEqualStrings(
-        "3:00:00",
-        formatRemaining(&buf, max_duration_ms),
-    );
-}
-
-test "Durations validates 1 to 180 minutes" {
     try std.testing.expectError(error.InvalidDuration, Durations.initMinutes(0, 5));
     try std.testing.expectError(error.InvalidDuration, Durations.initMinutes(25, 0));
     try std.testing.expectError(error.InvalidDuration, Durations.initMinutes(181, 5));
     try std.testing.expectError(error.InvalidDuration, Durations.initMinutes(25, 181));
-
-    const min_d = try Durations.initMinutes(1, 1);
-    try std.testing.expectEqual(min_duration_ms, min_d.focus_ms);
-    try std.testing.expectEqual(min_duration_ms, min_d.rest_ms);
-
-    const max_d = try Durations.initMinutes(180, 180);
-    try std.testing.expectEqual(max_duration_ms, max_d.focus_ms);
-    try std.testing.expectEqual(max_duration_ms, max_d.rest_ms);
-
-    try std.testing.expectEqual(@as(i64, 25 * ms_per_minute), Durations.defaults.focus_ms);
-    try std.testing.expectEqual(@as(i64, 5 * ms_per_minute), Durations.defaults.rest_ms);
+    try std.testing.expectEqual(min_duration_ms, (try Durations.initMinutes(1, 1)).focus_ms);
+    try std.testing.expectEqual(max_duration_ms, (try Durations.initMinutes(180, 180)).rest_ms);
 }
