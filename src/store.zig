@@ -1,6 +1,7 @@
 const std = @import("std");
 const sqlite = @import("sqlite.zig");
 const task = @import("task.zig");
+const test_support = @import("test_support.zig");
 const timer_mod = @import("timer.zig");
 const transition = @import("transition.zig");
 
@@ -483,46 +484,22 @@ fn deleteTaskRow(db: *sqlite.Db, task_id: TaskId) sqlite.Error!void {
     if (try stmt.step() != .done) return error.SqliteFailed;
 }
 
-fn testDbPath(
-    allocator: std.mem.Allocator,
-    tmp: *std.testing.TmpDir,
-    name: []const u8,
-) ![:0]u8 {
-    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir_len = try tmp.dir.realPath(std.testing.io, &dir_buf);
-    return std.fmt.allocPrintSentinel(
-        allocator,
-        "{s}/{s}",
-        .{ dir_buf[0..dir_len], name },
-        0,
-    );
-}
-
-fn countDirEntries(dir: std.Io.Dir) !usize {
-    var iter = dir.iterate();
-    var count: usize = 0;
-    while (try iter.next(std.testing.io)) |_| {
-        count += 1;
-    }
-    return count;
-}
-
 test "missing path returns CantOpen and creates no file; create initializes schema 1" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
 
-    const path = try testDbPath(std.testing.allocator, &tmp, "kelou.db");
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
     defer std.testing.allocator.free(path);
 
     try std.testing.expectError(error.CantOpen, Store.open(path, .read_only, .{}));
     try std.testing.expectError(error.CantOpen, Store.open(path, .read_write, .{}));
-    try std.testing.expectEqual(@as(usize, 0), try countDirEntries(tmp.dir));
+    try std.testing.expectEqual(@as(usize, 0), try test_support.countDirEntries(tmp.dir));
 
     var store = try Store.open(path, .create, .{});
     defer store.close();
 
     try std.testing.expectEqual(schema_version, try readUserVersion(&store.db));
-    try std.testing.expectEqual(@as(usize, 1), try countDirEntries(tmp.dir));
+    try std.testing.expectEqual(@as(usize, 1), try test_support.countDirEntries(tmp.dir));
 
     var title_buf: [task.max_title_bytes]u8 = undefined;
     const loaded = try store.load(&title_buf);
@@ -536,7 +513,7 @@ test "round trip createTask, switch_task, start_focus, delete_task, and mark_don
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const path = try testDbPath(std.testing.allocator, &tmp, "kelou.db");
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
     defer std.testing.allocator.free(path);
 
     const now_ms: i64 = 1_700_000_000_000;
@@ -588,7 +565,7 @@ test "pause, resume, and refused actions preserve data_version on refusal" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const path = try testDbPath(std.testing.allocator, &tmp, "kelou.db");
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
     defer std.testing.allocator.free(path);
 
     const start_ms: i64 = 1_700_000_000_000;
@@ -628,7 +605,7 @@ test "concurrent BEGIN IMMEDIATE returns Busy until lock holder commits" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const path = try testDbPath(std.testing.allocator, &tmp, "kelou.db");
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
     defer std.testing.allocator.free(path);
 
     const now_ms: i64 = 1_700_000_000_000;
@@ -654,7 +631,7 @@ test "schema version checks reject newer and empty databases" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const future_path = try testDbPath(std.testing.allocator, &tmp, "future.db");
+    const future_path = try test_support.dbPath(std.testing.allocator, &tmp, "future.db");
     defer std.testing.allocator.free(future_path);
 
     {
@@ -672,7 +649,7 @@ test "schema version checks reject newer and empty databases" {
         Store.open(future_path, .read_write, .{}),
     );
 
-    const empty_path = try testDbPath(std.testing.allocator, &tmp, "empty.db");
+    const empty_path = try test_support.dbPath(std.testing.allocator, &tmp, "empty.db");
     defer std.testing.allocator.free(empty_path);
 
     const empty_file = try tmp.dir.createFile(std.testing.io, "empty.db", .{});
@@ -688,7 +665,7 @@ test "load rejects corrupt state rows written with check constraints disabled" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const path = try testDbPath(std.testing.allocator, &tmp, "corrupt.db");
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "corrupt.db");
     defer std.testing.allocator.free(path);
 
     var store = try Store.open(path, .create, .{});
@@ -732,7 +709,7 @@ test "dataVersion changes for connection A after connection B commits" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const path = try testDbPath(std.testing.allocator, &tmp, "watch.db");
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "watch.db");
     defer std.testing.allocator.free(path);
 
     var conn_a = try Store.open(path, .create, .{});
@@ -757,7 +734,7 @@ test "read_only connection rejects writes with ReadOnly" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const path = try testDbPath(std.testing.allocator, &tmp, "ro.db");
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "ro.db");
     defer std.testing.allocator.free(path);
 
     {

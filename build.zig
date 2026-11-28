@@ -39,11 +39,29 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run kelou");
     run_step.dependOn(&run_cmd.step);
 
-    const tests = b.addTest(.{
+    const unit_tests = b.addTest(.{
         .root_module = root_mod,
     });
-    const run_tests = b.addRunArtifact(tests);
+    const run_unit_tests = b.addRunArtifact(unit_tests);
 
-    const test_step = b.step("test", "Run unit tests");
-    test_step.dependOn(&run_tests.step);
+    const cli_test_options = b.addOptions();
+    cli_test_options.addOptionPath("kelou_bin", exe.getEmittedBin());
+
+    const cli_test_mod = b.createModule(.{
+        .root_source_file = b.path("tests/cli_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "kelou", .module = root_mod },
+            .{ .name = "test_options", .module = cli_test_options.createModule() },
+        },
+    });
+    const cli_tests = b.addTest(.{
+        .root_module = cli_test_mod,
+    });
+    const run_cli_tests = b.addRunArtifact(cli_tests);
+
+    const test_step = b.step("test", "Run unit and CLI tests");
+    test_step.dependOn(&run_unit_tests.step);
+    test_step.dependOn(&run_cli_tests.step);
 }
