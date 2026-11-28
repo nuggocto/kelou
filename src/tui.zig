@@ -54,6 +54,9 @@ const KeyResult = union(enum) {
 
 const query_timeout = std.Io.Duration.fromMilliseconds(250);
 const poll_interval_ms: i32 = 250;
+const layout_pad: u16 = 2;
+const layout_value_col: u16 = layout_pad + 14;
+const layout_cursor_col: u16 = layout_value_col - 2;
 
 /// Global eventfd descriptor written by SIGHUP/SIGTERM handlers (async-signal-safe).
 var signal_event_fd: std.atomic.Value(i32) = .init(-1);
@@ -158,6 +161,7 @@ const AppState = struct {
     history_groups: []view.HistoryGroup = &.{},
     history_index: usize = 0,
     history_scroll: usize = 0,
+    render_rows: std.ArrayList(ListRow) = .empty,
     dyn_msg_buf: [std.fs.max_path_bytes + 64]u8 = undefined,
     dyn_msg_len: usize = 0,
     message: ?[]const u8 = null,
@@ -191,6 +195,7 @@ const AppState = struct {
         self.list_arena.deinit();
         self.notes_arena.deinit();
         self.history_arena.deinit();
+        self.render_rows.deinit(self.allocator);
         self.title_input.deinit();
         self.focus_input.deinit();
         self.rest_input.deinit();
@@ -312,12 +317,7 @@ const AppState = struct {
 
         self.history_rows = rows;
         self.history_groups = groups;
-        if (self.history_rows.len == 0) {
-            self.history_index = 0;
-            self.history_scroll = 0;
-        } else if (self.history_index >= self.history_rows.len) {
-            self.history_index = self.history_rows.len - 1;
-        }
+        clampListCursor(self.history_rows.len, &self.history_index, &self.history_scroll);
     }
 
     fn reloadNotes(self: *AppState) !void {
@@ -330,12 +330,18 @@ const AppState = struct {
             view.max_notes_items,
         );
         self.notes = next_notes;
-        if (self.notes.len == 0) {
-            self.note_index = 0;
-            self.note_scroll = 0;
-        } else if (self.note_index >= self.notes.len) {
-            self.note_index = self.notes.len - 1;
-        }
+        clampListCursor(self.notes.len, &self.note_index, &self.note_scroll);
+    }
+
+    fn pushRow(self: *AppState, row: ListRow) bool {
+        self.render_rows.append(self.allocator, row) catch return false;
+        return true;
+    }
+
+    fn reloadOrReport(self: *AppState) void {
+        self.reload() catch |err| {
+            self.setStaticMessage(storeErrorMessage(err));
+        };
     }
 
     fn selected(self: *AppState) ?view.SelectedTask {
@@ -344,6 +350,13 @@ const AppState = struct {
             self.currentTitle(),
             self.todo,
         );
+    }
+
+    fn requireSelected(self: *AppState) ?view.SelectedTask {
+        return self.selected() orelse {
+            self.setStaticMessage("No task selected");
+            return null;
+        };
     }
 
     fn moveSelection(self: *AppState, delta: i2) void {
@@ -360,18 +373,14 @@ const AppState = struct {
         const version = self.db.dataVersion() catch return;
         const day_num = localtime.LocalTime.system.dayNumber(clock.nowMs(self.io));
         if (version == self.last_data_version and day_num == self.last_day_number) return;
-        self.reload() catch |err| {
-            self.setStaticMessage(storeErrorMessage(err));
-        };
+        self.reloadOrReport();
     }
 
     fn applyOutcome(self: *AppState, outcome: transition.Outcome) void {
         switch (outcome) {
             .changed => {
                 self.setStaticMessage(null);
-                self.reload() catch |err| {
-                    self.setStaticMessage(storeErrorMessage(err));
-                };
+                self.reloadOrReport();
             },
             .no_op => self.setStaticMessage(null),
             .refused => |reason| {
@@ -428,10 +437,7 @@ const AppState = struct {
                 self.mode = .new_task;
             },
             .edit_title => {
-                const sel = self.selected() orelse {
-                    self.setStaticMessage("No task selected");
-                    return .none;
-                };
+                const sel = self.requireSelected() orelse return .none;
                 self.title_input.clearRetainingCapacity();
                 self.title_input.insertSliceAtCursor(sel.title) catch {
                     self.setStaticMessage("Out of memory");
@@ -442,30 +448,18 @@ const AppState = struct {
                 self.mode = .edit_title;
             },
             .mark_done => {
-                const sel = self.selected() orelse {
-                    self.setStaticMessage("No task selected");
-                    return .none;
-                };
+                const sel = self.requireSelected() orelse return .none;
                 self.applyAction(.{ .mark_done = sel.id });
             },
             .delete_task => {
-                const sel = self.selected() orelse {
-                    self.setStaticMessage("No task selected");
-                    return .none;
-                };
+                const sel = self.requireSelected() orelse return .none;
                 var pbuf: [view.max_delete_prompt_bytes]u8 = undefined;
-                const prompt = view.formatDeletePrompt(&pbuf, sel.title);
-                @memcpy(self.dyn_msg_buf[0..prompt.len], prompt);
-                self.dyn_msg_len = prompt.len;
-                self.message = null;
+                self.setDynamicMessage("{s}", .{view.formatDeletePrompt(&pbuf, sel.title)});
                 self.confirm_delete_id = sel.id;
                 self.mode = .confirm_delete;
             },
             .open_notes => {
-                const sel = self.selected() orelse {
-                    self.setStaticMessage("No task selected");
-                    return .none;
-                };
+                const sel = self.requireSelected() orelse return .none;
                 self.notes_task_id = sel.id;
                 @memcpy(self.notes_title_buf[0..sel.title.len], sel.title);
                 self.notes_title_len = sel.title.len;
@@ -503,8 +497,7 @@ const AppState = struct {
         self.setStaticMessage(null);
         self.mode = .main;
 
-        const unmodified = !key.mods.ctrl and !key.mods.alt and !key.mods.super;
-        if (unmodified and (key.codepoint == 'y' or key.codepoint == 'Y')) {
+        if (isConfirmYes(key)) {
             if (target_id) |id| self.applyAction(.{ .delete_task = id });
         }
         return .none;
@@ -522,9 +515,7 @@ const AppState = struct {
                 self.mode = .main;
                 self.notes_task_id = null;
                 self.setStaticMessage(null);
-                self.reload() catch |err| {
-                    self.setStaticMessage(storeErrorMessage(err));
-                };
+                self.reloadOrReport();
             },
             'j', 'J', keymap.key_down => {
                 if (self.notes.len > 0 and self.note_index + 1 < self.notes.len) {
@@ -571,16 +562,13 @@ const AppState = struct {
         self.setStaticMessage(null);
         self.mode = .notes;
 
-        const unmodified = !key.mods.ctrl and !key.mods.alt and !key.mods.super;
-        if (unmodified and (key.codepoint == 'y' or key.codepoint == 'Y')) {
+        if (isConfirmYes(key)) {
             if (target_id) |nid| {
                 self.db.deleteNote(nid) catch |err| {
                     self.setStaticMessage(storeErrorMessage(err));
                     return .none;
                 };
-                self.reload() catch |err| {
-                    self.setStaticMessage(storeErrorMessage(err));
-                };
+                self.reloadOrReport();
             }
         }
         return .none;
@@ -593,9 +581,7 @@ const AppState = struct {
             keymap.key_escape, 'q', 'Q' => {
                 self.mode = .main;
                 self.setStaticMessage(null);
-                self.reload() catch |err| {
-                    self.setStaticMessage(storeErrorMessage(err));
-                };
+                self.reloadOrReport();
             },
             'j', 'J', keymap.key_down => {
                 if (self.history_rows.len > 0 and
@@ -617,9 +603,7 @@ const AppState = struct {
                     return .none;
                 };
                 self.setStaticMessage(null);
-                self.reload() catch |err| {
-                    self.setStaticMessage(storeErrorMessage(err));
-                };
+                self.reloadOrReport();
             },
             else => {},
         }
@@ -923,28 +907,19 @@ fn runNoteEditor(
         },
         .ok => |body| {
             const clk = clock.Clock.system(&io);
-            if (edit_note_id) |nid| {
-                app.db.editNote(nid, body, clk) catch |err| {
-                    app.setDynamicMessage(
-                        "{s}; kept your text in {s}",
-                        .{ storeErrorMessage(err), temp_path },
-                    );
-                    return;
-                };
-            } else {
-                _ = app.db.addNote(task_id, body, clk) catch |err| {
-                    app.setDynamicMessage(
-                        "{s}; kept your text in {s}",
-                        .{ storeErrorMessage(err), temp_path },
-                    );
-                    return;
-                };
-            }
+            const save_result: store.Error!void = if (edit_note_id) |nid|
+                app.db.editNote(nid, body, clk)
+            else if (app.db.addNote(task_id, body, clk)) |_| {} else |err| err;
+            save_result catch |err| {
+                app.setDynamicMessage(
+                    "{s}; kept your text in {s}",
+                    .{ storeErrorMessage(err), temp_path },
+                );
+                return;
+            };
             std.Io.Dir.cwd().deleteFile(io, temp_path) catch {};
             app.setStaticMessage(null);
-            app.reload() catch |err| {
-                app.setStaticMessage(storeErrorMessage(err));
-            };
+            app.reloadOrReport();
         },
     }
 }
@@ -978,31 +953,18 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
         app.activeMessage(),
     );
 
-    const pad: u16 = 2;
-    const label_width: u16 = 14;
-    const value_col = pad + label_width;
-    const cursor_col = value_col - 2;
-
     // Header row: Current + title on the left, phase and countdown on the right.
-    _ = win.print(&.{.{
-        .text = "Current",
-        .style = .{ .bold = true },
-    }}, .{ .row_offset = 1, .col_offset = pad });
+    printAt(win, 1, layout_pad, "Current", .{ .bold = true });
 
     const cur_selected = if (model.selected) |s| s.is_current else false;
-    if (cur_selected) {
-        _ = win.print(&.{.{ .text = ">", .style = .{ .bold = true } }}, .{
-            .row_offset = 1,
-            .col_offset = cursor_col,
-        });
-    }
+    if (cur_selected) printAt(win, 1, layout_cursor_col, ">", .{ .bold = true });
 
     const status = model.statusText();
     const status_width = win.gwidth(status);
-    const status_col: u16 = if (win.width > status_width + pad)
-        win.width - status_width - pad
+    const status_col: u16 = if (win.width > status_width + layout_pad)
+        win.width - status_width - layout_pad
     else
-        value_col;
+        layout_value_col;
 
     const task_style: vaxis.Style = if (!model.has_task)
         .{ .dim = true }
@@ -1010,57 +972,36 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
         .{ .bold = true }
     else
         .{};
-    const title_max = status_col -| (value_col + 2);
-    if (title_max > 0) {
-        const title_win = win.child(.{
-            .x_off = value_col,
-            .y_off = 1,
-            .width = title_max,
-            .height = 1,
-        });
-        _ = title_win.print(&.{.{ .text = model.task_text, .style = task_style }}, .{
-            .wrap = .none,
-        });
-    }
-    _ = win.print(&.{.{
-        .text = status,
-        .style = .{ .bold = true },
-    }}, .{ .row_offset = 1, .col_offset = status_col, .wrap = .none });
+    printClipped(
+        win,
+        1,
+        layout_value_col,
+        status_col -| (layout_value_col + 2),
+        model.task_text,
+        task_style,
+    );
+    printAt(win, 1, status_col, status, .{ .bold = true });
 
     // Optional Last note row under Current.
     var next_row: u16 = 2;
     if (model.last_note_first_line) |line| {
-        _ = win.print(&.{.{
-            .text = "Last note",
-            .style = .{ .dim = true },
-        }}, .{ .row_offset = next_row, .col_offset = pad });
-        const note_width = win.width -| (value_col + pad);
-        if (note_width > 0) {
-            const note_win = win.child(.{
-                .x_off = value_col,
-                .y_off = next_row,
-                .width = note_width,
-                .height = 1,
-            });
-            _ = note_win.print(&.{.{ .text = line, .style = .{ .dim = true } }}, .{
-                .wrap = .none,
-            });
-        }
+        printAt(win, next_row, layout_pad, "Last note", .{ .dim = true });
+        printClipped(
+            win,
+            next_row,
+            layout_value_col,
+            win.width -| (layout_value_col + layout_pad),
+            line,
+            .{ .dim = true },
+        );
         next_row += 1;
     }
 
     // Durations row.
-    _ = win.print(&.{.{
-        .text = "Durations",
-        .style = .{ .dim = true },
-    }}, .{ .row_offset = next_row, .col_offset = pad });
-    _ = win.print(&.{.{
-        .text = model.durationsText(),
-        .style = .{ .dim = true },
-    }}, .{ .row_offset = next_row, .col_offset = value_col, .wrap = .none });
+    printAt(win, next_row, layout_pad, "Durations", .{ .dim = true });
+    printAt(win, next_row, layout_value_col, model.durationsText(), .{ .dim = true });
     next_row += 2;
 
-    const hint_row = win.height -| 2;
     const msg_row = win.height -| 3;
     const modal_rows: u16 = switch (app.mode) {
         .main, .confirm_delete, .notes, .confirm_delete_note, .history => 0,
@@ -1070,131 +1011,174 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
     const modal_start = msg_row -| modal_rows;
     const list_end = if (modal_rows > 0) modal_start -| 1 else msg_row -| 1;
 
-    drawLists(win, &model, &app.selection, pad, value_col, cursor_col, next_row, list_end);
-
-    if (modal_rows > 0 and modal_start > 3) {
-        drawModal(win, app, pad, value_col, modal_start);
-    }
-
-    if (model.message.len > 0 and msg_row > 2) {
-        _ = win.print(&.{.{
-            .text = model.message,
-            .style = .{ .bold = true },
-        }}, .{ .row_offset = msg_row, .col_offset = pad, .wrap = .none });
-    }
-
-    if (win.height > 2) {
-        _ = win.print(&.{.{
-            .text = view.key_hints,
-            .style = .{ .dim = true },
-        }}, .{ .row_offset = hint_row, .col_offset = pad, .wrap = .none });
-    }
+    drawLists(win, app, &model, next_row, list_end);
+    if (modal_rows > 0 and modal_start > 3) drawModal(win, app, modal_start);
+    drawFooter(win, if (model.message.len > 0) model.message else null, view.key_hints);
 
     // Render while `model` is still on the stack: libvaxis cells borrow the
     // slices passed to `win.print` until `vx.render` flushes them.
     try vx.render(tty.writer());
 }
 
-fn drawNotesView(win: vaxis.Window, app: *AppState) void {
-    const pad: u16 = 2;
-    const label_width: u16 = 14;
-    const value_col = pad + label_width;
-    const cursor_col = value_col - 2;
-    const text_width = win.width -| (value_col + pad);
+const ListArea = struct {
+    top: u16,
+    bottom: u16,
+    cursor_col: u16,
+    text_col: u16,
+    right_pad: u16,
+};
 
-    _ = win.print(&.{.{ .text = "Notes", .style = .{ .bold = true } }}, .{
-        .row_offset = 1,
-        .col_offset = pad,
+const ListRow = struct {
+    text: []const u8,
+    style: vaxis.Style = .{},
+    selectable: bool = true,
+    col: ?u16 = null,
+    continuation: bool = false,
+};
+
+fn printAt(win: vaxis.Window, row: u16, col: u16, text: []const u8, style: vaxis.Style) void {
+    _ = win.print(&.{.{ .text = text, .style = style }}, .{
+        .row_offset = row,
+        .col_offset = col,
+        .wrap = .none,
     });
-    if (text_width > 0) {
-        const title_win = win.child(.{
-            .x_off = value_col,
-            .y_off = 1,
-            .width = text_width,
-            .height = 1,
-        });
-        _ = title_win.print(&.{.{ .text = app.notesTitle(), .style = .{ .bold = true } }}, .{
-            .wrap = .none,
-        });
-    }
+}
 
+fn printClipped(
+    win: vaxis.Window,
+    row: u16,
+    col: u16,
+    width: u16,
+    text: []const u8,
+    style: vaxis.Style,
+) void {
+    if (width == 0) return;
+    const child = win.child(.{ .x_off = col, .y_off = row, .width = width, .height = 1 });
+    _ = child.print(&.{.{ .text = text, .style = style }}, .{ .wrap = .none });
+}
+
+fn drawFooter(win: vaxis.Window, message: ?[]const u8, hints: []const u8) void {
     const hint_row = win.height -| 2;
     const msg_row = win.height -| 3;
+    if (message) |msg| {
+        if (msg.len > 0 and msg_row > 2) printAt(win, msg_row, layout_pad, msg, .{ .bold = true });
+    }
+    if (win.height > 2) printAt(win, hint_row, layout_pad, hints, .{ .dim = true });
+}
+
+fn drawScrollingList(
+    win: vaxis.Window,
+    area: ListArea,
+    rows: []const ListRow,
+    selected_item: ?usize,
+    scroll_offset: *usize,
+) u16 {
+    if (area.bottom <= area.top or rows.len == 0) {
+        scroll_offset.* = 0;
+        return 0;
+    }
+
+    const avail: usize = area.bottom - area.top;
+    var sel_start: ?usize = null;
+    var sel_end: usize = 0;
+    if (selected_item) |target| {
+        var item_idx: usize = 0;
+        for (rows, 0..) |row, r| {
+            if (!row.selectable) continue;
+            if (item_idx == target) {
+                sel_start = r;
+                sel_end = r;
+                while (sel_end + 1 < rows.len and rows[sel_end + 1].continuation) {
+                    sel_end += 1;
+                }
+                break;
+            }
+            item_idx += 1;
+        }
+    }
+
+    const focus_top: ?usize = if (sel_start) |r| blk: {
+        // Keep an immediately preceding heading visible with its first item.
+        if (avail >= 2 and r > 0 and !rows[r - 1].selectable and
+            !rows[r - 1].continuation and rows[r - 1].text.len > 0)
+        {
+            break :blk r - 1;
+        }
+        break :blk r;
+    } else null;
+
+    const w = view.scrollWindow(
+        scroll_offset,
+        rows.len,
+        avail,
+        focus_top,
+        if (sel_start != null) sel_end else null,
+    );
+
+    for (rows[w.start..w.end], 0..) |row, offset| {
+        const y = area.top + @as(u16, @intCast(offset));
+        const r = w.start + offset;
+        const is_sel_first = if (sel_start) |s| r == s else false;
+        const is_sel_any = if (sel_start) |s| r >= s and r <= sel_end else false;
+
+        if (is_sel_first) printAt(win, y, area.cursor_col, ">", .{ .bold = true });
+        if (row.text.len == 0) continue;
+
+        const col = row.col orelse area.text_col;
+        const style: vaxis.Style = if (is_sel_any) .{ .bold = true } else row.style;
+        printClipped(win, y, col, win.width -| (col + area.right_pad), row.text, style);
+    }
+
+    return @intCast(w.end - w.start);
+}
+
+fn drawNotesView(win: vaxis.Window, app: *AppState) void {
+    const text_width = win.width -| (layout_value_col + layout_pad);
+    printAt(win, 1, layout_pad, "Notes", .{ .bold = true });
+    printClipped(win, 1, layout_value_col, text_width, app.notesTitle(), .{ .bold = true });
+
     const list_start: u16 = 3;
-    const list_end = msg_row -| 1;
+    const list_end = (win.height -| 3) -| 1;
 
     if (app.notes.len == 0) {
         if (list_end > list_start) {
-            _ = win.print(&.{.{
-                .text = "No notes yet. Press a to add one.",
-                .style = .{ .dim = true },
-            }}, .{ .row_offset = list_start, .col_offset = value_col, .wrap = .none });
-        }
-    } else if (list_end > list_start and text_width > 0) {
-        const avail: usize = list_end - list_start;
-        if (app.note_index < app.note_scroll) {
-            app.note_scroll = app.note_index;
-        } else if (app.note_index >= app.note_scroll + avail) {
-            app.note_scroll = app.note_index + 1 - avail;
-        }
-
-        var row_y: u16 = list_start;
-        var idx = app.note_scroll;
-        while (idx < app.notes.len and row_y < list_end) : (idx += 1) {
-            const is_sel = idx == app.note_index;
-            if (is_sel) {
-                _ = win.print(&.{.{ .text = ">", .style = .{ .bold = true } }}, .{
-                    .row_offset = row_y,
-                    .col_offset = cursor_col,
-                });
-            }
-            const style: vaxis.Style = if (is_sel) .{ .bold = true } else .{};
-            var lines = std.mem.splitScalar(u8, app.notes[idx].body, '\n');
-            while (lines.next()) |line| {
-                if (row_y >= list_end) break;
-                const line_win = win.child(.{
-                    .x_off = value_col,
-                    .y_off = row_y,
-                    .width = text_width,
-                    .height = 1,
-                });
-                _ = line_win.print(&.{.{ .text = line, .style = style }}, .{ .wrap = .none });
-                row_y += 1;
-            }
-            row_y += 1;
-        }
-    }
-
-    if (app.activeMessage()) |msg| {
-        if (msg.len > 0 and msg_row > 2) {
-            _ = win.print(&.{.{ .text = msg, .style = .{ .bold = true } }}, .{
-                .row_offset = msg_row,
-                .col_offset = pad,
-                .wrap = .none,
+            printAt(win, list_start, layout_value_col, "No notes yet. Press a to add one.", .{
+                .dim = true,
             });
         }
+    } else if (list_end > list_start and text_width > 0) {
+        app.render_rows.clearRetainingCapacity();
+        outer: for (app.notes, 0..) |note, i| {
+            if (i > 0 and !app.pushRow(.{ .text = "", .selectable = false })) break;
+            var lines = std.mem.splitScalar(u8, note.body, '\n');
+            var first = true;
+            while (lines.next()) |line| {
+                if (!app.pushRow(.{
+                    .text = line,
+                    .selectable = first,
+                    .continuation = !first,
+                })) break :outer;
+                first = false;
+            }
+        }
+        _ = drawScrollingList(win, .{
+            .top = list_start,
+            .bottom = list_end,
+            .cursor_col = layout_cursor_col,
+            .text_col = layout_value_col,
+            .right_pad = layout_pad,
+        }, app.render_rows.items, app.note_index, &app.note_scroll);
     }
 
-    if (win.height > 2) {
-        _ = win.print(&.{.{
-            .text = view.notes_key_hints,
-            .style = .{ .dim = true },
-        }}, .{ .row_offset = hint_row, .col_offset = pad, .wrap = .none });
-    }
+    drawFooter(win, app.activeMessage(), view.notes_key_hints);
 }
 
 fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
-    const pad: u16 = 2;
-    const cursor_col = pad + 2;
-    const title_col = pad + 4;
-    const text_width = win.width -| (title_col + pad);
+    const cursor_col = layout_pad + 2;
+    const title_col = layout_pad + 4;
+    const text_width = win.width -| (title_col + layout_pad);
+    printAt(win, 1, layout_pad, "History", .{ .bold = true });
 
-    _ = win.print(&.{.{ .text = "History", .style = .{ .bold = true } }}, .{
-        .row_offset = 1,
-        .col_offset = pad,
-    });
-
-    const hint_row = win.height -| 2;
     const msg_row = win.height -| 3;
     const at_limit = app.history_rows.len == view.max_history_items;
     const notice_row = msg_row -| 1;
@@ -1203,116 +1187,51 @@ fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
 
     if (app.history_rows.len == 0) {
         if (list_end > list_start) {
-            _ = win.print(&.{.{
-                .text = "No completed tasks before today.",
-                .style = .{ .dim = true },
-            }}, .{ .row_offset = list_start, .col_offset = pad, .wrap = .none });
+            printAt(win, list_start, layout_pad, "No completed tasks before today.", .{
+                .dim = true,
+            });
         }
     } else if (list_end > list_start and text_width > 0) {
-        const avail: usize = list_end - list_start;
-        var total_lines: usize = 0;
-        var sel_line: usize = 0;
-        var sel_top_line: usize = 0;
-        for (app.history_groups, 0..) |group, gi| {
-            if (gi > 0) total_lines += 1;
-            const heading_line = total_lines;
-            total_lines += 1;
-            if (app.history_index >= group.start and
-                app.history_index < group.start + group.len)
-            {
-                const offset = app.history_index - group.start;
-                sel_line = total_lines + offset;
-                sel_top_line = if (offset == 0) heading_line else sel_line;
-            }
-            total_lines += group.len;
-        }
-
-        if (sel_top_line < app.history_scroll) {
-            app.history_scroll = sel_top_line;
-        } else if (sel_line >= app.history_scroll + avail) {
-            app.history_scroll = sel_line + 1 - avail;
-        }
-        app.history_scroll = @min(app.history_scroll, total_lines -| avail);
-
-        const view_end = app.history_scroll + avail;
-        var line: usize = 0;
-        for (app.history_groups, 0..) |*group, gi| {
-            if (gi > 0) line += 1;
-            if (line >= app.history_scroll and line < view_end) {
-                const row_y: u16 = list_start + @as(u16, @intCast(line - app.history_scroll));
-                _ = win.print(&.{.{
-                    .text = group.heading(),
-                    .style = .{ .dim = true },
-                }}, .{ .row_offset = row_y, .col_offset = pad, .wrap = .none });
-            }
-            line += 1;
-
-            for (0..group.len) |offset| {
-                if (line >= app.history_scroll and line < view_end) {
-                    const row_y: u16 = list_start + @as(u16, @intCast(line - app.history_scroll));
-                    const idx = group.start + offset;
-                    const is_sel = idx == app.history_index;
-                    if (is_sel) {
-                        _ = win.print(&.{.{ .text = ">", .style = .{ .bold = true } }}, .{
-                            .row_offset = row_y,
-                            .col_offset = cursor_col,
-                        });
-                    }
-                    const item_win = win.child(.{
-                        .x_off = title_col,
-                        .y_off = row_y,
-                        .width = text_width,
-                        .height = 1,
-                    });
-                    const style: vaxis.Style = if (is_sel) .{ .bold = true } else .{};
-                    _ = item_win.print(&.{.{
-                        .text = app.history_rows[idx].title,
-                        .style = style,
-                    }}, .{ .wrap = .none });
-                }
-                line += 1;
+        app.render_rows.clearRetainingCapacity();
+        outer: for (app.history_groups, 0..) |*group, gi| {
+            if (gi > 0 and !app.pushRow(.{ .text = "", .selectable = false })) break;
+            if (!app.pushRow(.{
+                .text = group.heading(),
+                .style = .{ .dim = true },
+                .selectable = false,
+                .col = layout_pad,
+            })) break;
+            for (app.history_rows[group.start .. group.start + group.len]) |row| {
+                if (!app.pushRow(.{ .text = row.title })) break :outer;
             }
         }
+        _ = drawScrollingList(win, .{
+            .top = list_start,
+            .bottom = list_end,
+            .cursor_col = cursor_col,
+            .text_col = title_col,
+            .right_pad = layout_pad,
+        }, app.render_rows.items, app.history_index, &app.history_scroll);
     }
 
     if (at_limit and notice_row > 2) {
-        _ = win.print(&.{.{
-            .text = std.fmt.comptimePrint("Showing the latest {d}", .{view.max_history_items}),
-            .style = .{ .dim = true },
-        }}, .{ .row_offset = notice_row, .col_offset = pad, .wrap = .none });
+        const notice = std.fmt.comptimePrint("Showing the latest {d}", .{view.max_history_items});
+        printAt(win, notice_row, layout_pad, notice, .{ .dim = true });
     }
 
-    if (app.activeMessage()) |msg| {
-        if (msg.len > 0 and msg_row > 2) {
-            _ = win.print(&.{.{ .text = msg, .style = .{ .bold = true } }}, .{
-                .row_offset = msg_row,
-                .col_offset = pad,
-                .wrap = .none,
-            });
-        }
-    }
-
-    if (win.height > 2) {
-        _ = win.print(&.{.{
-            .text = view.history_key_hints,
-            .style = .{ .dim = true },
-        }}, .{ .row_offset = hint_row, .col_offset = pad, .wrap = .none });
-    }
+    drawFooter(win, app.activeMessage(), view.history_key_hints);
 }
 
 fn drawLists(
     win: vaxis.Window,
+    app: *AppState,
     model: *const view.Model,
-    selection: *view.Selection,
-    pad: u16,
-    value_col: u16,
-    cursor_col: u16,
     start_row: u16,
     end_row: u16,
 ) void {
     if (end_row <= start_row) return;
     const avail: usize = end_row - start_row;
-    const text_width = win.width -| (value_col + pad);
+    const text_width = win.width -| (layout_value_col + layout_pad);
     if (text_width == 0) return;
 
     var todo_cap: usize = 0;
@@ -1334,83 +1253,53 @@ fn drawLists(
 
     var row_y: u16 = start_row;
     if (todo_cap > 0) {
-        const w = selection.todoWindow(model.has_task, model.todo.len, todo_cap);
-        _ = win.print(&.{.{ .text = "Todo", .style = .{ .bold = true } }}, .{
-            .row_offset = row_y,
-            .col_offset = pad,
-        });
-        for (model.todo[w.start..w.end]) |item| {
-            const is_sel = if (model.selected) |s| !s.is_current and s.id == item.id else false;
-            if (is_sel) {
-                _ = win.print(&.{.{ .text = ">", .style = .{ .bold = true } }}, .{
-                    .row_offset = row_y,
-                    .col_offset = cursor_col,
-                });
-            }
-            const item_win = win.child(.{
-                .x_off = value_col,
-                .y_off = row_y,
-                .width = text_width,
-                .height = 1,
-            });
-            const style: vaxis.Style = if (is_sel) .{ .bold = true } else .{};
-            _ = item_win.print(&.{.{ .text = item.title, .style = style }}, .{ .wrap = .none });
-            row_y += 1;
+        printAt(win, row_y, layout_pad, "Todo", .{ .bold = true });
+        app.render_rows.clearRetainingCapacity();
+        for (model.todo) |item| {
+            if (!app.pushRow(.{ .text = item.title })) break;
         }
-        row_y += 1;
+        const sel_idx: ?usize = if (model.selected) |s| blk: {
+            if (s.is_current) break :blk null;
+            break :blk app.selection.last_index - @as(usize, @intFromBool(model.has_task));
+        } else null;
+        const drawn = drawScrollingList(win, .{
+            .top = row_y,
+            .bottom = row_y + @as(u16, @intCast(todo_cap)),
+            .cursor_col = layout_cursor_col,
+            .text_col = layout_value_col,
+            .right_pad = layout_pad,
+        }, app.render_rows.items, sel_idx, &app.selection.scroll_offset);
+        row_y += drawn + 1;
     }
 
     if (done_cap > 0 and row_y < end_row) {
-        _ = win.print(&.{.{ .text = "Done today", .style = .{ .dim = true } }}, .{
-            .row_offset = row_y,
-            .col_offset = pad,
-        });
+        printAt(win, row_y, layout_pad, "Done today", .{ .dim = true });
         for (model.done_today[0..done_cap]) |item| {
             if (row_y >= end_row) break;
-            const item_win = win.child(.{
-                .x_off = value_col,
-                .y_off = row_y,
-                .width = text_width,
-                .height = 1,
-            });
-            _ = item_win.print(&.{.{ .text = item.title, .style = .{ .dim = true } }}, .{
-                .wrap = .none,
-            });
+            printClipped(win, row_y, layout_value_col, text_width, item.title, .{ .dim = true });
             row_y += 1;
         }
     }
 }
 
-fn drawModal(
-    win: vaxis.Window,
-    app: *AppState,
-    pad: u16,
-    value_col: u16,
-    row: u16,
-) void {
+fn drawModal(win: vaxis.Window, app: *AppState, row: u16) void {
     switch (app.mode) {
         .main, .confirm_delete, .notes, .confirm_delete_note, .history => {},
         .new_task, .edit_title => {
             const prompt = if (app.mode == .new_task) "New task" else "Edit title";
-            _ = win.print(&.{.{ .text = prompt, .style = .{ .bold = true } }}, .{
-                .row_offset = row,
-                .col_offset = pad,
-            });
+            printAt(win, row, layout_pad, prompt, .{ .bold = true });
 
-            const input_width = win.width -| (value_col + pad);
+            const input_width = win.width -| (layout_value_col + layout_pad);
             if (input_width > 0) {
                 const input_win = win.child(.{
-                    .x_off = value_col,
+                    .x_off = layout_value_col,
                     .y_off = row,
                     .width = input_width,
                     .height = 1,
                 });
                 app.title_input.draw(input_win);
             }
-            _ = win.print(&.{.{ .text = "Enter save  Esc cancel", .style = .{ .dim = true } }}, .{
-                .row_offset = row + 1,
-                .col_offset = value_col,
-            });
+            printAt(win, row + 1, layout_value_col, "Enter save  Esc cancel", .{ .dim = true });
         },
         .edit_durations => {
             const focus_style: vaxis.Style = if (app.duration_field == .focus)
@@ -1422,25 +1311,19 @@ fn drawModal(
             else
                 .{ .dim = true };
 
-            _ = win.print(&.{.{ .text = "Focus (min)", .style = focus_style }}, .{
-                .row_offset = row,
-                .col_offset = pad,
-            });
-            _ = win.print(&.{.{ .text = "Break (min)", .style = rest_style }}, .{
-                .row_offset = row + 1,
-                .col_offset = pad,
-            });
+            printAt(win, row, layout_pad, "Focus (min)", focus_style);
+            printAt(win, row + 1, layout_pad, "Break (min)", rest_style);
 
-            const field_width: u16 = @min(win.width -| (value_col + pad), 12);
+            const field_width: u16 = @min(win.width -| (layout_value_col + layout_pad), 12);
             if (field_width > 0) {
                 const focus_win = win.child(.{
-                    .x_off = value_col,
+                    .x_off = layout_value_col,
                     .y_off = row,
                     .width = field_width,
                     .height = 1,
                 });
                 const rest_win = win.child(.{
-                    .x_off = value_col,
+                    .x_off = layout_value_col,
                     .y_off = row + 1,
                     .width = field_width,
                     .height = 1,
@@ -1454,12 +1337,25 @@ fn drawModal(
                     app.rest_input.draw(rest_win);
                 }
             }
-            _ = win.print(&.{.{
-                .text = "Tab switch  Enter save  Esc cancel",
-                .style = .{ .dim = true },
-            }}, .{ .row_offset = row + 2, .col_offset = value_col });
+            printAt(win, row + 2, layout_value_col, "Tab switch  Enter save  Esc cancel", .{
+                .dim = true,
+            });
         },
     }
+}
+
+fn clampListCursor(len: usize, index: *usize, scroll: *usize) void {
+    if (len == 0) {
+        index.* = 0;
+        scroll.* = 0;
+    } else if (index.* >= len) {
+        index.* = len - 1;
+    }
+}
+
+fn isConfirmYes(key: vaxis.Key) bool {
+    return !key.mods.ctrl and !key.mods.alt and !key.mods.super and
+        (key.codepoint == 'y' or key.codepoint == 'Y');
 }
 
 fn titleErrorMessage(err: task.TitleError) []const u8 {
