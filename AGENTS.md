@@ -102,6 +102,8 @@ Zig through these mise tasks or `mise exec -- zig …`.
 - Build: `mise run build`
 - Release build: `mise run release`
 - Install locally: `mise run install`
+- CI: GitHub Actions runs `fmt`, `test`, and `release` on every PR; a PR is
+  only mergeable when CI is green.
 
 - Run the checks relevant to the change.
 - Report which checks passed, failed, or were not run.
