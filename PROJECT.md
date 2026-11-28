@@ -123,7 +123,8 @@ keys):
 | --- | --- |
 | `j` / `k`, `Up` / `Down` | Move selection |
 | `Enter` | Make selected task Current (or reopen from History) |
-| `Space` | Start focus when idle or expired; pause or resume while active |
+| `Space` | Start focus when idle, expired or on a break; pause or resume a focus interval |
+| `p` | Pause or resume the active interval, focus or break |
 | `b` | Start a break |
 | `s` | Stop the active timer |
 | `d` | Mark the selected task done |
@@ -131,7 +132,7 @@ keys):
 | `e` | Edit the selected task's title in place |
 | `x` | Delete the selected task |
 | `n` | View and edit notes for the selected task |
-| `f` / `B` | Edit focus or break duration in minutes |
+| `t` | Edit the focus and break durations in minutes |
 | `h` | Open History |
 | `q`, `Ctrl-C` | Quit |
 
@@ -188,10 +189,15 @@ read lock between wake-ups, so writers don't wait on it.
 - On transient errors (`SQLITE_BUSY` or `SQLITE_READONLY_ROLLBACK`, a hot
   journal left by a crashed writer that only a writer can roll back), it keeps
   its last output and retries a second later.
-- If `kelou.db` is unlinked or moved away after opening (`IN_DELETE`,
-  `IN_MOVED_FROM`, or `ENOENT` on retry), it closes the SQLite handle so it
-  doesn't stay pinned to the old inode, emits `idle`, and returns to polling
-  with `stat()` until a file appears again.
+- If `kelou.db` is deleted, moved away or replaced after opening
+  (`IN_DELETE`, `IN_MOVED_FROM` or `IN_MOVED_TO` named `kelou.db`, or `ENOENT`
+  on retry), it closes the SQLite handle so it doesn't stay pinned to the old
+  inode. If a file is at the path, it opens that one. If not, it emits `idle`
+  and returns to polling with `stat()` until a file appears again.
+- Only events named `kelou.db` close the handle. Rollback mode deletes
+  `kelou.db-journal` at the end of every write, and that event must only
+  trigger a `PRAGMA data_version` check. Otherwise the bar would blank after
+  every right-click.
 - On persistent errors (unsupported `user_version`, corrupt database, or
   unreadable permissions), it emits the `["error"]` payload with a short reason
   and retries once a second so it recovers when the issue clears.
