@@ -1,28 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.0.2 - 2026-11-28
 
-- A daily quote from your own `~/.config/kelou/quotes.txt`.
-- `h` opens History, showing tasks completed before today grouped by local day
-  (newest day first). Pressing `Enter` reopens the selected task into Todo.
-- Tasks can hold multiple notes (`n` opens the notes view; `a`/`e` open
-  `$VISUAL`/`$EDITOR`/`vi`, `x` deletes with `y/n`). The latest note's first
-  line shows under Current on the main screen, and the full latest note appears
-  in the Waybar tooltip.
-- The TUI shows a **Todo** list (oldest first) and **Done today**, with `j`/`k`
-  (or arrow keys) to move, `Enter` to switch Current, `d` to mark a task done,
-  and a `y/n` confirmation on `x`.
-- Adding a task with `a` adds it to Todo instead of replacing the Current task
-  (and makes it Current when none is set).
-- Marking a task done records when it finished; notes are stored per task.
-- The TUI sets its terminal window title to `Kelou` so compositors and scripts
-  can find an open window.
-- `kelou open` focuses an existing `Kelou` window on Hyprland, or launches the
-  running `kelou` binary with `xdg-terminal-exec` or `$TERMINAL`.
+Daily workflow: a Todo list, notes, History, and a daily quote, plus native
+Arch support.
+
+- **Todo** (oldest first) and **Done today** lists on the main screen: `a` adds
+  to Todo instead of replacing Current (becoming Current when none is set),
+  `j`/`k` (or arrows) move, `Enter` switches Current, `d` marks a task done,
+  and `x` asks `y/n` before deleting.
+- Task notes (`n` opens the notes view; `a`/`e` open `$VISUAL`/`$EDITOR`/`vi`,
+  `x` deletes with `y/n`). The latest note's first line shows under Current,
+  and the full latest note appears in the Waybar tooltip.
+- History (`h`) shows tasks completed before today grouped by local day (newest
+  day first); `Enter` reopens a task into Todo.
+- Daily quote read from your own `~/.config/kelou/quotes.txt` (or
+  `$XDG_CONFIG_HOME/kelou/quotes.txt`), rotating at local midnight.
+- `kelou open` focuses an existing `Kelou` window on Hyprland (the TUI sets its
+  window title to `Kelou`), or launches `kelou` with `xdg-terminal-exec` or
+  `$TERMINAL`.
 - `zig build -Doptimize=safe --prefix ~/.local` (or `mise run install`) builds
-  and installs `kelou` in one command.
-- Non-debug `kelou` executables strip debug info by default to keep the binary
-  small while retaining runtime safety checks (`-Dstrip=false` keeps debug info).
+  and installs a stripped safe binary in one command (`-Dstrip=false` keeps
+  debug info).
+- Opening `kelou` upgrades a `0.0.1` database automatically in one transaction.
 
 ## 0.0.1 - 2026-11-28
 
