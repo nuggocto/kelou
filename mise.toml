@@ -2,10 +2,10 @@
 zig = "0.17.1"
 
 [tasks.fetch]
-run = "zig build --fetch"
+run = "zig build --fetch=all"
 
 [tasks.fmt]
-run = "zig fmt --check build.zig build.zig.zon src"
+run = "zig fmt --check build.zig build.zig.zon src tests"
 
 [tasks.test]
 run = "zig build test && zig build test -Doptimize=safe"
