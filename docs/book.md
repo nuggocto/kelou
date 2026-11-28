@@ -39,6 +39,14 @@ suspended or powered off still counts, no background daemon is needed, and the
 TUI and Waybar watcher agree on the remaining time by reading the same record
 and running the same formatting function.
 
+Local calendar days (`src/localtime.zig`) sit behind an injectable `LocalTime`
+interface. `LocalTime.system` converts UTC epoch milliseconds with libc
+`localtime_r` and computes the day number from the resulting local year, month,
+and day rather than dividing Unix seconds by `86400` (which uses UTC). Local
+midnight and the next midnight come from `mktime` with `tm_isdst = -1` on
+today's and tomorrow's `00:00`, rather than adding 24 hours, so 23-hour
+spring-forward and 25-hour fall-back DST days land on the real midnight.
+
 ## Storage
 
 `src/sqlite.zig` holds hand-written `extern "c"` declarations for the 17

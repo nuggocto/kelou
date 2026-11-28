@@ -8,6 +8,7 @@ pub const cli = @import("cli.zig");
 pub const clock = @import("clock.zig");
 pub const commands = @import("commands.zig");
 pub const keymap = @import("keymap.zig");
+pub const localtime = @import("localtime.zig");
 pub const open = @import("open.zig");
 pub const paths = @import("paths.zig");
 pub const sqlite = @import("sqlite.zig");
@@ -144,6 +145,7 @@ test {
     _ = cli;
     _ = commands;
     _ = keymap;
+    _ = localtime;
     _ = open;
     _ = paths;
     _ = sqlite;
