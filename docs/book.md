@@ -79,3 +79,49 @@ relative. Only the TUI (`kelou`) creates the directory and database file.
   the database exists. Exits `1` with one error line on stderr on busy timeout,
   schema mismatch, or database errors.
 - Unrecognized commands or invalid flags print usage to stderr and exit `2`.
+
+## Waybar watcher
+
+`kelou status --waybar --watch` (`src/watch.zig`, `src/watch_linux.zig`, and
+`src/waybar.zig`) streams one line of Waybar JSON whenever the displayed state
+changes. It uses fixed buffers, allocates nothing per tick, and keeps one
+`SQLITE_OPEN_READONLY` connection without holding a read transaction between
+wake-ups.
+
+The watcher moves between three states:
+
+- **No file yet:** emits `{"text":"","tooltip":"","class":["idle"]}` once and
+  polls for the database path every second until the TUI creates it.
+- **Open:** keeps one read-only SQLite connection open and watches the database
+  directory with `inotify`. Each wake compares `PRAGMA data_version` against
+  the last seen value and reloads only when another connection wrote.
+- **Error:** transient `Busy` and `ReadOnlyRollback` errors keep the last line
+  and retry after a second. Persistent errors (unsupported `user_version`,
+  corrupt database, or permission failure) emit `class: ["error"]`, close the
+  handle, and retry every second so the bar recovers once the problem clears.
+
+Only `deleted`, `moved_from`, and `moved_to` events named `kelou.db` close the
+handle (preventing the watcher from staying pinned to an unlinked inode), then
+immediately reopen a replacement file or drop back to idle polling. Events
+named `kelou.db-journal` only trigger a `data_version` check, because rollback
+mode creates and deletes the journal on every write.
+
+While a timer is running and not expired, the watcher wakes at the next
+wall-clock second (`1000 - now_ms % 1000`). Paused, expired, and idle timers
+set no tick and block on `inotify` only. The watcher ignores `SIGPIPE` and
+exits only when writing to stdout fails (for example when Waybar closes the
+pipe), so it never dies on a database error and never outlives Waybar.
+
+Waybar module example:
+
+```jsonc
+"custom/kelou": {
+  "exec": "kelou status --waybar --watch",
+  "return-type": "json",
+  "escape": true,
+  "max-length": 48,
+  "restart-interval": 5,
+  "on-click": "omarchy-launch-or-focus-tui kelou",
+  "on-click-right": "kelou toggle"
+}
+```

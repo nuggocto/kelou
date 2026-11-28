@@ -14,6 +14,9 @@ pub const test_support = @import("test_support.zig");
 pub const timer = @import("timer.zig");
 pub const transition = @import("transition.zig");
 pub const bar = @import("bar.zig");
+pub const watch = @import("watch.zig");
+pub const watch_linux = @import("watch_linux.zig");
+pub const waybar = @import("waybar.zig");
 const tui = @import("tui.zig");
 
 pub const panic = vaxis.Panic;
@@ -54,11 +57,39 @@ pub fn main(init: std.process.Init) !u8 {
         },
         .status => return runDbCommand(init.io, init.environ_map, .status),
         .toggle => return runDbCommand(init.io, init.environ_map, .toggle),
-        .status_watch => {
-            try writeStderr(init.io, "kelou: not implemented yet\n");
-            return 1;
-        },
+        .status_watch => return runWatch(init.io, init.environ_map),
     }
+}
+
+fn runWatch(io: std.Io, environ_map: *const std.process.Environ.Map) u8 {
+    var dir_buf: [paths.max_path_bytes]u8 = undefined;
+    var db_buf: [paths.max_path_bytes]u8 = undefined;
+    const env = pathsEnv(environ_map);
+
+    const dir_path = paths.dataDir(&dir_buf, env) catch |err| {
+        reportPathError(io, err);
+        return 1;
+    };
+    const db_path = paths.databasePath(&db_buf, env) catch |err| {
+        reportPathError(io, err);
+        return 1;
+    };
+
+    var platform = watch_linux.LinuxPlatform.init(io);
+    defer platform.deinit();
+
+    watch.run(watch_linux.LinuxPlatform, &platform, db_path, dir_path) catch |err| {
+        if (err == error.BrokenPipe) return 0;
+        var err_buf: [256]u8 = undefined;
+        var err_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &err_buf);
+        err_writer.interface.print(
+            "kelou: watcher failed: {s}\n",
+            .{@errorName(err)},
+        ) catch {};
+        err_writer.interface.flush() catch {};
+        return 1;
+    };
+    return 0;
 }
 
 fn runDbCommand(
@@ -96,23 +127,30 @@ fn runDbCommand(
     };
 }
 
+fn pathsEnv(environ_map: *const std.process.Environ.Map) paths.Env {
+    return .{
+        .xdg_data_home = environ_map.get("XDG_DATA_HOME"),
+        .home = environ_map.get("HOME"),
+    };
+}
+
 fn resolveDbPath(
     io: std.Io,
     environ_map: *const std.process.Environ.Map,
     buf: *[paths.max_path_bytes]u8,
 ) ?[:0]const u8 {
-    const env: paths.Env = .{
-        .xdg_data_home = environ_map.get("XDG_DATA_HOME"),
-        .home = environ_map.get("HOME"),
-    };
-    return paths.databasePath(buf, env) catch |err| {
-        const msg = switch (err) {
-            error.NoHome => "kelou: HOME is not set\n",
-            error.PathTooLong => "kelou: database path is too long\n",
-        };
-        writeStderr(io, msg) catch {};
+    return paths.databasePath(buf, pathsEnv(environ_map)) catch |err| {
+        reportPathError(io, err);
         return null;
     };
+}
+
+fn reportPathError(io: std.Io, err: paths.Error) void {
+    const msg = switch (err) {
+        error.NoHome => "kelou: HOME is not set\n",
+        error.PathTooLong => "kelou: database path is too long\n",
+    };
+    writeStderr(io, msg) catch {};
 }
 
 fn printVersion(io: std.Io) !void {
@@ -142,4 +180,6 @@ test {
     _ = bar;
     _ = task;
     _ = store;
+    _ = waybar;
+    _ = watch;
 }
