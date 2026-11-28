@@ -422,6 +422,7 @@ pub fn run(
     }
 
     try vx.enterAltScreen(tty.writer());
+    try vx.setTitle(tty.writer(), "Kelou");
     try vx.queryTerminal(tty.writer(), query_timeout);
 
     while (true) {

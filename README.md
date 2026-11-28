@@ -9,16 +9,29 @@ remaining on whichever workspace you're using.
 ### Requirements
 
 - Linux
-- [mise](https://mise.jdx.dev/) (installs the pinned Zig 0.17.1 toolchain)
+- [mise](https://mise.jdx.dev/) (installs the pinned Zig 0.17.1 toolchain), or
+  Arch's `zig` package while `zig version` prints `0.17.1`
 - System SQLite (`pacman -S sqlite` on Arch Linux)
 
 ### Build and install
+
+With mise:
 
 ```sh
 mise install
 mise run fetch
 mise run release
 install -Dm755 zig-out/bin/kelou ~/.local/bin/kelou
+install -Dm755 contrib/kelou-open ~/.local/bin/kelou-open
+```
+
+On Arch without mise (while `zig version` prints `0.17.1`):
+
+```sh
+sudo pacman -S zig sqlite
+zig build -Doptimize=safe
+install -Dm755 zig-out/bin/kelou ~/.local/bin/kelou
+install -Dm755 contrib/kelou-open ~/.local/bin/kelou-open
 ```
 
 Make sure `~/.local/bin` is on your `PATH`.
@@ -66,13 +79,21 @@ Then define the module in your Waybar config:
   "escape": true,
   "max-length": 48,
   "restart-interval": 5,
-  "on-click": "omarchy-launch-or-focus-tui kelou",
+  "on-click": "kelou-open",
   "on-click-right": "kelou toggle"
 }
 ```
 
-If you aren't on Omarchy, replace `on-click` with your terminal launcher, such
-as `foot -e kelou` or `ghostty -e kelou`.
+`kelou-open` focuses an existing `Kelou` window on Hyprland, or opens `kelou`
+through `xdg-terminal-exec` (falling back to `$TERMINAL -e kelou`).
+
+Waybar must be able to find `kelou` and `kelou-open` on its `PATH`. When Waybar
+runs as a systemd user service (for example under `uwsm`), `~/.local/bin` may
+be missing from its `PATH`, so use full paths such as
+`/home/<user>/.local/bin/kelou` in `exec`, `on-click`, and `on-click-right`.
+
+On Omarchy, you can set `"on-click": "omarchy-launch-or-focus-tui kelou"`
+instead.
 
 Restart Waybar after editing the config (`killall waybar && waybar &`, or
 through your session's reload command) so the new module appears.

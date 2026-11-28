@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The TUI sets its terminal window title to `Kelou` so compositors and scripts
+  can find an open window.
+- `contrib/kelou-open` focuses an existing `Kelou` window on Hyprland, or
+  launches `kelou` with `xdg-terminal-exec` or `$TERMINAL`.
+
 ## 0.0.1 - 2026-11-28
 
 First working build: start a timer in the terminal, close it, and keep the

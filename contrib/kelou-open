@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+
+# Focus an existing Kelou window on Hyprland instead of opening a second one.
+if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1; then
+    clients=$(hyprctl clients -j 2>/dev/null || true)
+    case "$clients" in
+        *'"title": "Kelou"'* | *'"title":"Kelou"'*)
+            exec hyprctl dispatch focuswindow 'title:^(Kelou)$'
+            ;;
+    esac
+fi
+
+# Prefer xdg-terminal-exec when installed so the user's default terminal opens Kelou.
+if command -v xdg-terminal-exec >/dev/null 2>&1; then
+    exec xdg-terminal-exec kelou
+fi
+
+# Fall back to $TERMINAL if set; never guess a terminal emulator.
+if [ -n "${TERMINAL:-}" ]; then
+    exec "$TERMINAL" -e kelou
+fi
+
+printf '%s\n' 'kelou-open: neither xdg-terminal-exec nor TERMINAL is set' >&2
+exit 1
+
