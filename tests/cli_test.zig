@@ -241,6 +241,7 @@ test "TUI under PTY adds task, starts focus, agrees with status, quits, and reop
 
     // Avoid spaces so libvaxis does not compress blank-screen spaces into CSI cursor moves.
     const title = "Ship-TUI";
+    const second = "Next-Todo";
     {
         var pty = try PtyChild.spawn(allocator, data_home);
         defer pty.deinit();
@@ -255,6 +256,13 @@ test "TUI under PTY adds task, starts focus, agrees with status, quits, and reop
         try waitForPtyText(allocator, pty.master_fd, &out, title, 2_000);
         try writeAllFd(pty.master_fd, " ");
         try waitForPtyText(allocator, pty.master_fd, &out, "Focus  ", 2_000);
+
+        // Adding a second task puts it in Todo without replacing Current.
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "a");
+        try waitForPtyText(allocator, pty.master_fd, &out, "New task", 2_000);
+        try writeAllFd(pty.master_fd, second ++ "\r");
+        try waitForPtyText(allocator, pty.master_fd, &out, second, 2_000);
 
         const res = try runKelou(allocator, data_home, &.{"status"});
         defer allocator.free(res.stdout);

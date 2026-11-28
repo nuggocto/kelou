@@ -1,5 +1,10 @@
 const std = @import("std");
 
+// Codepoints matching libvaxis Key constants (verified at comptime in tui.zig).
+pub const key_enter: u21 = 0x0D;
+pub const key_up: u21 = 57352;
+pub const key_down: u21 = 57353;
+
 pub const Modifiers = struct {
     shift: bool = false,
     ctrl: bool = false,
@@ -8,8 +13,12 @@ pub const Modifiers = struct {
 };
 
 pub const UiCommand = enum {
+    move_down,
+    move_up,
+    select_current,
     new_task,
     edit_title,
+    mark_done,
     delete_task,
     space,
     pause_resume,
@@ -32,8 +41,12 @@ pub fn mapKey(codepoint: u21, mods: Modifiers) ?UiCommand {
     }
 
     return switch (codepoint) {
+        'j', 'J', key_down => .move_down,
+        'k', 'K', key_up => .move_up,
+        key_enter => .select_current,
         'a', 'A' => .new_task,
         'e', 'E' => .edit_title,
+        'd', 'D' => .mark_done,
         'x', 'X' => .delete_task,
         ' ' => .space,
         'p', 'P' => .pause_resume,
@@ -45,13 +58,22 @@ pub fn mapKey(codepoint: u21, mods: Modifiers) ?UiCommand {
     };
 }
 
-test "mapKey handles lowercase, uppercase, Ctrl-C, and ignores modified or unknown keys" {
+test "mapKey handles navigation, actions, Ctrl-C, and ignores modified or unknown keys" {
     const Case = struct { cp: u21, mods: Modifiers = .{}, want: ?UiCommand };
     const cases = [_]Case{
+        .{ .cp = 'j', .want = .move_down },
+        .{ .cp = 'J', .want = .move_down },
+        .{ .cp = key_down, .want = .move_down },
+        .{ .cp = 'k', .want = .move_up },
+        .{ .cp = 'K', .want = .move_up },
+        .{ .cp = key_up, .want = .move_up },
+        .{ .cp = key_enter, .want = .select_current },
         .{ .cp = 'a', .want = .new_task },
         .{ .cp = 'A', .mods = .{ .shift = true }, .want = .new_task },
         .{ .cp = 'e', .want = .edit_title },
         .{ .cp = 'E', .want = .edit_title },
+        .{ .cp = 'd', .want = .mark_done },
+        .{ .cp = 'D', .want = .mark_done },
         .{ .cp = 'x', .want = .delete_task },
         .{ .cp = 'X', .want = .delete_task },
         .{ .cp = ' ', .want = .space },

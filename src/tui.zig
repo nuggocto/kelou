@@ -4,11 +4,18 @@ const vaxis = @import("vaxis");
 
 const clock = @import("clock.zig");
 const keymap = @import("keymap.zig");
+const localtime = @import("localtime.zig");
 const store = @import("store.zig");
 const task = @import("task.zig");
 const timer = @import("timer.zig");
 const transition = @import("transition.zig");
 const view = @import("view.zig");
+
+comptime {
+    std.debug.assert(keymap.key_enter == vaxis.Key.enter);
+    std.debug.assert(keymap.key_up == vaxis.Key.up);
+    std.debug.assert(keymap.key_down == vaxis.Key.down);
+}
 
 const Event = union(enum) {
     key_press: vaxis.Key,
@@ -22,6 +29,7 @@ const Mode = enum {
     new_task,
     edit_title,
     edit_durations,
+    confirm_delete,
 };
 
 const DurationField = enum {
@@ -108,11 +116,19 @@ const AppState = struct {
     io: std.Io,
     allocator: std.mem.Allocator,
     db: *store.Store,
+    list_arena: std.heap.ArenaAllocator,
     last_data_version: i64 = 0,
+    last_day_number: i64 = 0,
     title_buf: [task.max_title_bytes]u8 = undefined,
     loaded: store.Loaded = undefined,
+    todo: []store.TaskRow = &.{},
+    done_today: []store.TaskRow = &.{},
+    selection: view.Selection = .{},
     mode: Mode = .main,
     edit_task_id: ?transition.TaskId = null,
+    confirm_delete_id: ?transition.TaskId = null,
+    prompt_buf: [view.max_delete_prompt_bytes]u8 = undefined,
+    prompt_len: usize = 0,
     message: ?[]const u8 = null,
     title_input: vaxis.widgets.TextInput,
     focus_input: vaxis.widgets.TextInput,
@@ -128,6 +144,7 @@ const AppState = struct {
             .io = io,
             .allocator = allocator,
             .db = db,
+            .list_arena = std.heap.ArenaAllocator.init(allocator),
             .title_input = vaxis.widgets.TextInput.init(allocator),
             .focus_input = vaxis.widgets.TextInput.init(allocator),
             .rest_input = vaxis.widgets.TextInput.init(allocator),
@@ -138,6 +155,7 @@ const AppState = struct {
     }
 
     fn deinit(self: *AppState) void {
+        self.list_arena.deinit();
         self.title_input.deinit();
         self.focus_input.deinit();
         self.rest_input.deinit();
@@ -147,20 +165,71 @@ const AppState = struct {
         return self.loaded.currentTitle(&self.title_buf);
     }
 
+    fn activeMessage(self: *const AppState) ?[]const u8 {
+        if (self.mode == .confirm_delete and self.prompt_len > 0) {
+            return self.prompt_buf[0..self.prompt_len];
+        }
+        return self.message;
+    }
+
     fn reload(self: *AppState) !void {
         // Read data_version before loading so a commit in between leaves
         // last_data_version behind and triggers a reload on the next check.
         const version = try self.db.dataVersion();
         var next_title_buf: [task.max_title_bytes]u8 = undefined;
         const next_loaded = try self.db.load(&next_title_buf);
+
+        const now_ms = clock.nowMs(self.io);
+        const day_num = localtime.LocalTime.system.dayNumber(now_ms);
+        const day_start = localtime.LocalTime.system.dayStartMs(now_ms);
+        const next_midnight = localtime.LocalTime.system.nextMidnightMs(now_ms);
+
+        // Reset the list arena on every reload; clear slices if a query fails
+        // so we never hold dangling pointers into reset memory.
+        self.todo = &.{};
+        self.done_today = &.{};
+        _ = self.list_arena.reset(.retain_capacity);
+        const arena_alloc = self.list_arena.allocator();
+
+        const next_todo = try self.db.listTodo(arena_alloc, view.max_todo_items);
+        const next_done = try self.db.listCompletedBetween(
+            arena_alloc,
+            day_start,
+            next_midnight,
+            view.max_done_today_items,
+        );
+
         self.title_buf = next_title_buf;
         self.loaded = next_loaded;
+        self.todo = next_todo;
+        self.done_today = next_done;
         self.last_data_version = version;
+        self.last_day_number = day_num;
+        _ = self.selected();
     }
 
-    fn syncIfExternalChange(self: *AppState) void {
+    fn selected(self: *AppState) ?view.SelectedTask {
+        return self.selection.resolve(
+            self.loaded.snapshot.current,
+            self.currentTitle(),
+            self.todo,
+        );
+    }
+
+    fn moveSelection(self: *AppState, delta: i2) void {
+        self.selection.move(
+            delta,
+            self.loaded.snapshot.current,
+            self.currentTitle(),
+            self.todo,
+        );
+        self.message = null;
+    }
+
+    fn syncOnTick(self: *AppState) void {
         const version = self.db.dataVersion() catch return;
-        if (version == self.last_data_version) return;
+        const day_num = localtime.LocalTime.system.dayNumber(clock.nowMs(self.io));
+        if (version == self.last_data_version and day_num == self.last_day_number) return;
         self.reload() catch |err| {
             self.message = storeErrorMessage(err);
         };
@@ -199,6 +268,7 @@ const AppState = struct {
             .main => self.handleMainKey(key),
             .new_task, .edit_title => try self.handleTitleInputKey(key),
             .edit_durations => try self.handleDurationInputKey(key),
+            .confirm_delete => self.handleConfirmDeleteKey(key),
         };
     }
 
@@ -213,48 +283,69 @@ const AppState = struct {
 
         switch (cmd) {
             .quit => return true,
+            .move_down => self.moveSelection(1),
+            .move_up => self.moveSelection(-1),
+            .select_current => {
+                const sel = self.selected() orelse return false;
+                if (!sel.is_current) self.applyAction(.{ .switch_task = sel.id });
+            },
             .new_task => {
-                const state = timer.stateAt(self.loaded.snapshot.timer, clock.nowMs(self.io));
-                if (state == .focus_running or state == .focus_paused) {
-                    self.message = "Stop focus first";
-                    return false;
-                }
                 self.title_input.clearRetainingCapacity();
                 self.message = null;
                 self.mode = .new_task;
             },
             .edit_title => {
-                const current_id = self.loaded.snapshot.current orelse {
-                    self.message = "No current task";
-                    return false;
-                };
-                const current_title = self.currentTitle() orelse {
-                    self.message = "No current task";
+                const sel = self.selected() orelse {
+                    self.message = "No task selected";
                     return false;
                 };
                 self.title_input.clearRetainingCapacity();
-                self.title_input.insertSliceAtCursor(current_title) catch {
+                self.title_input.insertSliceAtCursor(sel.title) catch {
                     self.message = "Out of memory";
                     return false;
                 };
-                self.edit_task_id = current_id;
+                self.edit_task_id = sel.id;
                 self.message = null;
                 self.mode = .edit_title;
             },
-            .delete_task => {
-                const current_id = self.loaded.snapshot.current orelse {
-                    self.message = "No current task";
+            .mark_done => {
+                const sel = self.selected() orelse {
+                    self.message = "No task selected";
                     return false;
                 };
-                self.applyAction(.{ .delete_task = current_id });
+                self.applyAction(.{ .mark_done = sel.id });
+            },
+            .delete_task => {
+                const sel = self.selected() orelse {
+                    self.message = "No task selected";
+                    return false;
+                };
+                const prompt = view.formatDeletePrompt(&self.prompt_buf, sel.title);
+                self.prompt_len = prompt.len;
+                self.confirm_delete_id = sel.id;
+                self.message = null;
+                self.mode = .confirm_delete;
             },
             .space => self.applyAction(.space),
             .pause_resume => self.applyAction(.toggle),
             .start_break => self.applyAction(.start_break),
             .stop => self.applyAction(.stop),
-            .edit_durations => {
-                self.openDurationForm();
-            },
+            .edit_durations => self.openDurationForm(),
+        }
+        return false;
+    }
+
+    fn handleConfirmDeleteKey(self: *AppState, key: vaxis.Key) bool {
+        const target_id = self.confirm_delete_id;
+        self.confirm_delete_id = null;
+        self.prompt_len = 0;
+        self.mode = .main;
+
+        const unmodified = !key.mods.ctrl and !key.mods.alt and !key.mods.super;
+        if (unmodified and (key.codepoint == 'y' or key.codepoint == 'Y')) {
+            if (target_id) |id| self.applyAction(.{ .delete_task = id });
+        } else {
+            self.message = null;
         }
         return false;
     }
@@ -296,19 +387,27 @@ const AppState = struct {
             };
 
             if (self.mode == .new_task) {
-                const outcome = self.db.createCurrentTask(
-                    valid,
-                    clock.Clock.system(&self.io),
-                ) catch |err| {
-                    self.message = storeErrorMessage(err);
-                    return false;
-                };
-                self.mode = .main;
-                self.applyOutcome(outcome);
+                const clk = clock.Clock.system(&self.io);
+                if (self.loaded.snapshot.current == null) {
+                    const outcome = self.db.createCurrentTask(valid, clk) catch |err| {
+                        self.message = storeErrorMessage(err);
+                        return false;
+                    };
+                    self.mode = .main;
+                    self.applyOutcome(outcome);
+                } else {
+                    _ = self.db.createTask(valid, clk) catch |err| {
+                        self.message = storeErrorMessage(err);
+                        return false;
+                    };
+                    self.mode = .main;
+                    self.message = null;
+                    try self.reload();
+                }
             } else {
                 const target_id = self.edit_task_id orelse {
                     self.mode = .main;
-                    self.message = "No current task";
+                    self.message = "No task selected";
                     return false;
                 };
                 self.db.renameTask(target_id, valid) catch |err| {
@@ -439,7 +538,7 @@ pub fn run(
                 try drawAndRender(&vx, &tty, &app);
             },
             .tick => {
-                app.syncIfExternalChange();
+                app.syncOnTick();
                 try drawAndRender(&vx, &tty, &app);
             },
         }
@@ -456,13 +555,17 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
         app.loaded.snapshot,
         app.loaded.durations,
         app.currentTitle(),
+        app.todo,
+        app.done_today,
+        &app.selection,
         now_ms,
-        app.message,
+        app.activeMessage(),
     );
 
     const pad: u16 = 2;
     const label_width: u16 = 14;
     const value_col = pad + label_width;
+    const cursor_col = value_col - 2;
 
     // Header row: Current + title on the left, phase and countdown on the right.
     _ = win.print(&.{.{
@@ -470,11 +573,13 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
         .style = .{ .bold = true },
     }}, .{ .row_offset = 1, .col_offset = pad });
 
-    const task_style: vaxis.Style = if (model.has_task) .{} else .{ .dim = true };
-    _ = win.print(&.{.{
-        .text = model.task_text,
-        .style = task_style,
-    }}, .{ .row_offset = 1, .col_offset = value_col, .wrap = .none });
+    const cur_selected = if (model.selected) |s| s.is_current else false;
+    if (cur_selected) {
+        _ = win.print(&.{.{ .text = ">", .style = .{ .bold = true } }}, .{
+            .row_offset = 1,
+            .col_offset = cursor_col,
+        });
+    }
 
     const status = model.statusText();
     const status_width = win.gwidth(status);
@@ -482,6 +587,25 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
         win.width - status_width - pad
     else
         value_col;
+
+    const task_style: vaxis.Style = if (!model.has_task)
+        .{ .dim = true }
+    else if (cur_selected)
+        .{ .bold = true }
+    else
+        .{};
+    const title_max = status_col -| (value_col + 2);
+    if (title_max > 0) {
+        const title_win = win.child(.{
+            .x_off = value_col,
+            .y_off = 1,
+            .width = title_max,
+            .height = 1,
+        });
+        _ = title_win.print(&.{.{ .text = model.task_text, .style = task_style }}, .{
+            .wrap = .none,
+        });
+    }
     _ = win.print(&.{.{
         .text = status,
         .style = .{ .bold = true },
@@ -491,36 +615,158 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
     _ = win.print(&.{.{
         .text = "Durations",
         .style = .{ .dim = true },
-    }}, .{ .row_offset = 3, .col_offset = pad });
+    }}, .{ .row_offset = 2, .col_offset = pad });
     _ = win.print(&.{.{
         .text = model.durationsText(),
         .style = .{ .dim = true },
-    }}, .{ .row_offset = 3, .col_offset = value_col, .wrap = .none });
+    }}, .{ .row_offset = 2, .col_offset = value_col, .wrap = .none });
 
-    // Modal input area when adding/editing a title or editing durations.
+    const hint_row = win.height -| 2;
+    const msg_row = win.height -| 3;
+    const modal_rows: u16 = switch (app.mode) {
+        .main, .confirm_delete => 0,
+        .new_task, .edit_title => 3,
+        .edit_durations => 4,
+    };
+    const modal_start = msg_row -| modal_rows;
+    const list_end = if (modal_rows > 0) modal_start -| 1 else msg_row -| 1;
+
+    drawLists(win, &model, &app.selection, pad, value_col, cursor_col, 4, list_end);
+
+    if (modal_rows > 0 and modal_start > 3) {
+        drawModal(win, app, pad, value_col, modal_start);
+    }
+
+    if (model.message.len > 0 and msg_row > 2) {
+        _ = win.print(&.{.{
+            .text = model.message,
+            .style = .{ .bold = true },
+        }}, .{ .row_offset = msg_row, .col_offset = pad, .wrap = .none });
+    }
+
+    if (win.height > 2) {
+        _ = win.print(&.{.{
+            .text = view.key_hints,
+            .style = .{ .dim = true },
+        }}, .{ .row_offset = hint_row, .col_offset = pad, .wrap = .none });
+    }
+
+    // Render while `model` is still on the stack: libvaxis cells borrow the
+    // slices passed to `win.print` until `vx.render` flushes them.
+    try vx.render(tty.writer());
+}
+
+fn drawLists(
+    win: vaxis.Window,
+    model: *const view.Model,
+    selection: *view.Selection,
+    pad: u16,
+    value_col: u16,
+    cursor_col: u16,
+    start_row: u16,
+    end_row: u16,
+) void {
+    if (end_row <= start_row) return;
+    const avail: usize = end_row - start_row;
+    const text_width = win.width -| (value_col + pad);
+    if (text_width == 0) return;
+
+    var todo_cap: usize = 0;
+    var done_cap: usize = 0;
+    if (model.todo.len > 0 and model.done_today.len > 0) {
+        if (avail <= 2) {
+            todo_cap = avail;
+        } else {
+            const done_reserve = @min(model.done_today.len, @max(@as(usize, 1), avail / 3));
+            todo_cap = avail -| (done_reserve + 1);
+            const todo_used = @min(model.todo.len, todo_cap);
+            done_cap = @min(model.done_today.len, avail -| (todo_used + 1));
+        }
+    } else if (model.todo.len > 0) {
+        todo_cap = avail;
+    } else if (model.done_today.len > 0) {
+        done_cap = @min(model.done_today.len, avail);
+    }
+
+    var row_y: u16 = start_row;
+    if (todo_cap > 0) {
+        const w = selection.todoWindow(model.has_task, model.todo.len, todo_cap);
+        _ = win.print(&.{.{ .text = "Todo", .style = .{ .bold = true } }}, .{
+            .row_offset = row_y,
+            .col_offset = pad,
+        });
+        for (model.todo[w.start..w.end]) |item| {
+            const is_sel = if (model.selected) |s| !s.is_current and s.id == item.id else false;
+            if (is_sel) {
+                _ = win.print(&.{.{ .text = ">", .style = .{ .bold = true } }}, .{
+                    .row_offset = row_y,
+                    .col_offset = cursor_col,
+                });
+            }
+            const item_win = win.child(.{
+                .x_off = value_col,
+                .y_off = row_y,
+                .width = text_width,
+                .height = 1,
+            });
+            const style: vaxis.Style = if (is_sel) .{ .bold = true } else .{};
+            _ = item_win.print(&.{.{ .text = item.title, .style = style }}, .{ .wrap = .none });
+            row_y += 1;
+        }
+        row_y += 1;
+    }
+
+    if (done_cap > 0 and row_y < end_row) {
+        _ = win.print(&.{.{ .text = "Done today", .style = .{ .dim = true } }}, .{
+            .row_offset = row_y,
+            .col_offset = pad,
+        });
+        for (model.done_today[0..done_cap]) |item| {
+            if (row_y >= end_row) break;
+            const item_win = win.child(.{
+                .x_off = value_col,
+                .y_off = row_y,
+                .width = text_width,
+                .height = 1,
+            });
+            _ = item_win.print(&.{.{ .text = item.title, .style = .{ .dim = true } }}, .{
+                .wrap = .none,
+            });
+            row_y += 1;
+        }
+    }
+}
+
+fn drawModal(
+    win: vaxis.Window,
+    app: *AppState,
+    pad: u16,
+    value_col: u16,
+    row: u16,
+) void {
     switch (app.mode) {
-        .main => {},
+        .main, .confirm_delete => {},
         .new_task, .edit_title => {
             const prompt = if (app.mode == .new_task) "New task" else "Edit title";
-            _ = win.print(&.{.{
-                .text = prompt,
-                .style = .{ .bold = true },
-            }}, .{ .row_offset = 5, .col_offset = pad });
+            _ = win.print(&.{.{ .text = prompt, .style = .{ .bold = true } }}, .{
+                .row_offset = row,
+                .col_offset = pad,
+            });
 
             const input_width = win.width -| (value_col + pad);
             if (input_width > 0) {
                 const input_win = win.child(.{
                     .x_off = value_col,
-                    .y_off = 5,
+                    .y_off = row,
                     .width = input_width,
                     .height = 1,
                 });
                 app.title_input.draw(input_win);
             }
-            _ = win.print(&.{.{
-                .text = "Enter save  Esc cancel",
-                .style = .{ .dim = true },
-            }}, .{ .row_offset = 6, .col_offset = value_col });
+            _ = win.print(&.{.{ .text = "Enter save  Esc cancel", .style = .{ .dim = true } }}, .{
+                .row_offset = row + 1,
+                .col_offset = value_col,
+            });
         },
         .edit_durations => {
             const focus_style: vaxis.Style = if (app.duration_field == .focus)
@@ -532,26 +778,26 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
             else
                 .{ .dim = true };
 
-            _ = win.print(&.{.{
-                .text = "Focus (min)",
-                .style = focus_style,
-            }}, .{ .row_offset = 5, .col_offset = pad });
-            _ = win.print(&.{.{
-                .text = "Break (min)",
-                .style = rest_style,
-            }}, .{ .row_offset = 6, .col_offset = pad });
+            _ = win.print(&.{.{ .text = "Focus (min)", .style = focus_style }}, .{
+                .row_offset = row,
+                .col_offset = pad,
+            });
+            _ = win.print(&.{.{ .text = "Break (min)", .style = rest_style }}, .{
+                .row_offset = row + 1,
+                .col_offset = pad,
+            });
 
             const field_width: u16 = @min(win.width -| (value_col + pad), 12);
             if (field_width > 0) {
                 const focus_win = win.child(.{
                     .x_off = value_col,
-                    .y_off = 5,
+                    .y_off = row,
                     .width = field_width,
                     .height = 1,
                 });
                 const rest_win = win.child(.{
                     .x_off = value_col,
-                    .y_off = 6,
+                    .y_off = row + 1,
                     .width = field_width,
                     .height = 1,
                 });
@@ -567,29 +813,9 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
             _ = win.print(&.{.{
                 .text = "Tab switch  Enter save  Esc cancel",
                 .style = .{ .dim = true },
-            }}, .{ .row_offset = 7, .col_offset = value_col });
+            }}, .{ .row_offset = row + 2, .col_offset = value_col });
         },
     }
-
-    // Message line.
-    if (model.message.len > 0) {
-        _ = win.print(&.{.{
-            .text = model.message,
-            .style = .{ .bold = true },
-        }}, .{ .row_offset = 9, .col_offset = pad });
-    }
-
-    // Key-hint line at the bottom.
-    if (win.height > 2) {
-        _ = win.print(&.{.{
-            .text = view.key_hints,
-            .style = .{ .dim = true },
-        }}, .{ .row_offset = win.height - 2, .col_offset = pad, .wrap = .none });
-    }
-
-    // Render while `model` is still on the stack: libvaxis cells borrow the
-    // slices passed to `win.print` until `vx.render` flushes them.
-    try vx.render(tty.writer());
 }
 
 fn titleErrorMessage(err: task.TitleError) []const u8 {
@@ -601,8 +827,11 @@ fn titleErrorMessage(err: task.TitleError) []const u8 {
     };
 }
 
-fn storeErrorMessage(err: store.Error) []const u8 {
+const ReloadError = store.Error || std.mem.Allocator.Error;
+
+fn storeErrorMessage(err: ReloadError) []const u8 {
     return switch (err) {
+        error.OutOfMemory => "Out of memory",
         error.Empty,
         error.TooLong,
         error.ControlChar,

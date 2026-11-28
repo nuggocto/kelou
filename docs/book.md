@@ -171,9 +171,12 @@ can find and focus an open window.
 Keys in the current build (letter shortcuts are case-insensitive; typing into
 an input keeps the case you type):
 
-- `a`: create a new task and make it Current (refused while focus is active)
-- `e`: rename the Current task in place
-- `x`: delete the Current task
+- `j` / `k` or `Up` / `Down`: move selection across Current and Todo
+- `Enter`: switch Current to the selected Todo task (refused while focus is active)
+- `a`: add a task to Todo, or make it Current if there is no Current task
+- `e`: rename the selected task in place
+- `d`: mark the selected task done
+- `x`: ask `Delete "<title>"? y/n`; only `y` deletes, any other key cancels
 - `Space`: start focus when idle, expired, or on a break; pause or resume focus
 - `p`: pause or resume the active interval (focus or break)
 - `b`: start a break
@@ -181,18 +184,26 @@ an input keeps the case you type):
 - `t`: edit focus and break durations in minutes (`Tab` switches fields)
 - `q` or `Ctrl-C`: quit
 
+The main screen shows **Current** (with phase and countdown on the right),
+**Todo** (oldest first, up to 200 items, scrolled to keep the cursor visible),
+and **Done today** (completed since local midnight via `localtime.LocalTime.system`,
+up to 100 items). Todo and Done today are loaded into a per-reload arena that
+resets on every refresh, and selection stays on the same task id across reloads
+(clamping if that task disappears).
+
 Because `libvaxis`'s event loop owns terminal reads, the TUI spawns one helper
 thread that polls an `eventfd` with a 250 ms timeout and posts `.tick` and
 `.quit` events into the `libvaxis` loop; shutdown wakes and joins it before
-exit. On each `.tick`, the main loop checks `PRAGMA data_version`, reloads if
-changed, and redraws. Reloading reads `PRAGMA data_version` before calling
-`Store.load` and publishes both together, so a commit between the two calls
-triggers another reload on the next check. `drawAndRender` calls `vx.render`
-before returning because `libvaxis` cells borrow the slices printed by
-`win.print` until render flushes them. `Space` is sent as a `.space` action and
-resolved inside `transition.decide` under the write lock, and renaming captures
-the target task id when the editor opens so an external task change cannot
-overwrite a different row.
+exit. On each `.tick`, the main loop checks `PRAGMA data_version` and the local
+day number, reloading if another process wrote or local midnight passed, and
+redraws. Reloading reads `PRAGMA data_version` before calling `Store.load` and
+publishes both together, so a commit between the two calls triggers another
+reload on the next check. `drawAndRender` calls `vx.render` before returning
+because `libvaxis` cells borrow the slices printed by `win.print` until render
+flushes them. `Space` is sent as a `.space` action and resolved inside
+`transition.decide` under the write lock, and renaming captures the target task
+id when the editor opens so an external task change cannot overwrite a different
+row.
 
 `SIGHUP` and `SIGTERM` (sent when a compositor closes the terminal window) run
 an async-signal-safe handler that writes to the helper thread's `eventfd`. The
