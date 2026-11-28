@@ -135,7 +135,11 @@ const PtyChild = struct {
     master_fd: std.posix.fd_t,
     pid: std.posix.pid_t,
 
-    fn spawn(allocator: std.mem.Allocator, data_home: []const u8) !PtyChild {
+    fn spawn(
+        allocator: std.mem.Allocator,
+        data_home: []const u8,
+        visual: ?[]const u8,
+    ) !PtyChild {
         const linux = std.os.linux;
         const flags: c_int = @bitCast(linux.O{ .ACCMODE = .RDWR, .NOCTTY = true });
         const master_fd: std.posix.fd_t = posix_openpt(flags);
@@ -154,11 +158,31 @@ const PtyChild = struct {
         defer allocator.free(bin_z);
         const xdg = try std.fmt.allocPrintSentinel(allocator, "XDG_DATA_HOME={s}", .{data_home}, 0);
         defer allocator.free(xdg);
+        const rt = try std.fmt.allocPrintSentinel(
+            allocator,
+            "XDG_RUNTIME_DIR={s}",
+            .{data_home},
+            0,
+        );
+        defer allocator.free(rt);
         const home = try std.fmt.allocPrintSentinel(allocator, "HOME={s}", .{data_home}, 0);
         defer allocator.free(home);
+        const path_env: [:0]const u8 = "PATH=/usr/local/bin:/usr/bin:/bin";
         const term: [:0]const u8 = "TERM=xterm-256color";
+        const vis_z = if (visual) |v|
+            try std.fmt.allocPrintSentinel(allocator, "VISUAL={s}", .{v}, 0)
+        else
+            null;
+        defer if (vis_z) |v| allocator.free(v);
         const argv = [_:null]?[*:0]const u8{bin_z.ptr};
-        const envp = [_:null]?[*:0]const u8{ xdg.ptr, home.ptr, term.ptr };
+        const envp = [_:null]?[*:0]const u8{
+            xdg.ptr,
+            rt.ptr,
+            home.ptr,
+            path_env.ptr,
+            term.ptr,
+            if (vis_z) |v| v.ptr else null,
+        };
 
         const fork_rc = linux.fork();
         if (linux.errno(fork_rc) != .SUCCESS) {
@@ -239,11 +263,23 @@ test "TUI under PTY adds task, starts focus, agrees with status, quits, and reop
     const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
     defer allocator.free(data_home);
 
+    // Stub editor writes a note into the temp file passed as $1.
+    const stub_path = try std.fmt.allocPrint(allocator, "{s}/stub-editor.sh", .{data_home});
+    defer allocator.free(stub_path);
+    {
+        const f = try tmp.dir.createFile(std.testing.io, "stub-editor.sh", .{
+            .permissions = .fromMode(0o755),
+        });
+        defer f.close(std.testing.io);
+        const script = "#!/bin/sh\nprintf 'Next: check Tab\\n' > \"$1\"\n";
+        try f.writeStreamingAll(std.testing.io, script);
+    }
+
     // Avoid spaces so libvaxis does not compress blank-screen spaces into CSI cursor moves.
     const title = "Ship-TUI";
     const second = "Next-Todo";
     {
-        var pty = try PtyChild.spawn(allocator, data_home);
+        var pty = try PtyChild.spawn(allocator, data_home, stub_path);
         defer pty.deinit();
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
@@ -270,15 +306,39 @@ test "TUI under PTY adds task, starts focus, agrees with status, quits, and reop
         try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, res.term);
         try std.testing.expect(std.mem.endsWith(u8, res.stdout, " · " ++ title ++ "\n"));
 
+        // Open notes, add one via stub VISUAL, return to main screen, then quit.
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "n");
+        try waitForPtyText(allocator, pty.master_fd, &out, "Notes", 2_000);
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "a");
+        try waitForPtyText(allocator, pty.master_fd, &out, "Next:", 2_000);
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "q");
+        try waitForPtyText(allocator, pty.master_fd, &out, "Last", 2_000);
+
         try writeAllFd(pty.master_fd, "Q");
         const st = try waitChildExit(pty.pid, 2_000);
         pty.pid = 0;
         try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
     }
 
+    // Verify the note persisted for the Current task.
+    {
+        var path_buf: [kelou.paths.max_path_bytes]u8 = undefined;
+        const db_path = try kelou.paths.databasePath(&path_buf, .{ .xdg_data_home = data_home });
+        var db = try Store.open(db_path, .read_only, .{});
+        defer db.close();
+        var tbuf: [kelou.task.max_title_bytes]u8 = undefined;
+        const loaded = try db.load(&tbuf);
+        var nbuf: [kelou.task.max_note_bytes]u8 = undefined;
+        const note = try db.latestNote(loaded.snapshot.current.?, &nbuf);
+        try std.testing.expectEqualStrings("Next: check Tab", note.?);
+    }
+
     // Reopen existing DB and verify the Current task renders on the initial frame.
     {
-        var pty = try PtyChild.spawn(allocator, data_home);
+        var pty = try PtyChild.spawn(allocator, data_home, null);
         defer pty.deinit();
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);

@@ -6,10 +6,12 @@ const transition = @import("transition.zig");
 pub const no_task_placeholder = "No current task. Press a to add one.";
 pub const key_hints =
     "j/k move  Enter pick  Space focus  p pause  b break  s stop  " ++
-    "a new  e edit  d done  x del  t times  q quit";
+    "a new  e edit  d done  x del  n notes  t times  q quit";
+pub const notes_key_hints = "j/k move  a add  e edit  x delete  Esc/q back";
 
 pub const max_todo_items: usize = 200;
 pub const max_done_today_items: usize = 100;
+pub const max_notes_items: usize = 100;
 pub const max_delete_prompt_bytes: usize = 96;
 const max_prompt_title_bytes: usize = 40;
 
@@ -133,6 +135,7 @@ pub const Model = struct {
     current_id: ?transition.TaskId,
     task_text: []const u8,
     has_task: bool,
+    last_note_first_line: ?[]const u8,
     todo: []const store.TaskRow,
     done_today: []const store.TaskRow,
     selected: ?SelectedTask,
@@ -152,12 +155,20 @@ pub const Model = struct {
     }
 };
 
+/// Returns the first line of `note` (up to the first `\n`), or `null` if none.
+pub fn firstLine(note: ?[]const u8) ?[]const u8 {
+    const text = note orelse return null;
+    const nl = std.mem.indexOfScalar(u8, text, '\n') orelse text.len;
+    return text[0..nl];
+}
+
 /// Builds the plain view model for the main screen using `timer.stateAt` and
 /// `timer.formatRemaining` so the TUI and Waybar always agree.
 pub fn build(
     snapshot: transition.Snapshot,
     durations: timer.Durations,
     current_title: ?[]const u8,
+    latest_note: ?[]const u8,
     todo: []const store.TaskRow,
     done_today: []const store.TaskRow,
     selection: *Selection,
@@ -171,6 +182,7 @@ pub fn build(
         .current_id = snapshot.current,
         .task_text = current_title orelse no_task_placeholder,
         .has_task = current_title != null,
+        .last_note_first_line = firstLine(latest_note),
         .todo = todo,
         .done_today = done_today,
         .selected = selection.resolve(snapshot.current, current_title, todo),
@@ -273,8 +285,19 @@ test "build formats every timer state and parseDurationForm validates bounds" {
     const r_rem = 4 * timer.ms_per_minute + 12 * timer.ms_per_second;
     var sel: Selection = .{};
 
-    const empty = build(.{ .timer = .idle, .current = null }, d, null, &.{}, &.{}, &sel, now, null);
+    const empty = build(
+        .{ .timer = .idle, .current = null },
+        d,
+        null,
+        null,
+        &.{},
+        &.{},
+        &sel,
+        now,
+        null,
+    );
     try std.testing.expect(!empty.has_task);
+    try std.testing.expectEqual(@as(?[]const u8, null), empty.last_note_first_line);
     try std.testing.expectEqualStrings(no_task_placeholder, empty.task_text);
     try std.testing.expectEqualStrings("Idle", empty.statusText());
     try std.testing.expectEqualStrings("Focus 25m · Break 5m", empty.durationsText());
@@ -299,7 +322,7 @@ test "build formats every timer state and parseDurationForm validates bounds" {
     };
     for (cases) |c| {
         const snap: transition.Snapshot = .{ .timer = c[0], .current = c[1] };
-        const m = build(snap, d, c[2], &.{}, &.{}, &sel, now, "Note");
+        const m = build(snap, d, c[2], null, &.{}, &.{}, &sel, now, "Note");
         try std.testing.expectEqualStrings(c[3], m.statusText());
         try std.testing.expectEqualStrings("Note", m.message);
     }
@@ -311,7 +334,7 @@ test "build formats every timer state and parseDurationForm validates bounds" {
     try std.testing.expectError(error.InvalidMinutes, parseDurationForm("25m", "5"));
 }
 
-test "model holds Current, Todo, Done today; selection tracks task id and clamps" {
+test "model holds Current, Last note, Todo, Done today; selection tracks task id and clamps" {
     const now: i64 = 1_700_000_000_000;
     const d = timer.Durations.defaults;
     const id_cur: transition.TaskId = @fromBackingInt(1);
@@ -332,7 +355,9 @@ test "model holds Current, Todo, Done today; selection tracks task id and clamps
 
     var sel: Selection = .{};
     const snap: transition.Snapshot = .{ .timer = .idle, .current = id_cur };
-    const m0 = build(snap, d, "Fix nav", &todo, &done, &sel, now, null);
+    const note = "Next: check Tab\nSecond line";
+    const m0 = build(snap, d, "Fix nav", note, &todo, &done, &sel, now, null);
+    try std.testing.expectEqualStrings("Next: check Tab", m0.last_note_first_line.?);
     try std.testing.expectEqual(@as(usize, 2), m0.todo.len);
     try std.testing.expectEqual(@as(usize, 1), m0.done_today.len);
     try std.testing.expectEqual(id_cur, m0.selected.?.id);
@@ -341,11 +366,12 @@ test "model holds Current, Todo, Done today; selection tracks task id and clamps
     // Move down to second Todo item, then remove it: selection clamps to remaining Todo item.
     sel.move(1, id_cur, "Fix nav", &todo);
     sel.move(1, id_cur, "Fix nav", &todo);
-    const m1 = build(snap, d, "Fix nav", &todo, &done, &sel, now, null);
+    const m1 = build(snap, d, "Fix nav", null, &todo, &done, &sel, now, null);
+    try std.testing.expectEqual(@as(?[]const u8, null), m1.last_note_first_line);
     try std.testing.expectEqual(id_b, m1.selected.?.id);
     try std.testing.expect(!m1.selected.?.is_current);
 
-    const m2 = build(snap, d, "Fix nav", todo[0..1], &done, &sel, now, null);
+    const m2 = build(snap, d, "Fix nav", null, todo[0..1], &done, &sel, now, null);
     try std.testing.expectEqual(id_a, m2.selected.?.id);
 
     var pbuf: [max_delete_prompt_bytes]u8 = undefined;

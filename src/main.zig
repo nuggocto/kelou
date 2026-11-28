@@ -7,6 +7,7 @@ pub const bar = @import("bar.zig");
 pub const cli = @import("cli.zig");
 pub const clock = @import("clock.zig");
 pub const commands = @import("commands.zig");
+pub const editor = @import("editor.zig");
 pub const keymap = @import("keymap.zig");
 pub const localtime = @import("localtime.zig");
 pub const open = @import("open.zig");
@@ -144,6 +145,7 @@ fn writeStderr(io: std.Io, message: []const u8) void {
 test {
     _ = cli;
     _ = commands;
+    _ = editor;
     _ = keymap;
     _ = localtime;
     _ = open;

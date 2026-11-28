@@ -40,6 +40,7 @@ Letters work in either case. Titles keep the case you type.
 | `e` | Rename the selected task |
 | `d` | Mark the selected task done |
 | `x` | Delete the selected task (asks `y/n`; only `y` deletes) |
+| `n` | Open notes for the selected task (`a` add, `e` edit, `x` delete, `Esc`/`q` back) |
 | `Space` | Start focus when idle, expired, or on a break; pause or resume focus |
 | `p` | Pause or resume the active interval (focus or break) |
 | `b` | Start a break |
@@ -47,8 +48,8 @@ Letters work in either case. Titles keep the case you type.
 | `t` | Edit focus and break durations in minutes (`Tab` switches fields) |
 | `q`, `Ctrl-C` | Quit |
 
-Close the TUI anytime. A running timer keeps counting down across suspend and
-reboot.
+Notes open in `$VISUAL`, then `$EDITOR`, then `vi`. Close the TUI anytime. A
+running timer keeps counting down across suspend and reboot.
 
 ### Waybar
 

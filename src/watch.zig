@@ -26,10 +26,18 @@ const CachedState = struct {
     title_buf: [task.max_title_bytes]u8 = undefined,
     title_len: usize = 0,
     has_title: bool = false,
+    note_buf: [task.max_note_bytes]u8 = undefined,
+    note_len: usize = 0,
+    has_note: bool = false,
 
     fn title(self: *const CachedState) ?[]const u8 {
         if (!self.has_title) return null;
         return self.title_buf[0..self.title_len];
+    }
+
+    fn note(self: *const CachedState) ?[]const u8 {
+        if (!self.has_note) return null;
+        return self.note_buf[0..self.note_len];
     }
 };
 
@@ -133,6 +141,12 @@ fn loadIntoCache(db: *store.Store, out: *CachedState) store.Error!void {
         out.title_len = len;
         out.has_title = true;
     }
+    if (loaded.snapshot.current) |cur_id| {
+        if (try db.latestNote(cur_id, &out.note_buf)) |n| {
+            out.note_len = n.len;
+            out.has_note = true;
+        }
+    }
 }
 
 fn handleDbError(
@@ -192,7 +206,8 @@ fn renderAndEmit(
 
     var bar_buf: [bar.max_text_len]u8 = undefined;
     const display = bar.render(&bar_buf, timer_state, remaining_ms, cached.title());
-    const tooltip = cached.title() orelse "";
+    var tip_buf: [waybar.max_tooltip_bytes]u8 = undefined;
+    const tooltip = waybar.formatTooltip(&tip_buf, cached.title(), cached.note());
 
     var line_buf: [waybar.max_line_bytes]u8 = undefined;
     const line = waybar.formatLine(&line_buf, display, tooltip) catch unreachable;
