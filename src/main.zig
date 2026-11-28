@@ -121,7 +121,6 @@ fn runDbCommand(
 ) u8 {
     var path_buf: [paths.max_path_bytes]u8 = undefined;
     const db_path = resolveDbPath(io, environ_map, &path_buf) orelse return 1;
-    const now_ms = clock.nowMs(io);
 
     var stderr_buf: [512]u8 = undefined;
     var stderr_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &stderr_buf);
@@ -133,7 +132,7 @@ fn runDbCommand(
             return commands.status(
                 io,
                 db_path,
-                now_ms,
+                clock.nowMs(io),
                 .{},
                 &stdout_writer.interface,
                 &stderr_writer.interface,
@@ -142,7 +141,7 @@ fn runDbCommand(
         .toggle => commands.toggle(
             io,
             db_path,
-            now_ms,
+            clock.Clock.system(&io),
             .{},
             &stderr_writer.interface,
         ),

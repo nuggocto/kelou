@@ -1,5 +1,6 @@
 const std = @import("std");
 const bar = @import("bar.zig");
+const clock = @import("clock.zig");
 const inotify = @import("inotify.zig");
 const store = @import("store.zig");
 const task = @import("task.zig");
@@ -182,8 +183,8 @@ fn loadIntoCache(db: *store.Store, out: *CachedState) store.Error!void {
     };
     const loaded = try db.load(&out.title_buf);
     out.snapshot = loaded.snapshot;
-    if (loaded.current_title) |title| {
-        out.title_len = title.len;
+    if (loaded.title_len) |len| {
+        out.title_len = len;
         out.has_title = true;
     }
 }
@@ -424,8 +425,8 @@ fn createRunningDb(db_path: [:0]const u8, title: []const u8, start_ms: i64) !voi
     defer db.close();
 
     const task_id = try db.createTask(title);
-    _ = try db.apply(.{ .switch_task = task_id }, start_ms);
-    _ = try db.apply(.start_focus, start_ms);
+    _ = try db.apply(.{ .switch_task = task_id }, clock.Clock.fixed(&start_ms));
+    _ = try db.apply(.start_focus, clock.Clock.fixed(&start_ms));
 }
 
 test "watcher emits idle before file exists then picks up created database" {
@@ -502,7 +503,7 @@ test "watcher ticks every second while running and stops ticking when paused" {
             const c: *@This() = @ptrCast(@alignCast(ptr));
             var db = try store.Store.open(c.path, .read_write, .{});
             defer db.close();
-            _ = try db.apply(.toggle, c.now_ms);
+            _ = try db.apply(.toggle, clock.Clock.fixed(&c.now_ms));
         }
     };
     var ctx: Ctx = .{ .path = db_path, .now_ms = start_ms + 2_000 };
@@ -574,7 +575,7 @@ test "journal deleted event refreshes via data_version without reopening handle"
             const c: *@This() = @ptrCast(@alignCast(ptr));
             var db = try store.Store.open(c.path, .read_write, .{});
             defer db.close();
-            _ = try db.apply(.toggle, c.now_ms);
+            _ = try db.apply(.toggle, clock.Clock.fixed(&c.now_ms));
         }
     };
     var ctx: Ctx = .{ .path = db_path, .now_ms = start_ms + 500 };
@@ -636,7 +637,7 @@ test "watcher keeps last output on Busy and recovers after 1000 ms retry" {
         fn unlockAndPause(ptr: *anyopaque) anyerror!void {
             const c: *@This() = @ptrCast(@alignCast(ptr));
             try c.locker.db.exec("COMMIT;");
-            _ = try c.locker.apply(.toggle, c.now_ms);
+            _ = try c.locker.apply(.toggle, clock.Clock.fixed(&c.now_ms));
         }
     };
     var ctx: Ctx = .{ .locker = &locker, .now_ms = start_ms + 1_000 };

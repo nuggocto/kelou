@@ -56,7 +56,16 @@ without failing when no WAL `-shm` file exists. Every write runs inside
 `BEGIN IMMEDIATE` and decides transitions from state read inside that
 transaction; in rollback mode, two deferred transactions that read and then
 upgrade to a write would collide with an immediate `SQLITE_BUSY` deadlock
-without invoking `busy_timeout`.
+without invoking `busy_timeout`. Write paths take an injected `clock.Clock` and
+read the wall clock only after `BEGIN IMMEDIATE` acquires the write lock, so a
+busy wait cannot decide a transition from a stale timestamp. Adding and
+selecting a new Current task runs in one atomic `createCurrentTask` transaction
+that inserts nothing if focus is active, and `renameTask` uses `RETURNING id`
+to report `error.TaskNotFound` if the target row was deleted.
+
+`Store.load` writes the Current task title into the caller's buffer and returns
+a value-safe `Loaded` struct holding only `title_len`, avoiding dangling slices
+if `Loaded` is copied.
 
 Only `OpenMode.create` (the TUI on startup) creates the file and runs
 `PRAGMA user_version` migrations. `read_only` and `read_write` commands never
@@ -154,12 +163,18 @@ Because `libvaxis`'s event loop owns terminal reads, the TUI spawns one helper
 thread that polls a shared `inotify` watch on the data directory alongside an
 `eventfd` and a wall-clock-aligned 1-second timeout. The helper thread posts
 `.tick`, `.db_changed`, and `.quit` events into the `libvaxis` loop and is
-woken and joined before exit. On `.db_changed`, the main loop checks
-`PRAGMA data_version` and reloads if changed, so right-clicking Waybar to run
-`kelou toggle` shows up immediately even while paused or idle.
+woken and joined before exit. Reloading reads `PRAGMA data_version` before
+calling `Store.load` and publishes both together, so a commit between the two
+calls triggers another reload on the next check. `drawAndRender` calls
+`vx.render` before returning because `libvaxis` cells borrow the slices printed
+by `win.print` until render flushes them. `Space` is sent as a `.space` action
+and resolved inside `transition.decide` under the write lock, and renaming
+captures the target task id when the editor opens so an external task change
+cannot overwrite a different row.
 
 `SIGHUP` and `SIGTERM` (sent when a compositor closes the terminal window) run
 an async-signal-safe handler that writes to the helper thread's `eventfd`. The
-helper thread posts `.quit`, letting the main loop exit through its normal
-`defer`s to leave the alternate screen and restore terminal mode. `vaxis.Panic`
-handles terminal recovery on panics.
+helper thread sets an atomic `quit_requested` flag before posting `.quit`, and
+the main loop checks that flag after every event so a full event queue cannot
+drop shutdown. Normal `defer`s leave the alternate screen and restore terminal
+mode; `vaxis.Panic` handles terminal recovery on panics.

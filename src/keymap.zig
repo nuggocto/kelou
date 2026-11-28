@@ -1,6 +1,4 @@
 const std = @import("std");
-const timer = @import("timer.zig");
-const transition = @import("transition.zig");
 
 pub const Modifiers = struct {
     shift: bool = false,
@@ -47,15 +45,6 @@ pub fn mapKey(codepoint: u21, mods: Modifiers) ?UiCommand {
     };
 }
 
-/// Resolves Space into a core timer action: starts focus when idle, expired,
-/// or on a break; pauses or resumes an active focus interval.
-pub fn resolveSpace(state: timer.State) transition.Action {
-    return switch (state) {
-        .idle, .focus_expired, .rest_running, .rest_paused, .rest_expired => .start_focus,
-        .focus_running, .focus_paused => .toggle,
-    };
-}
-
 test "mapKey handles lowercase, uppercase, shift, Ctrl-C, and unknown keys" {
     const Case = struct {
         cp: u21,
@@ -98,14 +87,4 @@ test "mapKey handles lowercase, uppercase, shift, Ctrl-C, and unknown keys" {
     for (cases) |case| {
         try std.testing.expectEqual(case.expected, mapKey(case.cp, case.mods));
     }
-}
-
-test "resolveSpace covers every timer state" {
-    try std.testing.expectEqual(transition.Action.start_focus, resolveSpace(.idle));
-    try std.testing.expectEqual(transition.Action.toggle, resolveSpace(.focus_running));
-    try std.testing.expectEqual(transition.Action.toggle, resolveSpace(.focus_paused));
-    try std.testing.expectEqual(transition.Action.start_focus, resolveSpace(.focus_expired));
-    try std.testing.expectEqual(transition.Action.start_focus, resolveSpace(.rest_running));
-    try std.testing.expectEqual(transition.Action.start_focus, resolveSpace(.rest_paused));
-    try std.testing.expectEqual(transition.Action.start_focus, resolveSpace(.rest_expired));
 }

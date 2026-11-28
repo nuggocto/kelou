@@ -1,4 +1,5 @@
 const std = @import("std");
+const clock = @import("clock.zig");
 const sqlite = @import("sqlite.zig");
 const task = @import("task.zig");
 const test_support = @import("test_support.zig");
@@ -25,14 +26,23 @@ pub const Error = sqlite.Error || task.TitleError || error{
     SchemaTooOld,
     SchemaTooNew,
     CorruptState,
+    TaskNotFound,
     MarkDoneNeedsSchemaUpgrade,
 };
 
+/// Value snapshot returned by `Store.load`. Stores the title length rather than
+/// a slice into the caller's buffer so copying `Loaded` cannot leave a dangling
+/// pointer; callers obtain the slice with `currentTitle(&title_buf)`.
 pub const Loaded = struct {
     snapshot: Snapshot,
     durations: Durations,
-    /// Slice into the caller's title buffer, or `null` when there is no Current task.
-    current_title: ?[]const u8,
+    title_len: ?usize,
+
+    pub fn currentTitle(self: Loaded, title_buf: *const [task.max_title_bytes]u8) ?[]const u8 {
+        const len = self.title_len orelse return null;
+        std.debug.assert(len <= task.max_title_bytes);
+        return title_buf[0..len];
+    }
 };
 
 const sql_create_tasks =
@@ -135,7 +145,7 @@ const sql_update_snapshot =
 ;
 
 const sql_insert_task = "INSERT INTO tasks (title) VALUES (?1) RETURNING id;";
-const sql_rename_task = "UPDATE tasks SET title = ?1 WHERE id = ?2;";
+const sql_rename_task = "UPDATE tasks SET title = ?1 WHERE id = ?2 RETURNING id;";
 const sql_delete_task = "DELETE FROM tasks WHERE id = ?1;";
 const sql_update_durations =
     "UPDATE state SET focus_minutes = ?1, rest_minutes = ?2 WHERE id = 1;";
@@ -204,12 +214,12 @@ pub const Store = struct {
             current,
         );
 
-        const current_title: ?[]const u8 = if (current != null) blk: {
+        const title_len: ?usize = if (current != null) blk: {
             const raw_title = stmt.columnText(8) orelse return error.CorruptState;
             const valid_title = task.validateTitle(raw_title) catch return error.CorruptState;
             if (valid_title.len != raw_title.len) return error.CorruptState;
             @memcpy(title_buf[0..raw_title.len], raw_title);
-            break :blk title_buf[0..raw_title.len];
+            break :blk raw_title.len;
         } else null;
 
         return .{
@@ -218,16 +228,16 @@ pub const Store = struct {
                 .current = current,
             },
             .durations = durations,
-            .current_title = current_title,
+            .title_len = title_len,
         };
     }
 
     /// Runs a state transition inside one BEGIN IMMEDIATE transaction, deciding
-    /// from fresh database state rather than a cached copy.
+    /// from fresh database state and a clock read taken after acquiring the lock.
     pub fn apply(
         self: *Store,
         action: transition.Action,
-        now_ms: i64,
+        time_source: clock.Clock,
     ) Error!transition.Outcome {
         var tx = try Transaction.begin(&self.db);
         defer tx.rollbackUnlessCommitted();
@@ -235,6 +245,7 @@ pub const Store = struct {
         var title_buf: [task.max_title_bytes]u8 = undefined;
         const loaded = try self.load(&title_buf);
 
+        const now_ms = time_source.nowMs();
         const outcome = transition.decide(
             loaded.snapshot,
             loaded.durations,
@@ -266,21 +277,57 @@ pub const Store = struct {
         }
     }
 
+    /// Validates `raw_title`, checks `switch_task` against fresh state inside one
+    /// BEGIN IMMEDIATE transaction, and inserts + selects the task atomically.
+    /// Inserts nothing if the transition is refused.
+    pub fn createCurrentTask(
+        self: *Store,
+        raw_title: []const u8,
+        time_source: clock.Clock,
+    ) Error!transition.Outcome {
+        const title = try task.validateTitle(raw_title);
+
+        var tx = try Transaction.begin(&self.db);
+        defer tx.rollbackUnlessCommitted();
+
+        var title_buf: [task.max_title_bytes]u8 = undefined;
+        const loaded = try self.load(&title_buf);
+
+        const now_ms = time_source.nowMs();
+        // Pick a probe id guaranteed distinct from Current so decide checks the
+        // switch_task transition rules rather than returning no_op.
+        const probe_id: TaskId = if (loaded.snapshot.current) |cur|
+            @fromBackingInt(if (@backingInt(cur) == 0) 1 else 0)
+        else
+            @fromBackingInt(0);
+
+        const outcome = transition.decide(
+            loaded.snapshot,
+            loaded.durations,
+            .{ .switch_task = probe_id },
+            now_ms,
+        );
+
+        switch (outcome) {
+            .no_op, .refused => return outcome,
+            .changed => |change| {
+                const task_id = try insertTaskRow(&self.db, title);
+                var next = change;
+                next.snapshot.current = task_id;
+                try writeSnapshot(&self.db, next.snapshot);
+                try tx.commit();
+                return .{ .changed = next };
+            },
+        }
+    }
+
     pub fn createTask(self: *Store, raw_title: []const u8) Error!TaskId {
         const title = try task.validateTitle(raw_title);
 
         var tx = try Transaction.begin(&self.db);
         defer tx.rollbackUnlessCommitted();
 
-        const task_id = blk: {
-            var stmt = try self.db.prepare(sql_insert_task);
-            defer stmt.finalize();
-
-            try stmt.bindText(1, title);
-            if (try stmt.step() != .row) return error.SqliteFailed;
-            break :blk @as(TaskId, @fromBackingInt(@intCast(stmt.columnInt64(0))));
-        };
-
+        const task_id = try insertTaskRow(&self.db, title);
         try tx.commit();
         return task_id;
     }
@@ -297,7 +344,10 @@ pub const Store = struct {
 
             try stmt.bindText(1, title);
             try stmt.bindInt64(2, @backingInt(task_id));
-            if (try stmt.step() != .done) return error.SqliteFailed;
+            switch (try stmt.step()) {
+                .row => {},
+                .done => return error.TaskNotFound,
+            }
         }
 
         try tx.commit();
@@ -497,6 +547,15 @@ fn writeSnapshot(db: *sqlite.Db, snapshot: Snapshot) sqlite.Error!void {
     if (try stmt.step() != .done) return error.SqliteFailed;
 }
 
+fn insertTaskRow(db: *sqlite.Db, title: []const u8) sqlite.Error!TaskId {
+    var stmt = try db.prepare(sql_insert_task);
+    defer stmt.finalize();
+
+    try stmt.bindText(1, title);
+    if (try stmt.step() != .row) return error.SqliteFailed;
+    return @fromBackingInt(@intCast(stmt.columnInt64(0)));
+}
+
 fn deleteTaskRow(db: *sqlite.Db, task_id: TaskId) sqlite.Error!void {
     var stmt = try db.prepare(sql_delete_task);
     defer stmt.finalize();
@@ -527,7 +586,7 @@ test "missing path returns CantOpen and creates no file; create initializes sche
     try std.testing.expectEqual(Timer.idle, loaded.snapshot.timer);
     try std.testing.expectEqual(@as(?TaskId, null), loaded.snapshot.current);
     try std.testing.expectEqual(Durations.defaults, loaded.durations);
-    try std.testing.expectEqual(@as(?[]const u8, null), loaded.current_title);
+    try std.testing.expectEqual(@as(?[]const u8, null), loaded.currentTitle(&title_buf));
 }
 
 test "round trip createTask, switch_task, start_focus, delete_task, and mark_done" {
@@ -538,13 +597,15 @@ test "round trip createTask, switch_task, start_focus, delete_task, and mark_don
     defer std.testing.allocator.free(path);
 
     const now_ms: i64 = 1_700_000_000_000;
+    const after_1s = now_ms + 1_000;
+    const after_2s = now_ms + 2_000;
 
     var writer = try Store.open(path, .create, .{});
     defer writer.close();
 
     const task_id = try writer.createTask("  Fix keyboard navigation  ");
-    _ = try writer.apply(.{ .switch_task = task_id }, now_ms);
-    _ = try writer.apply(.start_focus, now_ms);
+    _ = try writer.apply(.{ .switch_task = task_id }, clock.Clock.fixed(&now_ms));
+    _ = try writer.apply(.start_focus, clock.Clock.fixed(&now_ms));
 
     // Second read-only connection sees the committed snapshot, durations, and title.
     var reader = try Store.open(path, .read_only, .{});
@@ -554,7 +615,10 @@ test "round trip createTask, switch_task, start_focus, delete_task, and mark_don
     const loaded = try reader.load(&title_buf);
     try std.testing.expectEqual(@as(?TaskId, task_id), loaded.snapshot.current);
     try std.testing.expectEqual(Durations.defaults, loaded.durations);
-    try std.testing.expectEqualStrings("Fix keyboard navigation", loaded.current_title.?);
+    try std.testing.expectEqualStrings(
+        "Fix keyboard navigation",
+        loaded.currentTitle(&title_buf).?,
+    );
     try std.testing.expectEqualDeep(
         Timer{ .running = .{
             .phase = .focus,
@@ -567,19 +631,19 @@ test "round trip createTask, switch_task, start_focus, delete_task, and mark_don
     // mark_done returns MarkDoneNeedsSchemaUpgrade without mutating state.
     try std.testing.expectError(
         error.MarkDoneNeedsSchemaUpgrade,
-        writer.apply(.{ .mark_done = task_id }, now_ms + 1_000),
+        writer.apply(.{ .mark_done = task_id }, clock.Clock.fixed(&after_1s)),
     );
     const after_mark = try reader.load(&title_buf);
     try std.testing.expectEqual(@as(?TaskId, task_id), after_mark.snapshot.current);
 
     // Stop focus, then delete the Current task.
-    _ = try writer.apply(.stop, now_ms + 2_000);
-    _ = try writer.apply(.{ .delete_task = task_id }, now_ms + 2_000);
+    _ = try writer.apply(.stop, clock.Clock.fixed(&after_2s));
+    _ = try writer.apply(.{ .delete_task = task_id }, clock.Clock.fixed(&after_2s));
 
     const after_delete = try reader.load(&title_buf);
     try std.testing.expectEqual(Timer.idle, after_delete.snapshot.timer);
     try std.testing.expectEqual(@as(?TaskId, null), after_delete.snapshot.current);
-    try std.testing.expectEqual(@as(?[]const u8, null), after_delete.current_title);
+    try std.testing.expectEqual(@as(?[]const u8, null), after_delete.currentTitle(&title_buf));
 }
 
 test "pause, resume, and refused actions preserve data_version on refusal" {
@@ -598,18 +662,18 @@ test "pause, resume, and refused actions preserve data_version on refusal" {
     defer observer.close();
 
     const task_id = try writer.createTask("Write storage tests");
-    _ = try writer.apply(.{ .switch_task = task_id }, start_ms);
-    _ = try writer.apply(.start_focus, start_ms);
+    _ = try writer.apply(.{ .switch_task = task_id }, clock.Clock.fixed(&start_ms));
+    _ = try writer.apply(.start_focus, clock.Clock.fixed(&start_ms));
 
     const pause_ms = start_ms + 60_000;
-    const paused = try writer.apply(.toggle, pause_ms);
+    const paused = try writer.apply(.toggle, clock.Clock.fixed(&pause_ms));
     try std.testing.expectEqual(
         Durations.defaults.focus_ms - 60_000,
         paused.changed.snapshot.timer.paused.remaining_ms,
     );
 
     const resume_ms = pause_ms + 120_000;
-    const resumed = try writer.apply(.toggle, resume_ms);
+    const resumed = try writer.apply(.toggle, clock.Clock.fixed(&resume_ms));
     try std.testing.expectEqual(
         resume_ms + Durations.defaults.focus_ms - 60_000,
         resumed.changed.snapshot.timer.running.deadline_ms,
@@ -617,7 +681,8 @@ test "pause, resume, and refused actions preserve data_version on refusal" {
 
     // Sync observer's data_version before issuing a refused action.
     const version_before = try observer.dataVersion();
-    const refused = try writer.apply(.start_break, resume_ms + 1_000);
+    const after_resume_ms = resume_ms + 1_000;
+    const refused = try writer.apply(.start_break, clock.Clock.fixed(&after_resume_ms));
     try std.testing.expectEqual(transition.Outcome{ .refused = .stop_focus_first }, refused);
     try std.testing.expectEqual(version_before, try observer.dataVersion());
 }
@@ -638,10 +703,13 @@ test "concurrent BEGIN IMMEDIATE returns Busy until lock holder commits" {
     defer conn_b.close();
 
     try conn_a.db.exec("BEGIN IMMEDIATE;");
-    try std.testing.expectError(error.Busy, conn_b.apply(.start_break, now_ms));
+    try std.testing.expectError(
+        error.Busy,
+        conn_b.apply(.start_break, clock.Clock.fixed(&now_ms)),
+    );
 
     try conn_a.db.exec("COMMIT;");
-    const outcome = try conn_b.apply(.start_break, now_ms);
+    const outcome = try conn_b.apply(.start_break, clock.Clock.fixed(&now_ms));
     try std.testing.expectEqual(
         timer_mod.State.rest_running,
         timer_mod.stateAt(outcome.changed.snapshot.timer, now_ms),
@@ -774,28 +842,135 @@ test "read_only connection rejects writes with ReadOnly" {
     try std.testing.expectError(error.ReadOnly, ro.setDurations(next_durations));
 }
 
-test "renameTask updates title and refuses invalid titles without changing stored value" {
+test "renameTask updates title, rejects invalid titles, and reports TaskNotFound" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
     const path = try test_support.dbPath(std.testing.allocator, &tmp, "rename.db");
     defer std.testing.allocator.free(path);
 
+    const start_ms: i64 = 1_700_000_000_000;
+
     var store = try Store.open(path, .create, .{});
     defer store.close();
 
     const task_id = try store.createTask("Original title");
-    _ = try store.apply(.{ .switch_task = task_id }, 1_700_000_000_000);
+    _ = try store.apply(.{ .switch_task = task_id }, clock.Clock.fixed(&start_ms));
 
     try store.renameTask(task_id, "  Renamed title  ");
 
     var title_buf: [task.max_title_bytes]u8 = undefined;
     const renamed = try store.load(&title_buf);
-    try std.testing.expectEqualStrings("Renamed title", renamed.current_title.?);
+    try std.testing.expectEqualStrings("Renamed title", renamed.currentTitle(&title_buf).?);
 
     try std.testing.expectError(error.Empty, store.renameTask(task_id, "   "));
     try std.testing.expectError(error.ControlChar, store.renameTask(task_id, "bad\ntitle"));
 
     const after_invalid = try store.load(&title_buf);
-    try std.testing.expectEqualStrings("Renamed title", after_invalid.current_title.?);
+    try std.testing.expectEqualStrings("Renamed title", after_invalid.currentTitle(&title_buf).?);
+
+    // Missing and deleted task ids must return TaskNotFound.
+    const missing_id: TaskId = @fromBackingInt(@intCast(999));
+    try std.testing.expectError(error.TaskNotFound, store.renameTask(missing_id, "Ghost"));
+
+    _ = try store.apply(.{ .delete_task = task_id }, clock.Clock.fixed(&start_ms));
+    try std.testing.expectError(error.TaskNotFound, store.renameTask(task_id, "After delete"));
+}
+
+test "apply reads clock after acquiring BEGIN IMMEDIATE write lock" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "clock.db");
+    defer std.testing.allocator.free(path);
+
+    const start_ms: i64 = 1_700_000_000_000;
+
+    var writer = try Store.open(path, .create, .{});
+    defer writer.close();
+
+    var probe_conn = try Store.open(path, .read_write, .{ .busy_timeout_ms = 0 });
+    defer probe_conn.close();
+
+    _ = try writer.createCurrentTask("Check lock clock", clock.Clock.fixed(&start_ms));
+    const started = try writer.apply(.start_focus, clock.Clock.fixed(&start_ms));
+    const deadline_ms = started.changed.snapshot.timer.running.deadline_ms;
+
+    const Probe = struct {
+        other: *sqlite.Db,
+        saw_busy: *bool,
+        ts_ms: i64,
+
+        fn nowMs(ctx: *const anyopaque) i64 {
+            const self: *const @This() = @ptrCast(@alignCast(ctx));
+            const res = self.other.exec("BEGIN IMMEDIATE;");
+            if (res) |_| {
+                self.other.exec("ROLLBACK;") catch {};
+            } else |err| {
+                if (err == error.Busy) self.saw_busy.* = true;
+            }
+            return self.ts_ms;
+        }
+    };
+
+    var saw_busy = false;
+    const probe: Probe = .{
+        .other = &probe_conn.db,
+        .saw_busy = &saw_busy,
+        .ts_ms = deadline_ms + 1_000,
+    };
+    const probe_clock: clock.Clock = .{
+        .ctx = &probe,
+        .now_ms_fn = Probe.nowMs,
+    };
+
+    const outcome = try writer.apply(.toggle, probe_clock);
+    try std.testing.expect(saw_busy);
+    try std.testing.expectEqual(transition.Outcome.no_op, outcome);
+
+    var title_buf: [task.max_title_bytes]u8 = undefined;
+    const after = try writer.load(&title_buf);
+    try std.testing.expect(after.snapshot.timer == .running);
+}
+
+fn countTasks(db: *sqlite.Db) !i64 {
+    var stmt = try db.prepare("SELECT COUNT(*) FROM tasks;");
+    defer stmt.finalize();
+    if (try stmt.step() != .row) return error.SqliteFailed;
+    return stmt.columnInt64(0);
+}
+
+test "createCurrentTask inserts and selects atomically, inserting nothing when refused" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "atomic.db");
+    defer std.testing.allocator.free(path);
+
+    const start_ms: i64 = 1_700_000_000_000;
+
+    var store = try Store.open(path, .create, .{});
+    defer store.close();
+
+    const created = try store.createCurrentTask("  First task  ", clock.Clock.fixed(&start_ms));
+    const first_id = created.changed.snapshot.current.?;
+    try std.testing.expectEqual(@as(i64, 1), try countTasks(&store.db));
+
+    var title_buf: [task.max_title_bytes]u8 = undefined;
+    const loaded = try store.load(&title_buf);
+    try std.testing.expectEqual(@as(?TaskId, first_id), loaded.snapshot.current);
+    try std.testing.expectEqualStrings("First task", loaded.currentTitle(&title_buf).?);
+
+    // Start focus, then verify createCurrentTask is refused and leaves task count unchanged.
+    _ = try store.apply(.start_focus, clock.Clock.fixed(&start_ms));
+    const refused = try store.createCurrentTask("Blocked task", clock.Clock.fixed(&start_ms));
+    try std.testing.expectEqual(transition.Outcome{ .refused = .stop_focus_first }, refused);
+    try std.testing.expectEqual(@as(i64, 1), try countTasks(&store.db));
+
+    // Invalid titles fail before touching the tasks table.
+    try std.testing.expectError(
+        error.Empty,
+        store.createCurrentTask("   ", clock.Clock.fixed(&start_ms)),
+    );
+    try std.testing.expectEqual(@as(i64, 1), try countTasks(&store.db));
 }
