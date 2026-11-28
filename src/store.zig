@@ -21,6 +21,7 @@ pub const OpenOptions = struct {
 };
 
 pub const Error = sqlite.Error || task.TitleError || error{
+    SchemaMissing,
     SchemaTooOld,
     SchemaTooNew,
     CorruptState,
@@ -156,6 +157,7 @@ pub const Store = struct {
             },
             .read_write, .read_only => {
                 const version = try readUserVersion(&db);
+                if (version == 0) return error.SchemaMissing;
                 if (version < schema_version) return error.SchemaTooOld;
                 if (version > schema_version) return error.SchemaTooNew;
             },
@@ -656,8 +658,12 @@ test "schema version checks reject newer and empty databases" {
     empty_file.close(std.testing.io);
 
     try std.testing.expectError(
-        error.SchemaTooOld,
+        error.SchemaMissing,
         Store.open(empty_path, .read_only, .{}),
+    );
+    try std.testing.expectError(
+        error.SchemaMissing,
+        Store.open(empty_path, .read_write, .{}),
     );
 }
 

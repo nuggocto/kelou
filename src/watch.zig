@@ -224,6 +224,12 @@ fn handleDbError(
                 try emitError(Platform, state, platform, "cannot open database");
             }
         },
+        error.SchemaMissing => {
+            // File exists before the first migration commits: stay idle and keep polling.
+            state.closeDb();
+            state.retry_poll = false;
+            try emitIdle(Platform, state, platform);
+        },
         error.SchemaTooOld => {
             state.closeDb();
             state.retry_poll = true;
@@ -262,7 +268,8 @@ fn renderAndEmit(
     const tooltip = cached.title() orelse "";
 
     var line_buf: [waybar.max_line_bytes]u8 = undefined;
-    const line = waybar.formatLine(&line_buf, display, tooltip) catch return;
+    // waybar.max_line_bytes is sized for the worst-case escaped bar text and tooltip.
+    const line = waybar.formatLine(&line_buf, display, tooltip) catch unreachable;
     try emitIfChanged(Platform, state, platform, line);
 }
 
@@ -274,7 +281,8 @@ fn emitIdle(
     var bar_buf: [bar.max_text_len]u8 = undefined;
     const display = bar.render(&bar_buf, .idle, 0, null);
     var line_buf: [waybar.max_line_bytes]u8 = undefined;
-    const line = waybar.formatLine(&line_buf, display, "") catch return;
+    // waybar.max_line_bytes is sized for the worst-case escaped bar text and tooltip.
+    const line = waybar.formatLine(&line_buf, display, "") catch unreachable;
     try emitIfChanged(Platform, state, platform, line);
 }
 
@@ -285,7 +293,8 @@ fn emitError(
     reason: []const u8,
 ) !void {
     var line_buf: [waybar.max_line_bytes]u8 = undefined;
-    const line = waybar.formatError(&line_buf, reason) catch return;
+    // waybar.max_line_bytes is sized for the worst-case escaped error text and tooltip.
+    const line = waybar.formatError(&line_buf, reason) catch unreachable;
     try emitIfChanged(Platform, state, platform, line);
 }
 
@@ -844,5 +853,59 @@ test "writeLine failure exits watcher loop with that error" {
     try std.testing.expectError(
         error.BrokenPipe,
         run(SimPlatform, &plat, db_path, dir_path),
+    );
+}
+
+test "watcher treats empty unmigrated file as idle then picks up migrated db" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const empty_file = try tmp.dir.createFile(std.testing.io, db_filename, .{});
+    empty_file.close(std.testing.io);
+
+    const db_path = try test_support.dbPath(allocator, &tmp, db_filename);
+    defer allocator.free(db_path);
+    const dir_path = try test_support.dbPath(allocator, &tmp, ".");
+    defer allocator.free(dir_path);
+
+    const start_ms: i64 = 1_700_000_000_000;
+
+    const Ctx = struct {
+        path: [:0]const u8,
+        start_ms: i64,
+        fn migrateAndStart(ptr: *anyopaque) anyerror!void {
+            const c: *@This() = @ptrCast(@alignCast(ptr));
+            try createRunningDb(c.path, "First launch", c.start_ms);
+        }
+    };
+    var ctx: Ctx = .{ .path = db_path, .start_ms = start_ms + 1_000 };
+
+    const steps = [_]ScriptStep{
+        .{ .expect_timeout = .{ .exact = 1_000 }, .action = .{ .callback = Ctx.migrateAndStart } },
+        .{ .action = .stop },
+    };
+
+    var plat: SimPlatform = .{
+        .allocator = allocator,
+        .now_ms = start_ms,
+        .steps = &steps,
+        .callback_ctx = &ctx,
+    };
+    defer plat.deinit();
+
+    try std.testing.expectError(
+        error.EndOfScript,
+        run(SimPlatform, &plat, db_path, dir_path),
+    );
+    try std.testing.expectEqual(@as(usize, 2), plat.lines.items.len);
+    try std.testing.expectEqualStrings(
+        "{\"text\":\"\",\"tooltip\":\"\",\"class\":[\"idle\"]}\n",
+        plat.lines.items[0],
+    );
+    try std.testing.expectEqualStrings(
+        "{\"text\":\"25:00 · First launch\",\"tooltip\":\"First launch\"," ++
+            "\"class\":[\"focus\",\"running\"]}\n",
+        plat.lines.items[1],
     );
 }

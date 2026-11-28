@@ -64,10 +64,7 @@ pub fn main(init: std.process.Init) !u8 {
 fn runWatch(io: std.Io, environ_map: *const std.process.Environ.Map) u8 {
     var dir_buf: [paths.max_path_bytes]u8 = undefined;
     var db_buf: [paths.max_path_bytes]u8 = undefined;
-    const env: paths.Env = .{
-        .xdg_data_home = environ_map.get("XDG_DATA_HOME"),
-        .home = environ_map.get("HOME"),
-    };
+    const env = pathsEnv(environ_map);
 
     const dir_path = paths.dataDir(&dir_buf, env) catch |err| {
         reportPathError(io, err);
@@ -83,7 +80,13 @@ fn runWatch(io: std.Io, environ_map: *const std.process.Environ.Map) u8 {
 
     watch.run(watch_linux.LinuxPlatform, &platform, db_path, dir_path) catch |err| {
         if (err == error.BrokenPipe) return 0;
-        writeStderr(io, "kelou: watcher failed\n") catch {};
+        var err_buf: [256]u8 = undefined;
+        var err_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &err_buf);
+        err_writer.interface.print(
+            "kelou: watcher failed: {s}\n",
+            .{@errorName(err)},
+        ) catch {};
+        err_writer.interface.flush() catch {};
         return 1;
     };
     return 0;
@@ -124,16 +127,19 @@ fn runDbCommand(
     };
 }
 
+fn pathsEnv(environ_map: *const std.process.Environ.Map) paths.Env {
+    return .{
+        .xdg_data_home = environ_map.get("XDG_DATA_HOME"),
+        .home = environ_map.get("HOME"),
+    };
+}
+
 fn resolveDbPath(
     io: std.Io,
     environ_map: *const std.process.Environ.Map,
     buf: *[paths.max_path_bytes]u8,
 ) ?[:0]const u8 {
-    const env: paths.Env = .{
-        .xdg_data_home = environ_map.get("XDG_DATA_HOME"),
-        .home = environ_map.get("HOME"),
-    };
-    return paths.databasePath(buf, env) catch |err| {
+    return paths.databasePath(buf, pathsEnv(environ_map)) catch |err| {
         reportPathError(io, err);
         return null;
     };

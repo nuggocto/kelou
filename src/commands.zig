@@ -28,9 +28,12 @@ pub fn status(
     };
     if (presence == .missing) return 0;
 
-    var db = Store.open(db_path, .read_only, open_options) catch |err| {
-        writeDbError(stderr, db_path, err);
-        return 1;
+    var db = Store.open(db_path, .read_only, open_options) catch |err| switch (err) {
+        error.SchemaMissing => return 0,
+        else => {
+            writeDbError(stderr, db_path, err);
+            return 1;
+        },
     };
     defer db.close();
 
@@ -64,9 +67,12 @@ pub fn toggle(
     };
     if (presence == .missing) return 0;
 
-    var db = Store.open(db_path, .read_write, open_options) catch |err| {
-        writeDbError(stderr, db_path, err);
-        return 1;
+    var db = Store.open(db_path, .read_write, open_options) catch |err| switch (err) {
+        error.SchemaMissing => return 0,
+        else => {
+            writeDbError(stderr, db_path, err);
+            return 1;
+        },
     };
     defer db.close();
 
@@ -142,6 +148,36 @@ test "status and toggle on missing file exit 0, print nothing, and create nothin
     );
     try std.testing.expectEqualStrings("", err.buffered());
     try std.testing.expectEqual(@as(usize, 0), try test_support.countDirEntries(tmp.dir));
+}
+
+test "status and toggle treat an empty unmigrated file as idle and exit 0" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const empty_file = try tmp.dir.createFile(std.testing.io, "kelou.db", .{});
+    empty_file.close(std.testing.io);
+
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
+    defer std.testing.allocator.free(path);
+
+    const now_ms: i64 = 1_700_000_000_000;
+    var out_buf: [512]u8 = undefined;
+    var err_buf: [512]u8 = undefined;
+    var out = std.Io.Writer.fixed(&out_buf);
+    var err = std.Io.Writer.fixed(&err_buf);
+
+    try std.testing.expectEqual(
+        @as(u8, 0),
+        status(std.testing.io, path, now_ms, .{}, &out, &err),
+    );
+    try std.testing.expectEqualStrings("", out.buffered());
+    try std.testing.expectEqualStrings("", err.buffered());
+
+    try std.testing.expectEqual(
+        @as(u8, 0),
+        toggle(std.testing.io, path, now_ms, .{}, &err),
+    );
+    try std.testing.expectEqualStrings("", err.buffered());
 }
 
 test "status and toggle follow running, paused, resumed, and expired states" {
