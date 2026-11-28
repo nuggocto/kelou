@@ -15,3 +15,6 @@ run = "zig build"
 
 [tasks.release]
 run = "zig build -Doptimize=safe"
+
+[tasks.install]
+run = "zig build -Doptimize=safe --prefix \"$HOME/.local\""

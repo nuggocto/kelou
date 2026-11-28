@@ -6,43 +6,25 @@ remaining on whichever workspace you're using.
 
 ## Try it
 
-### Requirements
-
-- Linux
-- [mise](https://mise.jdx.dev/) (installs the pinned Zig 0.17.1 toolchain), or
-  Arch's `zig` package while `zig version` prints `0.17.1`
-- System SQLite (`pacman -S sqlite` on Arch Linux)
-
-### Build and install
-
-With mise:
-
 ```sh
-mise install
-mise run fetch
-mise run release
-install -Dm755 zig-out/bin/kelou ~/.local/bin/kelou
-install -Dm755 contrib/kelou-open ~/.local/bin/kelou-open
-```
-
-On Arch without mise (while `zig version` prints `0.17.1`):
-
-```sh
-sudo pacman -S zig sqlite
-zig build -Doptimize=safe
-install -Dm755 zig-out/bin/kelou ~/.local/bin/kelou
-install -Dm755 contrib/kelou-open ~/.local/bin/kelou-open
-```
-
-Make sure `~/.local/bin` is on your `PATH`.
-
-### First run
-
-Open the TUI:
-
-```sh
+sudo pacman -S zig sqlite          # Arch: zig must be 0.17.1 (zig version)
+git clone https://github.com/nuggocto/kelou.git && cd kelou
+zig build -Doptimize=safe --prefix ~/.local
 kelou
 ```
+
+With [mise](https://mise.jdx.dev/) (installs the pinned Zig 0.17.1 toolchain;
+still needs system SQLite): run `mise install && mise run install`.
+
+This installs both `kelou` and `kelou-open` into `~/.local/bin`, which must be
+on your `PATH`. The first build downloads its Zig dependencies (internet needed
+once).
+
+To update later, run `git pull` and repeat the same build command. To
+uninstall, remove `~/.local/bin/kelou` and `~/.local/bin/kelou-open` (and the
+database below if you want a clean slate).
+
+### Keys
 
 Keys in `0.0.1` (letters work in either case; typing a title keeps the case you
 type):
