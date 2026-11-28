@@ -103,9 +103,9 @@ Kelou picks one usable line per day (valid UTF-8, up to 512 bytes; file up to
 Kelou. Example:
 
 ```text
-Waste no more time arguing what a good person should be. Be one. — Marcus Aurelius
-Luck is what happens when preparation meets opportunity. — Seneca
 One thing at a time.
+Start before you feel ready.
+Finish the small thing first.
 ```
 
 ### Data
