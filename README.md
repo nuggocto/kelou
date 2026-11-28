@@ -34,9 +34,12 @@ Letters work in either case. Titles keep the case you type.
 
 | Key | Action |
 | --- | --- |
-| `a` | Add a task and make it Current |
-| `e` | Rename the Current task |
-| `x` | Delete the Current task |
+| `j` / `k`, `Up` / `Down` | Move between Current and Todo |
+| `Enter` | Make the selected Todo task Current |
+| `a` | Add a task to Todo (becomes Current if none is set) |
+| `e` | Rename the selected task |
+| `d` | Mark the selected task done |
+| `x` | Delete the selected task (asks `y/n`; only `y` deletes) |
 | `Space` | Start focus when idle, expired, or on a break; pause or resume focus |
 | `p` | Pause or resume the active interval (focus or break) |
 | `b` | Start a break |

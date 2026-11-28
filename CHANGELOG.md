@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The TUI shows a **Todo** list (oldest first) and **Done today**, with `j`/`k`
+  (or arrow keys) to move, `Enter` to switch Current, `d` to mark a task done,
+  and a `y/n` confirmation on `x`.
+- Adding a task with `a` adds it to Todo instead of replacing the Current task
+  (and makes it Current when none is set).
 - Marking a task done records when it finished; notes are stored per task.
 - The TUI sets its terminal window title to `Kelou` so compositors and scripts
   can find an open window.

@@ -1,20 +1,141 @@
 const std = @import("std");
+const store = @import("store.zig");
 const timer = @import("timer.zig");
 const transition = @import("transition.zig");
 
 pub const no_task_placeholder = "No current task. Press a to add one.";
 pub const key_hints =
-    "Space focus/pause  p pause  b break  s stop  " ++
-    "a new  e edit  x delete  t times  q quit";
+    "j/k move  Enter pick  Space focus  p pause  b break  s stop  " ++
+    "a new  e edit  d done  x del  t times  q quit";
+
+pub const max_todo_items: usize = 200;
+pub const max_done_today_items: usize = 100;
+pub const max_delete_prompt_bytes: usize = 96;
+const max_prompt_title_bytes: usize = 40;
 
 pub const DurationInputError = error{
     InvalidMinutes,
 };
 
-/// Plain screen model rendered by the TUI from a `store.Loaded` snapshot.
+pub const SelectedTask = struct {
+    id: transition.TaskId,
+    title: []const u8,
+    is_current: bool,
+};
+
+pub const Window = struct {
+    start: usize,
+    end: usize,
+};
+
+/// Cursor over the Current row (if present) followed by Todo rows.
+/// Keeps selection on the same task id across reloads and clamps when gone.
+pub const Selection = struct {
+    task_id: ?transition.TaskId = null,
+    last_index: usize = 0,
+    scroll_offset: usize = 0,
+
+    pub fn resolve(
+        self: *Selection,
+        current_id: ?transition.TaskId,
+        current_title: ?[]const u8,
+        todo: []const store.TaskRow,
+    ) ?SelectedTask {
+        const has_current = current_id != null and current_title != null;
+        const total: usize = @as(usize, @intFromBool(has_current)) + todo.len;
+        if (total == 0) {
+            self.task_id = null;
+            self.last_index = 0;
+            self.scroll_offset = 0;
+            return null;
+        }
+
+        if (self.task_id) |wanted| {
+            if (has_current and current_id.? == wanted) {
+                self.last_index = 0;
+                return .{ .id = wanted, .title = current_title.?, .is_current = true };
+            }
+            for (todo, 0..) |row, i| {
+                if (row.id == wanted) {
+                    self.last_index = @as(usize, @intFromBool(has_current)) + i;
+                    return .{ .id = row.id, .title = row.title, .is_current = false };
+                }
+            }
+        }
+
+        const idx = @min(self.last_index, total - 1);
+        self.last_index = idx;
+        if (has_current and idx == 0) {
+            self.task_id = current_id.?;
+            return .{ .id = current_id.?, .title = current_title.?, .is_current = true };
+        }
+        const row = todo[idx - @as(usize, @intFromBool(has_current))];
+        self.task_id = row.id;
+        return .{ .id = row.id, .title = row.title, .is_current = false };
+    }
+
+    pub fn move(
+        self: *Selection,
+        delta: i2,
+        current_id: ?transition.TaskId,
+        current_title: ?[]const u8,
+        todo: []const store.TaskRow,
+    ) void {
+        _ = self.resolve(current_id, current_title, todo) orelse return;
+        const has_current = current_id != null and current_title != null;
+        const total: usize = @as(usize, @intFromBool(has_current)) + todo.len;
+        const next_idx: usize = if (delta > 0)
+            @min(self.last_index + 1, total - 1)
+        else
+            self.last_index -| 1;
+
+        self.last_index = next_idx;
+        self.task_id = if (has_current and next_idx == 0)
+            current_id.?
+        else
+            todo[next_idx - @as(usize, @intFromBool(has_current))].id;
+    }
+
+    pub fn todoWindow(
+        self: *Selection,
+        has_current: bool,
+        todo_len: usize,
+        visible_rows: usize,
+    ) Window {
+        if (todo_len == 0 or visible_rows == 0) {
+            self.scroll_offset = 0;
+            return .{ .start = 0, .end = 0 };
+        }
+
+        const base: usize = @intFromBool(has_current);
+        if (self.last_index >= base) {
+            const todo_idx = @min(self.last_index - base, todo_len - 1);
+            if (todo_idx < self.scroll_offset) {
+                self.scroll_offset = todo_idx;
+            } else if (todo_idx >= self.scroll_offset + visible_rows) {
+                self.scroll_offset = todo_idx + 1 - visible_rows;
+            }
+        } else {
+            self.scroll_offset = 0;
+        }
+
+        const max_offset = todo_len -| visible_rows;
+        self.scroll_offset = @min(self.scroll_offset, max_offset);
+        return .{
+            .start = self.scroll_offset,
+            .end = @min(self.scroll_offset + visible_rows, todo_len),
+        };
+    }
+};
+
+/// Plain screen model rendered by the TUI from a `store.Loaded` snapshot and lists.
 pub const Model = struct {
+    current_id: ?transition.TaskId,
     task_text: []const u8,
     has_task: bool,
+    todo: []const store.TaskRow,
+    done_today: []const store.TaskRow,
+    selected: ?SelectedTask,
     status_buf: [32]u8 = undefined,
     status_len: usize = 0,
     durations_buf: [48]u8 = undefined,
@@ -37,6 +158,9 @@ pub fn build(
     snapshot: transition.Snapshot,
     durations: timer.Durations,
     current_title: ?[]const u8,
+    todo: []const store.TaskRow,
+    done_today: []const store.TaskRow,
+    selection: *Selection,
     now_ms: i64,
     message: ?[]const u8,
 ) Model {
@@ -44,8 +168,12 @@ pub fn build(
     const remaining_ms = timer.remainingMs(snapshot.timer, now_ms);
 
     var model: Model = .{
+        .current_id = snapshot.current,
         .task_text = current_title orelse no_task_placeholder,
         .has_task = current_title != null,
+        .todo = todo,
+        .done_today = done_today,
+        .selected = selection.resolve(snapshot.current, current_title, todo),
         .message = message orelse "",
         .state = state,
     };
@@ -90,6 +218,26 @@ pub fn build(
     return model;
 }
 
+/// Formats `Delete "<title>"? y/n`, truncating long titles on a UTF-8 boundary.
+pub fn formatDeletePrompt(buf: *[max_delete_prompt_bytes]u8, title: []const u8) []const u8 {
+    if (title.len <= max_prompt_title_bytes) {
+        return writeFixed(buf, "Delete \"{s}\"? y/n", .{title});
+    }
+    const cutoff = utf8PrefixLen(title, max_prompt_title_bytes - 3);
+    return writeFixed(buf, "Delete \"{s}...\"? y/n", .{title[0..cutoff]});
+}
+
+fn utf8PrefixLen(text: []const u8, max_bytes: usize) usize {
+    if (text.len <= max_bytes) return text.len;
+    var iter = std.unicode.Utf8View.initUnchecked(text).iterator();
+    var len: usize = 0;
+    while (iter.nextCodepointSlice()) |cp| {
+        if (len + cp.len > max_bytes) break;
+        len += cp.len;
+    }
+    return len;
+}
+
 /// Parses a duration field in whole minutes (1 to 180).
 pub fn parseDurationMinutes(raw: []const u8) DurationInputError!u16 {
     const trimmed = std.mem.trim(u8, raw, &std.ascii.whitespace);
@@ -112,7 +260,7 @@ pub fn parseDurationForm(
 
 fn writeFixed(buf: []u8, comptime fmt: []const u8, args: anytype) []const u8 {
     var writer = std.Io.Writer.fixed(buf);
-    // Buffer sizes in Model are chosen to fit the fixed status and duration templates.
+    // Fixed buffers in Model and delete prompts are sized for their templates.
     writer.print(fmt, args) catch unreachable;
     return writer.buffered();
 }
@@ -123,8 +271,9 @@ test "build formats every timer state and parseDurationForm validates bounds" {
     const d = timer.Durations.defaults;
     const f_rem = 18 * timer.ms_per_minute + 42 * timer.ms_per_second;
     const r_rem = 4 * timer.ms_per_minute + 12 * timer.ms_per_second;
+    var sel: Selection = .{};
 
-    const empty = build(.{ .timer = .idle, .current = null }, d, null, now, null);
+    const empty = build(.{ .timer = .idle, .current = null }, d, null, &.{}, &.{}, &sel, now, null);
     try std.testing.expect(!empty.has_task);
     try std.testing.expectEqualStrings(no_task_placeholder, empty.task_text);
     try std.testing.expectEqualStrings("Idle", empty.statusText());
@@ -149,7 +298,8 @@ test "build formats every timer state and parseDurationForm validates bounds" {
         .{ H.run(.rest, now - 1, d.rest_ms), null, null, "Break over" },
     };
     for (cases) |c| {
-        const m = build(.{ .timer = c[0], .current = c[1] }, d, c[2], now, "Note");
+        const snap: transition.Snapshot = .{ .timer = c[0], .current = c[1] };
+        const m = build(snap, d, c[2], &.{}, &.{}, &sel, now, "Note");
         try std.testing.expectEqualStrings(c[3], m.statusText());
         try std.testing.expectEqualStrings("Note", m.message);
     }
@@ -159,4 +309,51 @@ test "build formats every timer state and parseDurationForm validates bounds" {
     try std.testing.expectError(error.InvalidMinutes, parseDurationForm("0", "5"));
     try std.testing.expectError(error.InvalidMinutes, parseDurationForm("25", "181"));
     try std.testing.expectError(error.InvalidMinutes, parseDurationForm("25m", "5"));
+}
+
+test "model holds Current, Todo, Done today; selection tracks task id and clamps" {
+    const now: i64 = 1_700_000_000_000;
+    const d = timer.Durations.defaults;
+    const id_cur: transition.TaskId = @fromBackingInt(1);
+    const id_a: transition.TaskId = @fromBackingInt(2);
+    const id_b: transition.TaskId = @fromBackingInt(3);
+    const id_done: transition.TaskId = @fromBackingInt(4);
+
+    var title_a = "Write import".*;
+    var title_b = "Reply issue".*;
+    var title_done = "Fix bug".*;
+    const todo = [_]store.TaskRow{
+        .{ .id = id_a, .title = &title_a, .created_at_ms = now, .completed_at_ms = null },
+        .{ .id = id_b, .title = &title_b, .created_at_ms = now + 1, .completed_at_ms = null },
+    };
+    const done = [_]store.TaskRow{
+        .{ .id = id_done, .title = &title_done, .created_at_ms = now, .completed_at_ms = now + 2 },
+    };
+
+    var sel: Selection = .{};
+    const snap: transition.Snapshot = .{ .timer = .idle, .current = id_cur };
+    const m0 = build(snap, d, "Fix nav", &todo, &done, &sel, now, null);
+    try std.testing.expectEqual(@as(usize, 2), m0.todo.len);
+    try std.testing.expectEqual(@as(usize, 1), m0.done_today.len);
+    try std.testing.expectEqual(id_cur, m0.selected.?.id);
+    try std.testing.expect(m0.selected.?.is_current);
+
+    // Move down to second Todo item, then remove it: selection clamps to remaining Todo item.
+    sel.move(1, id_cur, "Fix nav", &todo);
+    sel.move(1, id_cur, "Fix nav", &todo);
+    const m1 = build(snap, d, "Fix nav", &todo, &done, &sel, now, null);
+    try std.testing.expectEqual(id_b, m1.selected.?.id);
+    try std.testing.expect(!m1.selected.?.is_current);
+
+    const m2 = build(snap, d, "Fix nav", todo[0..1], &done, &sel, now, null);
+    try std.testing.expectEqual(id_a, m2.selected.?.id);
+
+    var pbuf: [max_delete_prompt_bytes]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "Delete \"Fix nav\"? y/n",
+        formatDeletePrompt(&pbuf, "Fix nav"),
+    );
+    const long_title: [60]u8 = @splat('a');
+    const trunc = formatDeletePrompt(&pbuf, &long_title);
+    try std.testing.expect(std.mem.endsWith(u8, trunc, "...\"? y/n"));
 }
