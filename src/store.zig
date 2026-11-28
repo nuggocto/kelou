@@ -277,9 +277,9 @@ pub const Store = struct {
         }
     }
 
-    /// Validates `raw_title`, checks `switch_task` against fresh state inside one
-    /// BEGIN IMMEDIATE transaction, and inserts + selects the task atomically.
-    /// Inserts nothing if the transition is refused.
+    /// Validates `raw_title`, inserts the task and selects it as Current inside
+    /// one BEGIN IMMEDIATE transaction. If `switch_task` is refused, the deferred
+    /// rollback undoes the insert so no orphan task is left behind.
     pub fn createCurrentTask(
         self: *Store,
         raw_title: []const u8,
@@ -290,33 +290,25 @@ pub const Store = struct {
         var tx = try Transaction.begin(&self.db);
         defer tx.rollbackUnlessCommitted();
 
+        const task_id = try insertTaskRow(&self.db, title);
+
         var title_buf: [task.max_title_bytes]u8 = undefined;
         const loaded = try self.load(&title_buf);
 
         const now_ms = time_source.nowMs();
-        // Pick a probe id guaranteed distinct from Current so decide checks the
-        // switch_task transition rules rather than returning no_op.
-        const probe_id: TaskId = if (loaded.snapshot.current) |cur|
-            @fromBackingInt(if (@backingInt(cur) == 0) 1 else 0)
-        else
-            @fromBackingInt(0);
-
         const outcome = transition.decide(
             loaded.snapshot,
             loaded.durations,
-            .{ .switch_task = probe_id },
+            .{ .switch_task = task_id },
             now_ms,
         );
 
         switch (outcome) {
             .no_op, .refused => return outcome,
             .changed => |change| {
-                const task_id = try insertTaskRow(&self.db, title);
-                var next = change;
-                next.snapshot.current = task_id;
-                try writeSnapshot(&self.db, next.snapshot);
+                try writeSnapshot(&self.db, change.snapshot);
                 try tx.commit();
-                return .{ .changed = next };
+                return outcome;
             },
         }
     }

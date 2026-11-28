@@ -60,7 +60,7 @@ without invoking `busy_timeout`. Write paths take an injected `clock.Clock` and
 read the wall clock only after `BEGIN IMMEDIATE` acquires the write lock, so a
 busy wait cannot decide a transition from a stale timestamp. Adding and
 selecting a new Current task runs in one atomic `createCurrentTask` transaction
-that inserts nothing if focus is active, and `renameTask` uses `RETURNING id`
+that rolls back if focus is active, and `renameTask` uses `RETURNING id`
 to report `error.TaskNotFound` if the target row was deleted.
 
 `Store.load` writes the Current task title into the caller's buffer and returns
