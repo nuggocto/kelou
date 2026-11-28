@@ -136,6 +136,9 @@ keys):
 | `h` | Open History |
 | `q`, `Ctrl-C` | Quit |
 
+Letter shortcuts work in either case, so Shift and Caps Lock don't matter.
+Typing a title or note keeps the case you type.
+
 ### Storage
 
 Use system SQLite through its C interface, with the `extern fn` declarations
