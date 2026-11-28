@@ -105,6 +105,7 @@ reason.
 | `kelou status` | Print the current task and timer once, for a shell or another bar. |
 | `kelou status --waybar --watch` | Stream one line of Waybar JSON whenever the displayed state changes. |
 | `kelou toggle` | Pause or resume the active interval. Do nothing when idle or expired. |
+| `kelou open` | Focus the open Kelou window on Hyprland, or open Kelou in the default terminal. |
 
 `kelou status` prints the same text as the Waybar `text` field followed by a
 newline, and prints nothing when idle. It exits 0, or 1 with a message on
@@ -315,10 +316,10 @@ Kelou emits the full title and leaves truncation to Waybar's `max-length`,
 which counts characters, so it never splits UTF-8. The time comes first, so
 truncation only cuts the end of the title.
 
-`contrib/kelou-open` handles left-click: on Hyprland it focuses an existing
-`Kelou` window; otherwise it opens `kelou` in the default terminal via
-`xdg-terminal-exec` (or `$TERMINAL -e kelou` when set). The proposed Waybar
-module:
+`kelou open` handles left-click: on Hyprland it parses `hyprctl clients -j`
+and focuses an existing `Kelou` window; otherwise it launches the running
+`kelou` binary in the default terminal via `xdg-terminal-exec` (or
+`$TERMINAL -e <kelou>` when set). The proposed Waybar module:
 
 ```jsonc
 "custom/kelou": {
@@ -327,7 +328,7 @@ module:
   "escape": true,
   "max-length": 48,
   "restart-interval": 5,
-  "on-click": "kelou-open",
+  "on-click": "kelou open",
   "on-click-right": "kelou toggle"
 }
 ```
@@ -336,10 +337,10 @@ Waybar doesn't restart an `exec` process that dies unless `restart-interval`
 is set. Kelou's watcher shouldn't die, but the setting brings it back if it
 does.
 
-Waybar must be able to find `kelou` and `kelou-open` on its `PATH`. When Waybar
-runs as a systemd user service (for example under `uwsm`), `~/.local/bin` may
-be missing from its environment, so use full paths such as
-`/home/<user>/.local/bin/kelou` in `exec`, `on-click`, and `on-click-right`.
+Waybar must be able to find `kelou` on its `PATH`. When Waybar runs as a
+systemd user service (for example under `uwsm`), `~/.local/bin` may be missing
+from its environment, so use the full path `/home/<user>/.local/bin/kelou` in
+`exec`, `on-click`, and `on-click-right`.
 
 On Omarchy, you can use its launch-or-focus helper instead:
 `"on-click": "omarchy-launch-or-focus-tui kelou"`, matching Omarchy's

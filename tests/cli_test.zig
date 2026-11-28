@@ -542,7 +542,6 @@ fn writeExecutableStub(dir: std.Io.Dir, name: []const u8, content: []const u8) !
 
 fn runKelouOpen(
     allocator: std.mem.Allocator,
-    script_path: []const u8,
     path_env: []const u8,
     log_path: []const u8,
     hypr_sig: ?[]const u8,
@@ -556,7 +555,7 @@ fn runKelouOpen(
     if (terminal_env) |term| try env_map.put("TERMINAL", term);
 
     return std.process.run(allocator, std.testing.io, .{
-        .argv = &.{script_path},
+        .argv = &.{ test_options.kelou_bin, "open" },
         .environ_map = &env_map,
     });
 }
@@ -565,13 +564,27 @@ fn readLogFile(allocator: std.mem.Allocator, dir: std.Io.Dir, name: []const u8) 
     return dir.readFileAlloc(std.testing.io, name, allocator, .limited(4096));
 }
 
-test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
+test "kelou open focuses Hyprland window or launches default terminal with own path" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
     const tmp_abs = try test_support.tempDirAbsPath(allocator, &tmp);
     defer allocator.free(tmp_abs);
+
+    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const exe_len = try std.Io.Dir.cwd().realPathFile(
+        std.testing.io,
+        test_options.kelou_bin,
+        &exe_buf,
+    );
+    const expected_kelou = exe_buf[0..exe_len];
+    try std.testing.expect(std.fs.path.isAbsolute(expected_kelou));
+
+    const expected_xdg = try std.fmt.allocPrint(allocator, "xdg:{s}\n", .{expected_kelou});
+    defer allocator.free(expected_xdg);
+    const expected_term = try std.fmt.allocPrint(allocator, "term:-e {s}\n", .{expected_kelou});
+    defer allocator.free(expected_term);
 
     // Case 1: Hyprland with an existing Kelou client dispatches focus only.
     {
@@ -600,14 +613,7 @@ test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
         const log_path = try std.fmt.allocPrint(allocator, "{s}/case1.log", .{tmp_abs});
         defer allocator.free(log_path);
 
-        const res = try runKelouOpen(
-            allocator,
-            test_options.kelou_open,
-            bin_dir,
-            log_path,
-            "test-sig",
-            null,
-        );
+        const res = try runKelouOpen(allocator, bin_dir, log_path, "test-sig", null);
         defer allocator.free(res.stdout);
         defer allocator.free(res.stderr);
 
@@ -622,7 +628,7 @@ test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
         );
     }
 
-    // Case 2: Hyprland with no exact Kelou client launches xdg-terminal-exec kelou.
+    // Case 2: Hyprland with no exact Kelou client launches xdg-terminal-exec <kelou>.
     {
         try tmp.dir.createDir(std.testing.io, "case2", .default_dir);
         var case_dir = try tmp.dir.openDir(std.testing.io, "case2", .{});
@@ -649,14 +655,7 @@ test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
         const log_path = try std.fmt.allocPrint(allocator, "{s}/case2.log", .{tmp_abs});
         defer allocator.free(log_path);
 
-        const res = try runKelouOpen(
-            allocator,
-            test_options.kelou_open,
-            bin_dir,
-            log_path,
-            "test-sig",
-            null,
-        );
+        const res = try runKelouOpen(allocator, bin_dir, log_path, "test-sig", null);
         defer allocator.free(res.stdout);
         defer allocator.free(res.stderr);
 
@@ -665,24 +664,17 @@ test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
 
         const log = try readLogFile(allocator, tmp.dir, "case2.log");
         defer allocator.free(log);
-        try std.testing.expectEqualStrings("xdg:kelou\n", log);
+        try std.testing.expectEqualStrings(expected_xdg, log);
     }
 
-    // Case 3: Outside Hyprland launches xdg-terminal-exec kelou without calling hyprctl.
+    // Case 3: Outside Hyprland launches xdg-terminal-exec <kelou> without calling hyprctl.
     {
         const bin_dir = try std.fmt.allocPrint(allocator, "{s}/case1", .{tmp_abs});
         defer allocator.free(bin_dir);
         const log_path = try std.fmt.allocPrint(allocator, "{s}/case3.log", .{tmp_abs});
         defer allocator.free(log_path);
 
-        const res = try runKelouOpen(
-            allocator,
-            test_options.kelou_open,
-            bin_dir,
-            log_path,
-            null,
-            null,
-        );
+        const res = try runKelouOpen(allocator, bin_dir, log_path, null, null);
         defer allocator.free(res.stdout);
         defer allocator.free(res.stderr);
 
@@ -691,10 +683,10 @@ test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
 
         const log = try readLogFile(allocator, tmp.dir, "case3.log");
         defer allocator.free(log);
-        try std.testing.expectEqualStrings("xdg:kelou\n", log);
+        try std.testing.expectEqualStrings(expected_xdg, log);
     }
 
-    // Case 4: No xdg-terminal-exec falls back to $TERMINAL -e kelou.
+    // Case 4: No xdg-terminal-exec falls back to $TERMINAL -e <kelou>.
     {
         try tmp.dir.createDir(std.testing.io, "case4", .default_dir);
         var case_dir = try tmp.dir.openDir(std.testing.io, "case4", .{});
@@ -711,14 +703,7 @@ test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
         const log_path = try std.fmt.allocPrint(allocator, "{s}/case4.log", .{tmp_abs});
         defer allocator.free(log_path);
 
-        const res = try runKelouOpen(
-            allocator,
-            test_options.kelou_open,
-            bin_dir,
-            log_path,
-            null,
-            "fake-term",
-        );
+        const res = try runKelouOpen(allocator, bin_dir, log_path, null, "fake-term");
         defer allocator.free(res.stdout);
         defer allocator.free(res.stderr);
 
@@ -727,7 +712,7 @@ test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
 
         const log = try readLogFile(allocator, tmp.dir, "case4.log");
         defer allocator.free(log);
-        try std.testing.expectEqualStrings("term:-e kelou\n", log);
+        try std.testing.expectEqualStrings(expected_term, log);
     }
 
     // Case 5: Neither xdg-terminal-exec nor $TERMINAL exits 1 with an error on stderr.
@@ -738,62 +723,37 @@ test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
         const log_path = try std.fmt.allocPrint(allocator, "{s}/case5.log", .{tmp_abs});
         defer allocator.free(log_path);
 
-        const res = try runKelouOpen(
-            allocator,
-            test_options.kelou_open,
-            bin_dir,
-            log_path,
-            null,
-            null,
-        );
+        const res = try runKelouOpen(allocator, bin_dir, log_path, null, null);
         defer allocator.free(res.stdout);
         defer allocator.free(res.stderr);
 
         try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, res.term);
         try std.testing.expectEqualStrings("", res.stdout);
         try std.testing.expectEqualStrings(
-            "kelou-open: install xdg-terminal-exec or set TERMINAL\n",
+            "kelou: install xdg-terminal-exec or set TERMINAL\n",
             res.stderr,
         );
     }
 
-    // Case 6: Copied next to a sibling kelou binary, launches that sibling even without PATH.
+    // Case 6: Failing hyprctl falls through to xdg-terminal-exec <kelou>.
     {
-        try tmp.dir.createDir(std.testing.io, "case6_bin", .default_dir);
-        var bin_handle = try tmp.dir.openDir(std.testing.io, "case6_bin", .{});
-        defer bin_handle.close(std.testing.io);
+        try tmp.dir.createDir(std.testing.io, "case6", .default_dir);
+        var case_dir = try tmp.dir.openDir(std.testing.io, "case6", .{});
+        defer case_dir.close(std.testing.io);
+
+        try writeExecutableStub(case_dir, "hyprctl", "#!/bin/sh\nexit 1\n");
         try writeExecutableStub(
-            bin_handle,
+            case_dir,
             "xdg-terminal-exec",
             "#!/bin/sh\nprintf 'xdg:%s\\n' \"$*\" >> \"$STUB_LOG\"\n",
         );
 
-        try tmp.dir.createDir(std.testing.io, "case6_install", .default_dir);
-        var install_dir = try tmp.dir.openDir(std.testing.io, "case6_install", .{});
-        defer install_dir.close(std.testing.io);
-
-        const script_src = try std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            test_options.kelou_open,
-            allocator,
-            .limited(8192),
-        );
-        defer allocator.free(script_src);
-        try writeExecutableStub(install_dir, "kelou-open", script_src);
-        try writeExecutableStub(install_dir, "kelou", "#!/bin/sh\nexit 0\n");
-
-        const script_path = try std.fmt.allocPrint(
-            allocator,
-            "{s}/case6_install/kelou-open",
-            .{tmp_abs},
-        );
-        defer allocator.free(script_path);
-        const bin_dir = try std.fmt.allocPrint(allocator, "{s}/case6_bin", .{tmp_abs});
+        const bin_dir = try std.fmt.allocPrint(allocator, "{s}/case6", .{tmp_abs});
         defer allocator.free(bin_dir);
         const log_path = try std.fmt.allocPrint(allocator, "{s}/case6.log", .{tmp_abs});
         defer allocator.free(log_path);
 
-        const res = try runKelouOpen(allocator, script_path, bin_dir, log_path, null, null);
+        const res = try runKelouOpen(allocator, bin_dir, log_path, "test-sig", null);
         defer allocator.free(res.stdout);
         defer allocator.free(res.stderr);
 
@@ -802,12 +762,6 @@ test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
 
         const log = try readLogFile(allocator, tmp.dir, "case6.log");
         defer allocator.free(log);
-        const expected = try std.fmt.allocPrint(
-            allocator,
-            "xdg:{s}/case6_install/kelou\n",
-            .{tmp_abs},
-        );
-        defer allocator.free(expected);
-        try std.testing.expectEqualStrings(expected, log);
+        try std.testing.expectEqualStrings(expected_xdg, log);
     }
 }

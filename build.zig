@@ -25,7 +25,6 @@ pub fn build(b: *std.Build) void {
         .root_module = exe_mod,
     });
     b.installArtifact(exe);
-    b.installBinFile("contrib/kelou-open", "kelou-open");
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
@@ -43,7 +42,6 @@ pub fn build(b: *std.Build) void {
 
     const cli_test_options = b.addOptions();
     cli_test_options.addOptionPath("kelou_bin", exe.getEmittedBin());
-    cli_test_options.addOptionPath("kelou_open", b.path("contrib/kelou-open"));
 
     const cli_test_mod = b.createModule(.{
         .root_source_file = b.path("tests/cli_test.zig"),

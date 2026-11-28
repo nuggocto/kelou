@@ -12,13 +12,13 @@ mise run build
 mise run test
 ```
 
-`mise run build` writes `kelou` and `kelou-open` to `zig-out/bin/`. `mise run test`
-runs the test suite in both `debug` and `safe` optimize modes. Use
+`mise run build` writes `kelou` to `zig-out/bin/kelou`. `mise run test` runs
+the test suite in both `debug` and `safe` optimize modes. Use
 `mise run release` to build a stripped `safe` binary (`-Dstrip=false` keeps
-debug info), `mise run install` to install both programs into `~/.local/bin`,
-and `mise run fmt` to check formatting. GitHub Actions runs formatting, the
-debug and safe test suites, and the release build on every pull request and
-push to `shrek`.
+debug info), `mise run install` to install `kelou` into `~/.local/bin`, and
+`mise run fmt` to check formatting. GitHub Actions runs formatting, the debug
+and safe test suites, and the release build on every pull request and push to
+`shrek`.
 
 ## Timer core
 
@@ -91,6 +91,10 @@ relative. Only the TUI (`kelou`) creates the directory and database file.
   `BEGIN IMMEDIATE`. Does nothing and exits `0` when idle, expired, or before
   the database exists. Exits `1` with one error line on stderr on busy timeout,
   schema mismatch, or database errors.
+- `kelou open`: focuses an existing `Kelou` window on Hyprland (parsing
+  `hyprctl clients -j` with `std.json`), or replaces the process with
+  `xdg-terminal-exec <kelou>` or `$TERMINAL -e <kelou>` using the running
+  binary's own path. Exits `1` with an error if neither launcher is available.
 - Unrecognized commands or invalid flags print usage to stderr and exit `2`.
 
 ## Waybar watcher
@@ -141,7 +145,7 @@ Waybar module example:
   "escape": true,
   "max-length": 48,
   "restart-interval": 5,
-  "on-click": "kelou-open",
+  "on-click": "kelou open",
   "on-click-right": "kelou toggle"
 }
 ```
@@ -154,8 +158,8 @@ Running `kelou` opens the terminal interface built on `libvaxis` (`src/tui.zig`,
 `src/keymap.zig`, and `src/view.zig`). The TUI is the only command that creates
 the data directory (`$XDG_DATA_HOME/kelou` or `~/.local/share/kelou`) and the
 SQLite database. After entering the alternate screen, it sets the terminal
-window title to `Kelou` via `setTitle` so compositor rules and
-`contrib/kelou-open` can find and focus an open window.
+window title to `Kelou` via `setTitle` so compositor rules and `kelou open`
+can find and focus an open window.
 
 Keys in the current build (letter shortcuts are case-insensitive; typing into
 an input keeps the case you type):

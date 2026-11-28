@@ -8,6 +8,7 @@ pub const clock = @import("clock.zig");
 pub const commands = @import("commands.zig");
 pub const inotify = @import("inotify.zig");
 pub const keymap = @import("keymap.zig");
+pub const open = @import("open.zig");
 pub const paths = @import("paths.zig");
 pub const sqlite = @import("sqlite.zig");
 pub const store = @import("store.zig");
@@ -57,8 +58,19 @@ pub fn main(init: std.process.Init) !u8 {
         },
         .status => return runDbCommand(init.io, init.environ_map, .status),
         .toggle => return runDbCommand(init.io, init.environ_map, .toggle),
+        .open => return runOpen(init.io, allocator, init.environ_map),
         .status_watch => return runWatch(init.io, init.environ_map),
     }
+}
+
+fn runOpen(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    environ_map: *const std.process.Environ.Map,
+) u8 {
+    var stderr_buf: [512]u8 = undefined;
+    var stderr_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &stderr_buf);
+    return open.run(io, allocator, environ_map, &stderr_writer.interface);
 }
 
 fn runTui(
@@ -195,6 +207,7 @@ test {
     _ = cli;
     _ = commands;
     _ = keymap;
+    _ = open;
     _ = paths;
     _ = sqlite;
     _ = timer;
