@@ -6,6 +6,8 @@ const clock = @import("clock.zig");
 const editor = @import("editor.zig");
 const keymap = @import("keymap.zig");
 const localtime = @import("localtime.zig");
+const paths = @import("paths.zig");
+const quotes = @import("quotes.zig");
 const store = @import("store.zig");
 const task = @import("task.zig");
 const timer = @import("timer.zig");
@@ -162,6 +164,11 @@ const AppState = struct {
     history_index: usize = 0,
     history_scroll: usize = 0,
     render_rows: std.ArrayList(ListRow) = .empty,
+    quotes_path: ?[]const u8 = null,
+    quotes_display_path: []const u8 = "~/.config/kelou/quotes.txt",
+    quote_line_buf: [paths.max_path_bytes + 32]u8 = undefined,
+    quote_line_len: usize = 0,
+    quote_loaded_day: ?i64 = null,
     dyn_msg_buf: [std.fs.max_path_bytes + 64]u8 = undefined,
     dyn_msg_len: usize = 0,
     message: ?[]const u8 = null,
@@ -174,6 +181,8 @@ const AppState = struct {
         io: std.Io,
         allocator: std.mem.Allocator,
         db: *store.Store,
+        quotes_path: ?[]const u8,
+        quotes_display_path: []const u8,
     ) !AppState {
         var self: AppState = .{
             .io = io,
@@ -182,6 +191,8 @@ const AppState = struct {
             .list_arena = std.heap.ArenaAllocator.init(allocator),
             .notes_arena = std.heap.ArenaAllocator.init(allocator),
             .history_arena = std.heap.ArenaAllocator.init(allocator),
+            .quotes_path = quotes_path,
+            .quotes_display_path = quotes_display_path,
             .title_input = vaxis.widgets.TextInput.init(allocator),
             .focus_input = vaxis.widgets.TextInput.init(allocator),
             .rest_input = vaxis.widgets.TextInput.init(allocator),
@@ -283,11 +294,43 @@ const AppState = struct {
         self.last_day_number = day_num;
         _ = self.selected();
 
+        if (self.quote_loaded_day == null or self.quote_loaded_day.? != day_num) {
+            self.loadQuoteForDay(day_num);
+        }
+
         if (self.mode == .notes or self.mode == .confirm_delete_note) {
             try self.reloadNotes();
         } else if (self.mode == .history) {
             try self.reloadHistory();
         }
+    }
+
+    fn quoteLine(self: *const AppState) []const u8 {
+        return self.quote_line_buf[0..self.quote_line_len];
+    }
+
+    fn loadQuoteForDay(self: *AppState, day_num: i64) void {
+        self.quote_loaded_day = day_num;
+        var qbuf: [quotes.max_line_bytes]u8 = undefined;
+        const result: quotes.LoadResult = if (self.quotes_path) |path|
+            quotes.loadForDay(self.io, path, day_num, &qbuf)
+        else
+            .missing_or_empty;
+
+        const line = switch (result) {
+            .quote => |text| std.fmt.bufPrint(&self.quote_line_buf, "{s}", .{text}),
+            .too_large => std.fmt.bufPrint(
+                &self.quote_line_buf,
+                "{s}",
+                .{quotes.too_large_warning},
+            ),
+            .missing_or_empty => std.fmt.bufPrint(
+                &self.quote_line_buf,
+                "Add quotes to {s}",
+                .{self.quotes_display_path},
+            ),
+        } catch "";
+        self.quote_line_len = line.len;
     }
 
     fn reloadHistory(self: *AppState) !void {
@@ -738,7 +781,19 @@ pub fn run(
     var db = try store.Store.open(db_path, .create, .{ .clock = clock.Clock.system(&io) });
     defer db.close();
 
-    var app = try AppState.init(io, allocator, &db);
+    var quotes_path_buf: [paths.max_path_bytes]u8 = undefined;
+    var quotes_disp_buf: [paths.max_path_bytes]u8 = undefined;
+    const home = env_map.get("HOME");
+    const quotes_path: ?[]const u8 = paths.quotesPath(&quotes_path_buf, .{
+        .xdg_config_home = env_map.get("XDG_CONFIG_HOME"),
+        .home = home,
+    }) catch null;
+    const quotes_display_path: []const u8 = if (quotes_path) |p|
+        paths.shortenHome(&quotes_disp_buf, p, home)
+    else
+        "~/.config/kelou/quotes.txt";
+
+    var app = try AppState.init(io, allocator, &db, quotes_path, quotes_display_path);
     defer app.deinit();
 
     const efd_rc = linux.eventfd(0, linux.EFD.NONBLOCK | linux.EFD.CLOEXEC);
@@ -1003,16 +1058,27 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
     next_row += 2;
 
     const msg_row = win.height -| 3;
+    const quote_row = msg_row -| 1;
     const modal_rows: u16 = switch (app.mode) {
         .main, .confirm_delete, .notes, .confirm_delete_note, .history => 0,
         .new_task, .edit_title => 3,
         .edit_durations => 4,
     };
-    const modal_start = msg_row -| modal_rows;
-    const list_end = if (modal_rows > 0) modal_start -| 1 else msg_row -| 1;
+    const modal_start = quote_row -| modal_rows;
+    const list_end = if (modal_rows > 0) modal_start -| 1 else quote_row -| 1;
 
     drawLists(win, app, &model, next_row, list_end);
     if (modal_rows > 0 and modal_start > 3) drawModal(win, app, modal_start);
+    if (quote_row > next_row) {
+        printClipped(
+            win,
+            quote_row,
+            layout_pad,
+            win.width -| (layout_pad * 2),
+            app.quoteLine(),
+            .{ .dim = true },
+        );
+    }
     drawFooter(win, if (model.message.len > 0) model.message else null, view.key_hints);
 
     // Render while `model` is still on the stack: libvaxis cells borrow the

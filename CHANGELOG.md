@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A daily quote from your own `~/.config/kelou/quotes.txt`.
 - `h` opens History, showing tasks completed before today grouped by local day
   (newest day first). Pressing `Enter` reopens the selected task into Todo.
 - Tasks can hold multiple notes (`n` opens the notes view; `a`/`e` open
