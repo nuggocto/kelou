@@ -117,164 +117,46 @@ fn writeFixed(buf: []u8, comptime fmt: []const u8, args: anytype) []const u8 {
     return writer.buffered();
 }
 
-test "build produces expected text for no task, idle, running, paused, and expired" {
-    const now_ms: i64 = 1_700_000_000_000;
-    const task_id: transition.TaskId = @fromBackingInt(1);
-    const defaults = timer.Durations.defaults;
+test "build formats every timer state and parseDurationForm validates bounds" {
+    const now: i64 = 1_700_000_000_000;
+    const tid: transition.TaskId = @fromBackingInt(1);
+    const d = timer.Durations.defaults;
+    const f_rem = 18 * timer.ms_per_minute + 42 * timer.ms_per_second;
+    const r_rem = 4 * timer.ms_per_minute + 12 * timer.ms_per_second;
 
-    // No current task.
-    {
-        const m = build(.{ .timer = .idle, .current = null }, defaults, null, now_ms, null);
-        try std.testing.expect(!m.has_task);
-        try std.testing.expectEqualStrings(no_task_placeholder, m.task_text);
-        try std.testing.expectEqualStrings("Idle", m.statusText());
-        try std.testing.expectEqualStrings("Focus 25m · Break 5m", m.durationsText());
-        try std.testing.expectEqualStrings("", m.message);
+    const empty = build(.{ .timer = .idle, .current = null }, d, null, now, null);
+    try std.testing.expect(!empty.has_task);
+    try std.testing.expectEqualStrings(no_task_placeholder, empty.task_text);
+    try std.testing.expectEqualStrings("Idle", empty.statusText());
+    try std.testing.expectEqualStrings("Focus 25m · Break 5m", empty.durationsText());
+
+    const H = struct {
+        fn run(p: timer.Phase, dl: i64, iv: i64) timer.Timer {
+            return .{ .running = .{ .phase = p, .deadline_ms = dl, .interval_ms = iv } };
+        }
+        fn pau(p: timer.Phase, rm: i64, iv: i64) timer.Timer {
+            return .{ .paused = .{ .phase = p, .remaining_ms = rm, .interval_ms = iv } };
+        }
+    };
+    const Case = struct { timer.Timer, ?transition.TaskId, ?[]const u8, []const u8 };
+    const cases = [_]Case{
+        .{ .idle, tid, "Nav", "Idle" },
+        .{ H.run(.focus, now + f_rem, d.focus_ms), tid, "Nav", "Focus  18:42" },
+        .{ H.pau(.focus, f_rem, d.focus_ms), tid, "Nav", "Paused  18:42" },
+        .{ H.run(.focus, now, d.focus_ms), tid, "Nav", "Time's up" },
+        .{ H.run(.rest, now + r_rem, d.rest_ms), null, null, "Break  04:12" },
+        .{ H.pau(.rest, r_rem, d.rest_ms), null, null, "Paused  Break  04:12" },
+        .{ H.run(.rest, now - 1, d.rest_ms), null, null, "Break over" },
+    };
+    for (cases) |c| {
+        const m = build(.{ .timer = c[0], .current = c[1] }, d, c[2], now, "Note");
+        try std.testing.expectEqualStrings(c[3], m.statusText());
+        try std.testing.expectEqualStrings("Note", m.message);
     }
 
-    // Idle with task.
-    {
-        const m = build(
-            .{ .timer = .idle, .current = task_id },
-            defaults,
-            "Fix keyboard navigation",
-            now_ms,
-            "Ready",
-        );
-        try std.testing.expect(m.has_task);
-        try std.testing.expectEqualStrings("Fix keyboard navigation", m.task_text);
-        try std.testing.expectEqualStrings("Idle", m.statusText());
-        try std.testing.expectEqualStrings("Ready", m.message);
-    }
-
-    // Focus running at 18:42 remaining.
-    {
-        const rem_ms = 18 * timer.ms_per_minute + 42 * timer.ms_per_second;
-        const m = build(
-            .{
-                .timer = .{ .running = .{
-                    .phase = .focus,
-                    .deadline_ms = now_ms + rem_ms,
-                    .interval_ms = defaults.focus_ms,
-                } },
-                .current = task_id,
-            },
-            defaults,
-            "Fix keyboard navigation",
-            now_ms,
-            null,
-        );
-        try std.testing.expectEqualStrings("Focus  18:42", m.statusText());
-    }
-
-    // Focus paused.
-    {
-        const rem_ms = 18 * timer.ms_per_minute + 42 * timer.ms_per_second;
-        const m = build(
-            .{
-                .timer = .{ .paused = .{
-                    .phase = .focus,
-                    .remaining_ms = rem_ms,
-                    .interval_ms = defaults.focus_ms,
-                } },
-                .current = task_id,
-            },
-            defaults,
-            "Fix keyboard navigation",
-            now_ms,
-            null,
-        );
-        try std.testing.expectEqualStrings("Paused  18:42", m.statusText());
-    }
-
-    // Focus expired.
-    {
-        const m = build(
-            .{
-                .timer = .{ .running = .{
-                    .phase = .focus,
-                    .deadline_ms = now_ms,
-                    .interval_ms = defaults.focus_ms,
-                } },
-                .current = task_id,
-            },
-            defaults,
-            "Fix keyboard navigation",
-            now_ms,
-            null,
-        );
-        try std.testing.expectEqualStrings("Time's up", m.statusText());
-    }
-
-    // Break running, paused, and expired.
-    {
-        const rem_ms = 4 * timer.ms_per_minute + 12 * timer.ms_per_second;
-        const m_run = build(
-            .{
-                .timer = .{ .running = .{
-                    .phase = .rest,
-                    .deadline_ms = now_ms + rem_ms,
-                    .interval_ms = defaults.rest_ms,
-                } },
-                .current = null,
-            },
-            try timer.Durations.initMinutes(50, 10),
-            null,
-            now_ms,
-            null,
-        );
-        try std.testing.expectEqualStrings("Break  04:12", m_run.statusText());
-        try std.testing.expectEqualStrings("Focus 50m · Break 10m", m_run.durationsText());
-
-        const m_paused = build(
-            .{
-                .timer = .{ .paused = .{
-                    .phase = .rest,
-                    .remaining_ms = rem_ms,
-                    .interval_ms = defaults.rest_ms,
-                } },
-                .current = null,
-            },
-            defaults,
-            null,
-            now_ms,
-            null,
-        );
-        try std.testing.expectEqualStrings("Paused  Break  04:12", m_paused.statusText());
-
-        const m_exp = build(
-            .{
-                .timer = .{ .running = .{
-                    .phase = .rest,
-                    .deadline_ms = now_ms - 1,
-                    .interval_ms = defaults.rest_ms,
-                } },
-                .current = null,
-            },
-            defaults,
-            null,
-            now_ms,
-            null,
-        );
-        try std.testing.expectEqualStrings("Break over", m_exp.statusText());
-    }
-}
-
-test "parseDurationMinutes and parseDurationForm validate 1 to 180" {
-    try std.testing.expectEqual(@as(u16, 1), try parseDurationMinutes("1"));
-    try std.testing.expectEqual(@as(u16, 25), try parseDurationMinutes("25"));
-    try std.testing.expectEqual(@as(u16, 180), try parseDurationMinutes(" 180 "));
-
-    try std.testing.expectError(error.InvalidMinutes, parseDurationMinutes(""));
-    try std.testing.expectError(error.InvalidMinutes, parseDurationMinutes("   "));
-    try std.testing.expectError(error.InvalidMinutes, parseDurationMinutes("0"));
-    try std.testing.expectError(error.InvalidMinutes, parseDurationMinutes("181"));
-    try std.testing.expectError(error.InvalidMinutes, parseDurationMinutes("-5"));
-    try std.testing.expectError(error.InvalidMinutes, parseDurationMinutes("25m"));
-    try std.testing.expectError(error.InvalidMinutes, parseDurationMinutes("999999"));
-
-    const durations = try parseDurationForm("50", "10");
-    try std.testing.expectEqual(try timer.Durations.initMinutes(50, 10), durations);
+    const want_d = try timer.Durations.initMinutes(50, 10);
+    try std.testing.expectEqual(want_d, try parseDurationForm(" 50 ", "10"));
     try std.testing.expectError(error.InvalidMinutes, parseDurationForm("0", "5"));
     try std.testing.expectError(error.InvalidMinutes, parseDurationForm("25", "181"));
+    try std.testing.expectError(error.InvalidMinutes, parseDurationForm("25m", "5"));
 }

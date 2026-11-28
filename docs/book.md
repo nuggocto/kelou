@@ -105,38 +105,25 @@ relative. Only the TUI (`kelou`) creates the directory and database file.
 `src/waybar.zig`) streams one line of Waybar JSON whenever the displayed state
 changes. It uses fixed buffers, allocates nothing per tick, and keeps one
 `SQLITE_OPEN_READONLY` connection without holding a read transaction between
-wake-ups.
+wake-ups. See `docs/decisions/0003-poll-instead-of-inotify.md`.
 
-The watcher moves between three states:
+The watcher runs one 250 ms polling loop:
 
-- **No file yet:** emits `{"text":"","tooltip":"","class":["idle"]}` once and
-  polls for the database path every second until the TUI creates it.
-- **Open:** keeps one read-only SQLite connection open and watches the database
-  directory with `inotify`. Each wake compares `PRAGMA data_version` against
-  the last seen value and reloads only when another connection wrote. `Store.load`
-  rechecks `PRAGMA user_version` on every reload, so an in-place schema upgrade
-  from a newer binary immediately surfaces the out-of-date error. If `inotify`
-  cannot watch the directory, the fallback 1-second poll closes and reopens the
-  database by path so replaced files are picked up.
-- **Error:** transient `Busy` and `ReadOnlyRollback` errors keep the last line
-  and retry after a second. Persistent errors (unsupported `user_version`,
-  corrupt database, or permission failure) emit `class: ["error"]`, close the
-  handle, and retry every second so the bar recovers once the problem clears.
-
-Only `deleted`, `moved_from`, and `moved_to` events named `kelou.db` close the
-handle (preventing the watcher from staying pinned to an unlinked inode), then
-immediately reopen a replacement file or drop back to idle polling. Events
-named `kelou.db-journal` only trigger a `data_version` check, because rollback
-mode creates and deletes the journal on every write.
-
-While a timer is running and not expired, the watcher wakes at the next
-wall-clock second (`1000 - now_ms % 1000`). Paused, expired, and idle timers
-set no tick and block on `inotify` only once the emitted line matches the
-current state; if a deadline passes after render or during an ignored event,
-the next wait uses timeout `0` so `Time's up` or `Break over` is never skipped.
-The watcher ignores `SIGPIPE`, includes stdout in its `poll` set with
-`events = 0` so a closed Waybar pipe wakes `wait` with `POLLERR`/`POLLHUP` even
-while idle or paused, and exits cleanly with status `0` on `error.BrokenPipe`.
+- `stat`s `kelou.db`. If missing, it closes any open handle and emits
+  `{"text":"","tooltip":"","class":["idle"]}` once. If the device or inode
+  changed, it closes and reopens so deletes and atomic replacements never pin
+  it to an unlinked file.
+- Checks `PRAGMA data_version` and reloads only when another connection wrote.
+  `Store.load` rechecks `PRAGMA user_version` on every reload, so an in-place
+  schema upgrade surfaces the out-of-date error at once.
+- On transient `Busy` and `ReadOnlyRollback` errors, it keeps the last line and
+  retries on the next poll. On persistent errors (unsupported `user_version`,
+  corrupt database, or permission failure), it closes the handle, emits
+  `class: ["error"]`, and retries every 250 ms until the issue clears.
+- Renders at the current time and emits only when the JSON line changes, then
+  sleeps up to 250 ms by polling stdout (`events = 0`). The watcher ignores
+  `SIGPIPE` and treats `POLLERR`/`POLLHUP` on stdout as `error.BrokenPipe`,
+  exiting cleanly with status `0` as soon as Waybar closes the pipe.
 
 Waybar module example:
 
@@ -177,17 +164,17 @@ an input keeps the case you type):
 - `q` or `Ctrl-C`: quit
 
 Because `libvaxis`'s event loop owns terminal reads, the TUI spawns one helper
-thread that polls a shared `inotify` watch on the data directory alongside an
-`eventfd` and a wall-clock-aligned 1-second timeout. The helper thread posts
-`.tick`, `.db_changed`, and `.quit` events into the `libvaxis` loop and is
-woken and joined before exit. Reloading reads `PRAGMA data_version` before
-calling `Store.load` and publishes both together, so a commit between the two
-calls triggers another reload on the next check. `drawAndRender` calls
-`vx.render` before returning because `libvaxis` cells borrow the slices printed
-by `win.print` until render flushes them. `Space` is sent as a `.space` action
-and resolved inside `transition.decide` under the write lock, and renaming
-captures the target task id when the editor opens so an external task change
-cannot overwrite a different row.
+thread that polls an `eventfd` with a 250 ms timeout and posts `.tick` and
+`.quit` events into the `libvaxis` loop; shutdown wakes and joins it before
+exit. On each `.tick`, the main loop checks `PRAGMA data_version`, reloads if
+changed, and redraws. Reloading reads `PRAGMA data_version` before calling
+`Store.load` and publishes both together, so a commit between the two calls
+triggers another reload on the next check. `drawAndRender` calls `vx.render`
+before returning because `libvaxis` cells borrow the slices printed by
+`win.print` until render flushes them. `Space` is sent as a `.space` action and
+resolved inside `transition.decide` under the write lock, and renaming captures
+the target task id when the editor opens so an external task change cannot
+overwrite a different row.
 
 `SIGHUP` and `SIGTERM` (sent when a compositor closes the terminal window) run
 an async-signal-safe handler that writes to the helper thread's `eventfd`. The

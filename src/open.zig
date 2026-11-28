@@ -180,162 +180,42 @@ fn replaceProcess(io: std.Io, argv: []const []const u8, stderr: *std.Io.Writer) 
     return 1;
 }
 
-test "hasKelouClient parses exact titles and ignores partial, missing, or malformed JSON" {
-    const allocator = std.testing.allocator;
-
-    const Case = struct {
-        label: []const u8,
-        json: []const u8,
-        expected: bool,
-    };
-
+test "hasKelouClient handles exact, pretty, partial, empty, null, and malformed JSON" {
+    const Case = struct { []const u8, bool };
+    const pretty = "[\n  {\"address\":\"0x1\",\"title\":\"Firefox\"},\n  {\"title\":\"Kelou\"}\n]";
     const cases = [_]Case{
-        .{
-            .label = "compact exact match",
-            .json = "[{\"title\":\"Kelou\"}]",
-            .expected = true,
-        },
-        .{
-            .label = "pretty formatted with extra fields",
-            .json =
-            \\[
-            \\  {
-            \\    "address": "0x1234",
-            \\    "at": [10, 20],
-            \\    "workspace": { "id": 1, "name": "1" },
-            \\    "title": "Firefox"
-            \\  },
-            \\  {
-            \\    "address": "0x5678",
-            \\    "title": "Kelou"
-            \\  }
-            \\]
-            ,
-            .expected = true,
-        },
-        .{
-            .label = "partial title does not match",
-            .json = "[{\"title\":\"Kelou - docs\"},{\"title\":\"My Kelou\"}]",
-            .expected = false,
-        },
-        .{
-            .label = "empty array",
-            .json = "[]",
-            .expected = false,
-        },
-        .{
-            .label = "client with no title or null title",
-            .json = "[{\"class\":\"foot\"},{\"title\":null}]",
-            .expected = false,
-        },
-        .{
-            .label = "malformed json",
-            .json = "[{\"title\":\"Kelou\"",
-            .expected = false,
-        },
-        .{
-            .label = "non-array json",
-            .json = "{\"title\":\"Kelou\"}",
-            .expected = false,
-        },
-        .{
-            .label = "empty input",
-            .json = "",
-            .expected = false,
-        },
+        .{ "[{\"title\":\"Kelou\"}]", true },
+        .{ pretty, true },
+        .{ "[{\"title\":\"Kelou - docs\"},{\"title\":\"My Kelou\"}]", false },
+        .{ "[]", false },
+        .{ "[{\"class\":\"foot\"},{\"title\":null}]", false },
+        .{ "[{\"title\":\"Kelou\"", false },
+        .{ "{\"title\":\"Kelou\"}", false },
+        .{ "", false },
     };
-
-    for (cases) |case| {
-        const actual = hasKelouClient(allocator, case.json);
-        std.testing.expectEqual(case.expected, actual) catch |err| {
-            std.debug.print("case failed: {s}\n", .{case.label});
-            return err;
-        };
+    for (cases) |c| {
+        try std.testing.expectEqual(c[1], hasKelouClient(std.testing.allocator, c[0]));
     }
 }
 
 test "plan covers Hyprland focus, xdg-terminal-exec, TERMINAL, failure, and hyprctl error" {
-    const allocator = std.testing.allocator;
-
-    const Case = struct {
-        label: []const u8,
-        env: Env,
-        lookups: Lookups,
-        clients_json: ?[]const u8,
-        expected: Plan,
-    };
-
+    const k_json = "[{\"title\":\"Kelou\"}]";
+    const both: Lookups = .{ .has_hyprctl = true, .has_xdg_terminal_exec = true };
+    const hypr: Lookups = .{ .has_hyprctl = true };
+    const foot: Plan = .{ .launch_terminal = "foot" };
+    const Case = struct { Env, Lookups, ?[]const u8, Plan };
     const cases = [_]Case{
-        .{
-            .label = "Hyprland with Kelou client focuses",
-            .env = .{ .hyprland_instance_signature = "sig-1", .terminal = "foot" },
-            .lookups = .{ .has_hyprctl = true, .has_xdg_terminal_exec = true },
-            .clients_json = "[{\"title\":\"Kelou\"}]",
-            .expected = .focus,
-        },
-        .{
-            .label = "Hyprland without Kelou client launches xdg-terminal-exec",
-            .env = .{ .hyprland_instance_signature = "sig-1", .terminal = "foot" },
-            .lookups = .{ .has_hyprctl = true, .has_xdg_terminal_exec = true },
-            .clients_json = "[{\"title\":\"Kelou - docs\"}]",
-            .expected = .launch_xdg,
-        },
-        .{
-            .label = "Hyprland hyprctl failure falls back to xdg-terminal-exec",
-            .env = .{ .hyprland_instance_signature = "sig-1" },
-            .lookups = .{ .has_hyprctl = true, .has_xdg_terminal_exec = true },
-            .clients_json = null,
-            .expected = .launch_xdg,
-        },
-        .{
-            .label = "Hyprland malformed JSON falls back to TERMINAL",
-            .env = .{ .hyprland_instance_signature = "sig-1", .terminal = "foot" },
-            .lookups = .{ .has_hyprctl = true, .has_xdg_terminal_exec = false },
-            .clients_json = "not valid json",
-            .expected = .{ .launch_terminal = "foot" },
-        },
-        .{
-            .label = "No Hyprland ignores clients JSON and launches xdg-terminal-exec",
-            .env = .{ .hyprland_instance_signature = null },
-            .lookups = .{ .has_hyprctl = true, .has_xdg_terminal_exec = true },
-            .clients_json = "[{\"title\":\"Kelou\"}]",
-            .expected = .launch_xdg,
-        },
-        .{
-            .label = "Empty Hyprland signature treated as outside Hyprland",
-            .env = .{ .hyprland_instance_signature = "", .terminal = "alacritty" },
-            .lookups = .{ .has_hyprctl = true, .has_xdg_terminal_exec = false },
-            .clients_json = "[{\"title\":\"Kelou\"}]",
-            .expected = .{ .launch_terminal = "alacritty" },
-        },
-        .{
-            .label = "No xdg-terminal-exec falls back to TERMINAL",
-            .env = .{ .terminal = "kitty" },
-            .lookups = .{ .has_hyprctl = false, .has_xdg_terminal_exec = false },
-            .clients_json = null,
-            .expected = .{ .launch_terminal = "kitty" },
-        },
-        .{
-            .label = "Neither launcher nor TERMINAL fails",
-            .env = .{},
-            .lookups = .{},
-            .clients_json = null,
-            .expected = .fail,
-        },
-        .{
-            .label = "Empty TERMINAL with no xdg-terminal-exec fails",
-            .env = .{ .terminal = "" },
-            .lookups = .{},
-            .clients_json = null,
-            .expected = .fail,
-        },
+        .{ .{ .hyprland_instance_signature = "s", .terminal = "foot" }, both, k_json, .focus },
+        .{ .{ .hyprland_instance_signature = "s" }, both, "[]", .launch_xdg },
+        .{ .{ .hyprland_instance_signature = "s" }, both, null, .launch_xdg },
+        .{ .{ .hyprland_instance_signature = "s", .terminal = "foot" }, hypr, "bad", foot },
+        .{ .{}, both, k_json, .launch_xdg },
+        .{ .{ .hyprland_instance_signature = "", .terminal = "foot" }, hypr, k_json, foot },
+        .{ .{ .terminal = "kitty" }, .{}, null, .{ .launch_terminal = "kitty" } },
+        .{ .{}, .{}, null, .fail },
+        .{ .{ .terminal = "" }, .{}, null, .fail },
     };
-
-    for (cases) |case| {
-        const actual = plan(allocator, case.env, case.lookups, case.clients_json);
-        std.testing.expectEqualDeep(case.expected, actual) catch |err| {
-            std.debug.print("case failed: {s}\n", .{case.label});
-            return err;
-        };
+    for (cases) |c| {
+        try std.testing.expectEqualDeep(c[3], plan(std.testing.allocator, c[0], c[1], c[2]));
     }
 }

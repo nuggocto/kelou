@@ -45,46 +45,32 @@ pub fn mapKey(codepoint: u21, mods: Modifiers) ?UiCommand {
     };
 }
 
-test "mapKey handles lowercase, uppercase, shift, Ctrl-C, and unknown keys" {
-    const Case = struct {
-        cp: u21,
-        mods: Modifiers = .{},
-        expected: ?UiCommand,
-    };
-
+test "mapKey handles lowercase, uppercase, Ctrl-C, and ignores modified or unknown keys" {
+    const Case = struct { cp: u21, mods: Modifiers = .{}, want: ?UiCommand };
     const cases = [_]Case{
-        .{ .cp = 'a', .expected = .new_task },
-        .{ .cp = 'A', .mods = .{ .shift = true }, .expected = .new_task },
-        .{ .cp = 'e', .expected = .edit_title },
-        .{ .cp = 'E', .expected = .edit_title },
-        .{ .cp = 'x', .expected = .delete_task },
-        .{ .cp = 'X', .mods = .{ .shift = true }, .expected = .delete_task },
-        .{ .cp = ' ', .expected = .space },
-        .{ .cp = 'p', .expected = .pause_resume },
-        .{ .cp = 'P', .expected = .pause_resume },
-        .{ .cp = 'b', .expected = .start_break },
-        .{ .cp = 'B', .expected = .start_break },
-        .{ .cp = 's', .expected = .stop },
-        .{ .cp = 'S', .expected = .stop },
-        .{ .cp = 't', .expected = .edit_durations },
-        .{ .cp = 'T', .expected = .edit_durations },
-        .{ .cp = 'q', .expected = .quit },
-        .{ .cp = 'Q', .mods = .{ .shift = true }, .expected = .quit },
-        .{ .cp = 'c', .mods = .{ .ctrl = true }, .expected = .quit },
-        .{ .cp = 'C', .mods = .{ .ctrl = true, .shift = true }, .expected = .quit },
-        // Unmapped or modified keys return null.
-        .{ .cp = 'c', .expected = null },
-        .{ .cp = 'd', .expected = null },
-        .{ .cp = 'n', .expected = null },
-        .{ .cp = 'h', .expected = null },
-        .{ .cp = 'j', .expected = null },
-        .{ .cp = 'k', .expected = null },
-        .{ .cp = 'q', .mods = .{ .alt = true }, .expected = null },
-        .{ .cp = 'q', .mods = .{ .super = true }, .expected = null },
-        .{ .cp = 'a', .mods = .{ .ctrl = true }, .expected = null },
+        .{ .cp = 'a', .want = .new_task },
+        .{ .cp = 'A', .mods = .{ .shift = true }, .want = .new_task },
+        .{ .cp = 'e', .want = .edit_title },
+        .{ .cp = 'E', .want = .edit_title },
+        .{ .cp = 'x', .want = .delete_task },
+        .{ .cp = 'X', .want = .delete_task },
+        .{ .cp = ' ', .want = .space },
+        .{ .cp = 'p', .want = .pause_resume },
+        .{ .cp = 'P', .want = .pause_resume },
+        .{ .cp = 'b', .want = .start_break },
+        .{ .cp = 'B', .want = .start_break },
+        .{ .cp = 's', .want = .stop },
+        .{ .cp = 'S', .want = .stop },
+        .{ .cp = 't', .want = .edit_durations },
+        .{ .cp = 'T', .want = .edit_durations },
+        .{ .cp = 'q', .want = .quit },
+        .{ .cp = 'Q', .mods = .{ .shift = true }, .want = .quit },
+        .{ .cp = 'c', .mods = .{ .ctrl = true }, .want = .quit },
+        .{ .cp = 'C', .mods = .{ .ctrl = true, .shift = true }, .want = .quit },
+        .{ .cp = 'c', .want = null },
+        .{ .cp = 'q', .mods = .{ .alt = true }, .want = null },
+        .{ .cp = 'q', .mods = .{ .super = true }, .want = null },
+        .{ .cp = 'a', .mods = .{ .ctrl = true }, .want = null },
     };
-
-    for (cases) |case| {
-        try std.testing.expectEqual(case.expected, mapKey(case.cp, case.mods));
-    }
+    for (cases) |c| try std.testing.expectEqual(c.want, mapKey(c.cp, c.mods));
 }

@@ -182,37 +182,33 @@ restarts.
 `kelou status --waybar --watch` keeps one read-only connection open, because
 `PRAGMA data_version` only reports changes made by other connections on that
 same connection. Each read is a short transaction. The watcher never holds a
-read lock between wake-ups, so writers don't wait on it.
+read lock between wake-ups, so writers don't wait on it. See
+`docs/decisions/0003-poll-instead-of-inotify.md`.
 
-- Before the database file exists, or while a newly created file still has
-  `user_version` 0, it emits `idle` and checks once a second. That picks up the
-  first session without a Waybar restart and avoids flashing an upgrade error
-  while the TUI commits its initial schema.
-- Once the file exists, it opens it and watches the database's directory with
-  `inotify`. Any event on `kelou.db` or `kelou.db-journal` triggers a
-  `PRAGMA data_version` check. Rollback mode creates and deletes the journal
-  on every write, so a right-click pause shows up at once.
-- While a timer runs, it also wakes on a tick aligned to the wall-clock
-  second. Paused, expired and idle timers need no tick.
+- The watcher polls every 250 ms and emits a line only when the JSON output
+  changes. It sleeps by polling stdout (`events = 0`) with a 250 ms timeout so
+  a closed Waybar pipe wakes it with `POLLERR`/`POLLHUP` and exits 0 even while
+  idle or paused.
+- On each poll it `stat()`s `kelou.db`. Before the file exists, or while a
+  newly created file still has `user_version` 0, it closes any open handle and
+  emits `idle`, picking up the first session without a Waybar restart and
+  without flashing an upgrade error while the TUI commits its initial schema.
+- When `kelou.db` is present, it compares the file's device and inode against
+  the open handle and closes and reopens if they differ. That handles deletion
+  and atomic replacement without staying pinned to an unlinked inode.
+- With the handle open, it checks `PRAGMA data_version` and reloads only when
+  another connection wrote. Every reload rechecks `PRAGMA user_version` so an
+  in-place schema upgrade surfaces the out-of-date error at once.
 - On transient errors (`SQLITE_BUSY` or `SQLITE_READONLY_ROLLBACK`, a hot
   journal left by a crashed writer that only a writer can roll back), it keeps
-  its last output and retries a second later.
-- If `kelou.db` is deleted, moved away or replaced after opening
-  (`IN_DELETE`, `IN_MOVED_FROM` or `IN_MOVED_TO` named `kelou.db`, or `ENOENT`
-  on retry), it closes the SQLite handle so it doesn't stay pinned to the old
-  inode. If a file is at the path, it opens that one. If not, it emits `idle`
-  and returns to polling with `stat()` until a file appears again.
-- Only events named `kelou.db` close the handle. Rollback mode deletes
-  `kelou.db-journal` at the end of every write, and that event must only
-  trigger a `PRAGMA data_version` check. Otherwise the bar would blank after
-  every right-click.
+  its last output and retries on the next poll.
 - On persistent errors (unsupported `user_version`, corrupt database, or
-  unreadable permissions), it emits the `["error"]` payload with a short reason
-  and retries once a second so it recovers when the issue clears.
+  unreadable permissions), it closes the handle, emits the `["error"]` payload
+  with a short reason, and retries on each poll so it recovers when the issue
+  clears.
 
-The open TUI also watches the database directory and checks
-`PRAGMA data_version` so external `kelou toggle` writes appear at once even
-while paused or idle.
+The open TUI also polls `PRAGMA data_version` every 250 ms so external
+`kelou toggle` writes appear promptly even while paused or idle.
 
 ### Time
 
@@ -413,8 +409,9 @@ second timer, a scratch file for the next step, or a terminal kept visible.
   truncate silently.
 - Keep the core pure. Given the stored timer, the task state, an action and
   `now`, it returns the new state or a refusal. The clock, local-time
-  conversion, the database and `inotify` sit behind small interfaces, so tests
-  can run the real core against a simulated clock and replay any seed.
+  conversion, the database and the watcher platform sit behind small
+  interfaces, so tests can run the real core against a simulated clock and
+  replay any seed.
 
 ## Testing
 
