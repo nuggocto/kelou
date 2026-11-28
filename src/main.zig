@@ -70,4 +70,7 @@ fn writeStderr(io: std.Io, message: []const u8) !void {
 test {
     _ = cli;
     _ = sqlite;
+    _ = @import("timer.zig");
+    _ = @import("transition.zig");
+    _ = @import("bar.zig");
 }
