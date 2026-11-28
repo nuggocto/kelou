@@ -62,3 +62,20 @@ Only `OpenMode.create` (the TUI on startup) creates the file and runs
 `PRAGMA user_version` migrations. `read_only` and `read_write` commands never
 create or migrate the database, returning `error.SchemaTooOld` or
 `error.SchemaTooNew` when `user_version` does not match the binary.
+
+## Commands
+
+All commands read and write `$XDG_DATA_HOME/kelou/kelou.db`, falling back to
+`$HOME/.local/share/kelou/kelou.db` when `XDG_DATA_HOME` is unset, empty, or
+relative. Only the TUI (`kelou`) creates the directory and database file.
+
+- `kelou --version`: prints `kelou <version> (SQLite <version>)` and exits `0`.
+- `kelou status`: opens the database read-only and prints the bar text followed
+  by a newline. Prints nothing and exits `0` when idle or before the database
+  exists. Exits `1` with one error line on stderr if the database cannot be
+  read, is damaged, or has an unsupported schema version.
+- `kelou toggle`: pauses a running interval or resumes a paused one inside
+  `BEGIN IMMEDIATE`. Does nothing and exits `0` when idle, expired, or before
+  the database exists. Exits `1` with one error line on stderr on busy timeout,
+  schema mismatch, or database errors.
+- Unrecognized commands or invalid flags print usage to stderr and exit `2`.
