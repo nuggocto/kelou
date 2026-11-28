@@ -12,9 +12,11 @@ mise run build
 mise run test
 ```
 
-`mise run build` writes the binary to `zig-out/bin/kelou`. `mise run test` runs
-the test suite in both `debug` and `safe` optimize modes. Use `mise run release`
-to build an optimized `safe` binary, and `mise run fmt` to check formatting.
+`mise run build` writes `kelou` and `kelou-open` to `zig-out/bin/`. `mise run test`
+runs the test suite in both `debug` and `safe` optimize modes. Use
+`mise run release` to build a stripped `safe` binary (`-Dstrip=false` keeps
+debug info), `mise run install` to install both programs into `~/.local/bin`,
+and `mise run fmt` to check formatting.
 
 ## Timer core
 

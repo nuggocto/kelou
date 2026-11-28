@@ -101,6 +101,7 @@ Zig through these mise tasks or `mise exec -- zig …`.
   review the new dependency URLs and hashes.
 - Build: `mise run build`
 - Release build: `mise run release`
+- Install locally: `mise run install`
 
 - Run the checks relevant to the change.
 - Report which checks passed, failed, or were not run.

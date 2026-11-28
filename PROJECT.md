@@ -387,6 +387,10 @@ second timer, a scratch file for the next step, or a terminal kept visible.
   | `mise run test` | `zig build test`, then `zig build test -Doptimize=safe` |
   | `mise run build` | `zig build` |
   | `mise run release` | `zig build -Doptimize=safe` |
+  | `mise run install` | `zig build -Doptimize=safe --prefix "$HOME/.local"` |
+- Installed release binaries strip debug info by default to keep the binary
+  small (`-Dstrip=false` keeps debug info; runtime safety checks are
+  unaffected). Test binaries keep debug info.
 - Use `std.heap.SafeAllocator` in debug/test runs, `std.testing.allocator` in
   unit tests and `std.heap.c_allocator` in release builds, since libc is
   linked anyway. Every input has a fixed bound, so the watcher can use fixed
