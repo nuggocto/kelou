@@ -55,11 +55,12 @@ Done today    Reproduce the empty-list bug
 
 ## Tasks, notes and history
 
-The main screen has **Todo**, **Current** and **Done today**. There can be
-many unfinished tasks, but only one Current task. Selecting a new one returns
-the previous one to Todo with its notes intact. Switching tasks during a focus
-interval requires ending that interval first, so the label on an active timer
-can't silently move to another task.
+The main screen has **Todo**, **Current** and **Done today**. Todo lists
+unfinished tasks oldest first, by creation time, with no manual reordering.
+There can be many unfinished tasks, but only one Current task. Selecting a new
+one returns the previous one to Todo with its notes intact. Switching tasks
+during a focus interval requires ending that interval first, so the label on an
+active timer can't silently move to another task.
 
 Task titles are one line of valid UTF-8, 1 to 256 bytes after trimming outer
 whitespace. Kelou rejects empty titles, ASCII control bytes (`< 0x20`, `0x7f`),
@@ -71,13 +72,14 @@ one beneath Current and the full list in the task view. Notes can span several
 lines, so the TUI opens them in `$VISUAL`, then `$EDITOR`, then `vi`, and
 restores the screen when the editor exits. A note holds at most 4 KiB. If an
 edit comes back longer, the TUI keeps the previous text, shows an error, and
-leaves the temporary file in place so nothing typed is lost. Deleting a task
-deletes its notes.
+leaves the temporary file in place so nothing typed is lost. Pressing `x` asks
+`Delete "<title>"? y/n`. Only `y` deletes the task and its notes; any other key
+cancels.
 
 Marking a task done ends its focus interval and records its completion time.
 Done today is a view of tasks completed on the local calendar date. Nothing
-gets deleted at midnight. History includes older completions and can reopen a
-task into Todo.
+gets deleted at midnight. History groups completed tasks by local day, newest
+day first. Pressing `Enter` reopens the selected task into Todo.
 
 The quote list is a text file in the source tree, one quote per line, built
 into the binary with `@embedFile`. Use only public-domain quotes. Pick the line
@@ -136,6 +138,9 @@ keys):
 | `t` | Edit the focus and break durations in minutes |
 | `h` | Open History |
 | `q`, `Ctrl-C` | Quit |
+
+`a` adds a task to Todo; if there is no Current task, the new task becomes
+Current.
 
 Letter shortcuts work in either case, so Shift and Caps Lock don't matter.
 Typing a title or note keeps the case you type.
