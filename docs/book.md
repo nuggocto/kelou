@@ -32,3 +32,33 @@ that saved value. Because the deadline is a wall-clock timestamp, time spent
 suspended or powered off still counts, no background daemon is needed, and the
 TUI and Waybar watcher agree on the remaining time by reading the same record
 and running the same formatting function.
+
+## Storage
+
+`src/sqlite.zig` holds hand-written `extern "c"` declarations for the 17
+SQLite functions Kelou calls, linked against the system `libsqlite3`. Keeping
+the declarations in one file avoids fetching `translate-c` for offline Arch and
+Nix builds, and the adapter tests call every declared function to catch ABI
+mismatches.
+
+`src/store.zig` manages schema version 1 in two tables: `tasks` (id and byte-
+bounded UTF-8 title) and a single-row `state` table (`CHECK (id = 1)`) storing
+`current_task_id`, the timer columns, and focus/rest minute preferences. Table
+`CHECK` constraints enforce valid timer shapes directly in SQLite (idle clears
+all timer fields; running needs phase, deadline, and interval; paused needs
+`remaining_ms` between `1` and `interval_ms`; a focus timer requires a Current
+task). On read, `Store.load` still validates every column and returns
+`error.CorruptState` instead of asserting on disk data.
+
+Kelou uses rollback-journal mode (`PRAGMA journal_mode = DELETE`) instead of
+WAL so `kelou status` can open the database strictly `SQLITE_OPEN_READONLY`
+without failing when no WAL `-shm` file exists. Every write runs inside
+`BEGIN IMMEDIATE` and decides transitions from state read inside that
+transaction; in rollback mode, two deferred transactions that read and then
+upgrade to a write would collide with an immediate `SQLITE_BUSY` deadlock
+without invoking `busy_timeout`.
+
+Only `OpenMode.create` (the TUI on startup) creates the file and runs
+`PRAGMA user_version` migrations. `read_only` and `read_write` commands never
+create or migrate the database, returning `error.SchemaTooOld` or
+`error.SchemaTooNew` when `user_version` does not match the binary.
