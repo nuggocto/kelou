@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Marking a task done records when it finished; notes are stored per task.
 - The TUI sets its terminal window title to `Kelou` so compositors and scripts
   can find an open window.
 - `kelou open` focuses an existing `Kelou` window on Hyprland, or launches the

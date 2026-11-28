@@ -376,7 +376,7 @@ pub fn run(
 ) !void {
     try std.Io.Dir.cwd().createDirPath(io, dir_path);
 
-    var db = try store.Store.open(db_path, .create, .{});
+    var db = try store.Store.open(db_path, .create, .{ .clock = clock.Clock.system(&io) });
     defer db.close();
 
     var app = try AppState.init(io, allocator, &db);

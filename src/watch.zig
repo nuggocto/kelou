@@ -289,7 +289,7 @@ const SimPlatform = struct {
 };
 
 fn createRunningDb(db_path: [:0]const u8, title: []const u8, start_ms: i64) !void {
-    var db = try store.Store.open(db_path, .create, .{});
+    var db = try store.Store.open(db_path, .create, .{ .clock = clock.Clock.fixed(&start_ms) });
     defer db.close();
     _ = try db.createCurrentTask(title, clock.Clock.fixed(&start_ms));
     _ = try db.apply(.start_focus, clock.Clock.fixed(&start_ms));
@@ -406,7 +406,7 @@ test "watcher: delete -> idle, replace -> new content, newer schema -> error" {
             const c: *@This() = @ptrCast(@alignCast(ptr));
             var raw = try sqlite.Db.open(c.db_path, .read_write);
             defer raw.close();
-            try raw.exec("PRAGMA user_version = 2;");
+            try raw.exec("PRAGMA user_version = 99;");
         }
     };
     var ctx: Ctx = .{ .dir = tmp.dir, .db_path = db_path, .alt_path = alt_path, .ms = start_ms };
