@@ -165,7 +165,8 @@ const TzGuard = struct {
             guard.saved_buf[slice.len] = 0;
             guard.saved_len = slice.len;
         }
-        std.debug.assert(setenv("TZ", tz.ptr, 1) == 0);
+        const rc = setenv("TZ", tz.ptr, 1);
+        std.debug.assert(rc == 0);
         refreshTimezone();
         return guard;
     }
@@ -173,9 +174,11 @@ const TzGuard = struct {
     fn restore(self: *const TzGuard) void {
         if (self.saved_len) |len| {
             const prev: [:0]const u8 = self.saved_buf[0..len :0];
-            std.debug.assert(setenv("TZ", prev.ptr, 1) == 0);
+            const rc = setenv("TZ", prev.ptr, 1);
+            std.debug.assert(rc == 0);
         } else {
-            std.debug.assert(unsetenv("TZ") == 0);
+            const rc = unsetenv("TZ");
+            std.debug.assert(rc == 0);
         }
         refreshTimezone();
     }
