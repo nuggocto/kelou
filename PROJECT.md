@@ -2,7 +2,7 @@
 tags: [zig, project, kelou, pomodoro, terminal, sqlite, linux, waybar, omarchy]
 created: 2026-11-20
 updated: 2026-11-28
-status: planning
+status: active
 license: Apache-2.0
 domain: kelou.org
 ---
@@ -17,7 +17,7 @@ remaining on whichever workspace you're using.
 a heron beside a brass water bowl, a single drop hanging from its beak.
 The executable is `kelou`.
 
-**Type:** personal daily tool, Linux first. Planning only; no implementation yet.
+**Type:** personal daily tool, Linux first. Current build: `0.0.1`.
 
 **First build:** `0.0.1`. Start a timer, close the TUI, switch workspaces and
 watch the same timer count down beside the clock.
