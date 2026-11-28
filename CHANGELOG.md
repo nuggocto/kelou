@@ -4,11 +4,10 @@
 
 - The TUI sets its terminal window title to `Kelou` so compositors and scripts
   can find an open window.
-- `contrib/kelou-open` focuses an existing `Kelou` window on Hyprland, or
-  launches `kelou` with `xdg-terminal-exec` or `$TERMINAL`.
-- `zig build` now installs `kelou-open` alongside `kelou`, so
-  `zig build -Doptimize=safe --prefix ~/.local` (or `mise run install`) sets up
-  both in one command.
+- `kelou open` focuses an existing `Kelou` window on Hyprland, or launches the
+  running `kelou` binary with `xdg-terminal-exec` or `$TERMINAL`.
+- `zig build -Doptimize=safe --prefix ~/.local` (or `mise run install`) builds
+  and installs `kelou` in one command.
 - Non-debug `kelou` executables strip debug info by default to keep the binary
   small while retaining runtime safety checks (`-Dstrip=false` keeps debug info).
 

@@ -18,13 +18,12 @@ kelou
 With [mise](https://mise.jdx.dev/) (installs the pinned Zig 0.17.1 toolchain;
 still needs system SQLite): run `mise install && mise run install`.
 
-This installs both `kelou` and `kelou-open` into `~/.local/bin`, which must be
-on your `PATH`. The first build downloads its Zig dependencies (internet needed
-once).
+This installs `kelou` into `~/.local/bin`, which must be on your `PATH`. The
+first build downloads its Zig dependencies (internet needed once).
 
 To update later, run `git pull` and repeat the same build command. To
-uninstall, remove `~/.local/bin/kelou` and `~/.local/bin/kelou-open` (and the
-database below if you want a clean slate).
+uninstall, remove `~/.local/bin/kelou` (and the database below if you want a
+clean slate).
 
 ### Keys
 
@@ -63,18 +62,18 @@ Then define the module in your Waybar config:
   "escape": true,
   "max-length": 48,
   "restart-interval": 5,
-  "on-click": "kelou-open",
+  "on-click": "kelou open",
   "on-click-right": "kelou toggle"
 }
 ```
 
-`kelou-open` focuses an existing `Kelou` window on Hyprland, or opens `kelou`
-through `xdg-terminal-exec` (falling back to `$TERMINAL -e kelou`).
+`kelou open` focuses an existing `Kelou` window on Hyprland, or opens `kelou`
+through `xdg-terminal-exec` (falling back to `$TERMINAL -e <kelou>`).
 
-Waybar must be able to find `kelou` and `kelou-open` on its `PATH`. When Waybar
-runs as a systemd user service (for example under `uwsm`), `~/.local/bin` may
-be missing from its `PATH`, so use full paths such as
-`/home/<user>/.local/bin/kelou` in `exec`, `on-click`, and `on-click-right`.
+Waybar must be able to find `kelou` on its `PATH`. When Waybar runs as a
+systemd user service (for example under `uwsm`), `~/.local/bin` may be missing
+from its `PATH`, so use the full path `/home/<user>/.local/bin/kelou` in
+`exec`, `on-click`, and `on-click-right`.
 
 On Omarchy, you can set `"on-click": "omarchy-launch-or-focus-tui kelou"`
 instead.

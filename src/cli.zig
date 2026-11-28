@@ -6,6 +6,7 @@ pub const Command = union(enum) {
     status,
     status_watch,
     toggle,
+    open,
 };
 
 pub const ParseError = error{
@@ -22,6 +23,7 @@ pub const usage =
     \\  kelou --version
     \\  kelou status [--waybar --watch]
     \\  kelou toggle
+    \\  kelou open
     \\
 ;
 
@@ -39,6 +41,11 @@ pub fn parse(args: []const []const u8) ParseError!Command {
     if (std.mem.eql(u8, head, "toggle")) {
         if (args.len != 1) return error.InvalidArguments;
         return .toggle;
+    }
+
+    if (std.mem.eql(u8, head, "open")) {
+        if (args.len != 1) return error.InvalidArguments;
+        return .open;
     }
 
     if (std.mem.eql(u8, head, "status")) {
@@ -71,6 +78,7 @@ test "parse accepts every valid invocation" {
         try parse(&.{ "status", "--watch", "--waybar" }),
     );
     try std.testing.expectEqual(Command.toggle, try parse(&.{"toggle"}));
+    try std.testing.expectEqual(Command.open, try parse(&.{"open"}));
 }
 
 test "parse rejects unknown commands" {
@@ -100,6 +108,7 @@ test "parse rejects incomplete or duplicate status flags" {
 test "parse rejects extra arguments" {
     try std.testing.expectError(error.InvalidArguments, parse(&.{ "--version", "extra" }));
     try std.testing.expectError(error.InvalidArguments, parse(&.{ "toggle", "extra" }));
+    try std.testing.expectError(error.InvalidArguments, parse(&.{ "open", "extra" }));
     try std.testing.expectError(error.InvalidArguments, parse(&.{ "status", "extra" }));
     try std.testing.expectError(
         error.InvalidArguments,

@@ -46,6 +46,3 @@ jobs:
 
       - name: Build release binary
         run: mise run release
-
-      - name: Lint contrib/kelou-open
-        run: shellcheck contrib/kelou-open
