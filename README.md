@@ -111,5 +111,6 @@ Finish the small thing first.
 ### Data
 
 Kelou stores its database at `$XDG_DATA_HOME/kelou/kelou.db` (default
-`~/.local/share/kelou/kelou.db`). It creates the file on first launch. Delete
-that file to reset Kelou.
+`~/.local/share/kelou/kelou.db`). It creates the file on first launch.
+Upgrading from `0.0.1` updates the database automatically the first time you
+open Kelou. Delete that file to reset Kelou.
