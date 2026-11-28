@@ -1,0 +1,439 @@
+---
+tags: [zig, project, kelou, pomodoro, terminal, sqlite, linux, waybar, omarchy]
+created: 2026-11-20
+updated: 2026-11-28
+status: planning
+license: Apache-2.0
+domain: kelou.org
+---
+
+# Kelou (刻漏)
+
+A local Pomodoro timer in Zig. Pick one task in the terminal, jot down where
+to start, then leave the terminal behind. Waybar shows the task and the time
+remaining on whichever workspace you're using.
+
+*Kèlòu* (刻漏) is a historical Chinese word for a water clock. The mascot is
+a heron beside a brass water bowl, a single drop hanging from its beak.
+The executable is `kelou`.
+
+**Type:** personal daily tool, Linux first. Planning only; no implementation yet.
+
+**First build:** `0.0.1`. Start a timer, close the TUI, switch workspaces and
+watch the same timer count down beside the clock.
+
+**Release:** `0.1.0` on GitHub, with a README, tagged source, an Arch
+`PKGBUILD` and a Nix flake.
+
+## First useful day
+
+```text
+Current       Fix keyboard navigation                 Focus  18:42
+Last note     Next: check Tab on an empty list.
+
+Todo          Write the import example
+              Reply to the packaging issue
+
+Done today    Reproduce the empty-list bug
+
+              "One thing at a time."                  Quote of the day
+```
+
+1. Open `kelou`. Yesterday's unfinished task and last note are still
+   there. No morning reset or planning form.
+2. Select a task and press Space. Focus defaults to 25 minutes; breaks to 5.
+   Change either duration in the TUI. The new defaults apply to the next
+   interval and are remembered tomorrow.
+3. Close the TUI and switch to the editor on another workspace. The bar
+   still reads `18:42 · Fix keyboard navigation` and keeps counting down.
+   Right-click to pause for an interruption; right-click again to resume.
+4. At zero, the bar reads `Time's up · Fix keyboard navigation`. Finishing
+   an interval does not finish the task. Start a break, start another focus
+   interval, or leave the timer stopped.
+5. Before leaving, add a note about the next step. If the work is finished,
+   mark it done instead. Tomorrow it will be in History, with its notes.
+
+## Tasks, notes and history
+
+The main screen has **Todo**, **Current** and **Done today**. There can be
+many unfinished tasks, but only one Current task. Selecting a new one returns
+the previous one to Todo with its notes intact. Switching tasks during a focus
+interval requires ending that interval first, so the label on an active timer
+can't silently move to another task.
+
+Task titles are one line of valid UTF-8, 1 to 256 bytes after trimming outer
+whitespace. Kelou rejects empty titles, ASCII control bytes (`< 0x20`, `0x7f`),
+and Unicode line or paragraph separators (`U+2028`, `U+2029`). The TUI edits
+titles in place and refuses anything invalid or longer than 256 bytes.
+
+Notes belong to a task. Add, edit or delete individual notes; show the latest
+one beneath Current and the full list in the task view. Notes can span several
+lines, so the TUI opens them in `$VISUAL`, then `$EDITOR`, then `vi`, and
+restores the screen when the editor exits. A note holds at most 4 KiB. If an
+edit comes back longer, the TUI keeps the previous text, shows an error, and
+leaves the temporary file in place so nothing typed is lost. Deleting a task
+deletes its notes.
+
+Marking a task done ends its focus interval and records its completion time.
+Done today is a view of tasks completed on the local calendar date. Nothing
+gets deleted at midnight. History includes older completions and can reopen a
+task into Todo.
+
+The quote list is a text file in the source tree, one quote per line, built
+into the binary with `@embedFile`. Use only public-domain quotes. Pick the line
+with the local day number modulo the number of usable lines. The local day
+number is the count of days from 1970-01-01 to today's *local* date, computed
+from the year, month and day that `localtime_r` returns. Unix seconds divided
+by 86400 gives the UTC date and is wrong here. The quote stays put across
+restarts and advances at local midnight. An open TUI wakes at the next local
+midnight to change the quote and Done today. It finds that moment with
+`mktime` on tomorrow's 00:00, not by adding 24 hours, because DST days last
+23 or 25 hours.
+
+A personal `$XDG_CONFIG_HOME/kelou/quotes.txt` (default
+`~/.config/kelou/quotes.txt`) replaces the built-in list. A usable line is
+valid UTF-8, non-empty after trimming whitespace and at most 512 bytes.
+Kelou skips other lines. If the file is over 64 KiB or has no usable lines,
+Kelou uses the built-in list and the TUI shows a one-line warning with the
+reason.
+
+## One timer, two views
+
+| Command | Use |
+| --- | --- |
+| `kelou` | Open the TUI to manage tasks, notes, durations and the timer. |
+| `kelou status` | Print the current task and timer once, for a shell or another bar. |
+| `kelou status --waybar --watch` | Stream one line of Waybar JSON whenever the displayed state changes. |
+| `kelou toggle` | Pause or resume the active interval. Do nothing when idle or expired. |
+
+`kelou status` prints the same text as the Waybar `text` field followed by a
+newline, and prints nothing when idle. It exits 0, or 1 with a message on
+stderr when it can't read the database. `kelou toggle` exits 0 when it
+changes the timer and also when it has nothing to do: idle, expired, or no
+database yet. It exits 1 with a message if the database stays busy past the
+timeout or has a schema it doesn't support. The watcher never exits because
+of a database error (see below).
+
+### TUI controls
+
+Default single-key bindings in the main view (vim navigation alongside arrow
+keys):
+
+| Key | Action |
+| --- | --- |
+| `j` / `k`, `Up` / `Down` | Move selection |
+| `Enter` | Make selected task Current (or reopen from History) |
+| `Space` | Start focus when idle or expired; pause or resume while active |
+| `b` | Start a break |
+| `s` | Stop the active timer |
+| `d` | Mark the selected task done |
+| `a` | Add a task |
+| `e` | Edit the selected task's title in place |
+| `x` | Delete the selected task |
+| `n` | View and edit notes for the selected task |
+| `f` / `B` | Edit focus or break duration in minutes |
+| `h` | Open History |
+| `q`, `Ctrl-C` | Quit |
+
+### Storage
+
+Use system SQLite through its C interface, with the `extern fn` declarations
+written by hand in one adapter module. Kelou calls about 15 SQLite functions,
+and hand-written declarations avoid fetching the `translate-c` package.
+Zig 0.17.1 no longer has `@cImport`. See
+`docs/decisions/0001-hand-written-sqlite-bindings.md`.
+
+Both views read the same file: `$XDG_DATA_HOME/kelou/kelou.db`, defaulting to
+`~/.local/share/kelou/kelou.db`. The TUI creates it on first launch.
+`kelou status` and `kelou toggle` never create it. Store tasks and completion
+times, task notes, duration preferences and one timer record.
+
+Every connection sets `PRAGMA busy_timeout=2000` and `PRAGMA foreign_keys=ON`.
+Use rollback-journal mode, so `kelou status` can open the file strictly
+`SQLITE_OPEN_READONLY` without failing on missing WAL `-shm` files. Every
+write runs in `BEGIN IMMEDIATE`. In rollback mode, two deferred transactions
+that each read and then write can collide: SQLite fails one with
+`SQLITE_BUSY` straight away, without calling the busy handler, to avoid a
+deadlock. A TUI action and a right-click `kelou toggle` at the same moment
+would hit exactly that. Inside the transaction, read the current task and
+timer, decide the transition, write it and commit. Never decide from the
+TUI's cached copy.
+
+Track the schema with `PRAGMA user_version`, starting at 1 in `0.0.1`. Keep
+schema version 1 minimal (Current task, duration preferences, and timer state)
+so adding Todo, notes, and completion history bumps `user_version` to 2 and
+exercises the migration path on real data. The TUI migrates an older database
+in one transaction when it opens. `kelou status` and `kelou toggle` never
+migrate. If the schema is older, they report "open kelou to upgrade the
+database". If it's newer, they report that this binary is out of date. A Waybar
+watcher left running after a package upgrade hits the second case and recovers
+when Waybar restarts.
+
+### The watcher
+
+`kelou status --waybar --watch` keeps one read-only connection open, because
+`PRAGMA data_version` only reports changes made by other connections on that
+same connection. Each read is a short transaction. The watcher never holds a
+read lock between wake-ups, so writers don't wait on it.
+
+- Before the database file exists, it emits `idle` and checks the path with
+  `stat()` once a second. That picks up the first session without a Waybar
+  restart.
+- Once the file exists, it opens it and watches the database's directory with
+  `inotify`. Any event on `kelou.db` or `kelou.db-journal` triggers a
+  `PRAGMA data_version` check. Rollback mode creates and deletes the journal
+  on every write, so a right-click pause shows up at once.
+- While a timer runs, it also wakes on a tick aligned to the wall-clock
+  second. Paused, expired and idle timers need no tick.
+- On transient errors (`SQLITE_BUSY` or `SQLITE_READONLY_ROLLBACK`, a hot
+  journal left by a crashed writer that only a writer can roll back), it keeps
+  its last output and retries a second later.
+- If `kelou.db` is unlinked or moved away after opening (`IN_DELETE`,
+  `IN_MOVED_FROM`, or `ENOENT` on retry), it closes the SQLite handle so it
+  doesn't stay pinned to the old inode, emits `idle`, and returns to polling
+  with `stat()` until a file appears again.
+- On persistent errors (unsupported `user_version`, corrupt database, or
+  unreadable permissions), it emits the `["error"]` payload with a short reason
+  and retries once a second so it recovers when the issue clears.
+
+The open TUI also watches the database directory and checks
+`PRAGMA data_version` so external `kelou toggle` writes appear at once even
+while paused or idle.
+
+### Time
+
+The timer record is one of three shapes:
+
+- Idle.
+- Running: the phase (focus or break), the deadline and the interval's
+  duration.
+- Paused: the phase, the remaining time and the interval's duration.
+
+Store times as UTC Unix epoch milliseconds in `i64`, which survives suspend
+and reboot. Whole seconds would lose up to a second on every pause. The
+interval's own duration has to be in the record. Durations can change in the
+TUI while an interval runs, and the change applies only to the next interval.
+
+Remaining time is `deadline - now`, clamped to `[0, interval duration]` in
+case NTP moves the clock backwards. Pause replaces the deadline with the
+remaining time; resume computes a new deadline from it. Render the countdown
+from the deadline instead of writing a decrement to SQLite every second. Sleep
+counts as elapsed time. If both views were closed when the timer expired,
+reopening either shows `Time's up`. No timer daemon or terminal left running
+is required.
+
+Both views format remaining time with the same function from the shared core.
+It rounds up to whole seconds, so a new 25-minute interval shows `25:00` and
+`00:00` never appears: the next display is `Time's up`. Show `MM:SS` under an
+hour and `H:MM:SS` from an hour up. Focus and break durations each range from
+1 to 180 minutes.
+
+Local calendar days (for **Done today** and the daily quote) come from libc
+`localtime_r` and `mktime`. libc is linked anyway for SQLite.
+
+### Timer and task state transitions
+
+The table covers actions on the Current task. Marking another task done,
+deleting it or reopening it from History never touches the timer. So do
+adding a task, editing a title, changing notes and changing durations.
+
+`start_focus` is refused when there is no Current task, so every focus
+interval has a task. `FocusExpired` and `BreakExpired` are never stored. A
+running timer is expired once `now` reaches its deadline, and each action
+checks that inside its transaction.
+
+| State | `switch_task` | `mark_done` | `toggle` | `start_focus` | `start_break` | `stop` | `delete_task` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `Idle` | Switch Current | Mark done; clear Current | No-op | → `FocusRunning` | → `BreakRunning` | No-op | Delete; clear Current |
+| `FocusRunning` | Refused (stop focus first) | Stop timer; mark done; clear Current | → `FocusPaused` | No-op | Refused (stop focus first) | → `Idle` | Refused (stop focus first) |
+| `FocusPaused` | Refused (stop focus first) | Stop timer; mark done; clear Current | → `FocusRunning` | No-op | Refused (stop focus first) | → `Idle` | Refused (stop focus first) |
+| `FocusExpired` | Stop timer; switch Current | Stop timer; mark done; clear Current | No-op | → `FocusRunning` | → `BreakRunning` | → `Idle` | Stop timer; delete; clear Current |
+| `BreakRunning` | Switch Current (break continues) | Mark done; clear Current (break continues) | → `BreakPaused` | → `FocusRunning` | No-op | → `Idle` | Delete; clear Current (break continues) |
+| `BreakPaused` | Switch Current (break stays paused) | Mark done; clear Current (break stays paused) | → `BreakRunning` | → `FocusRunning` | No-op | → `Idle` | Delete; clear Current (break stays paused) |
+| `BreakExpired` | Stop timer; switch Current | Stop timer; mark done; clear Current | No-op | → `FocusRunning` | → `BreakRunning` | → `Idle` | Stop timer; delete; clear Current |
+
+## Rules the implementation must preserve
+
+- Only the user finishes a task or starts the next interval. Reaching the
+  deadline changes what the views display; it does not change the task or
+  start a break.
+- Both forms of `kelou status` are read-only. Before the first TUI launch,
+  they show idle without creating a database. The watcher can then pick up
+  the first session without a Waybar restart. A bar click that changes state
+  runs a separate command, `kelou toggle`, which never creates the database
+  either.
+- Both views calculate time remaining from the same saved deadline and format
+  it with the same function. A running timer counts time spent asleep; a
+  paused timer keeps its saved time even if every Kelou process exits.
+- A focus interval always has a Current task, and that task stays Current
+  until the interval stops.
+- Every state change is decided inside one `BEGIN IMMEDIATE` transaction,
+  from state read in that transaction.
+
+## Waybar and Omarchy
+
+Place `custom/kelou` beside `clock` in `modules-center`. Emit JSON with
+`text`, `tooltip` and `class`, so the user's theme controls the colours.
+Serialize it with `std.json.Stringify` as one line. Waybar's `"escape": true`
+only escapes Pango markup, and it can't repair invalid JSON.
+
+| State | `text` | `class` |
+| --- | --- | --- |
+| Idle | empty, so Waybar hides the module | `["idle"]` |
+| Focus running | `18:42 · Fix keyboard navigation` | `["focus", "running"]` |
+| Focus paused | `Paused · 18:42 · Fix keyboard navigation` | `["focus", "paused"]` |
+| Focus expired | `Time's up · Fix keyboard navigation` | `["focus", "expired"]` |
+| Break running | `Break · 04:12` | `["break", "running"]` |
+| Break paused | `Paused · Break · 04:12` | `["break", "paused"]` |
+| Break expired | `Break over` | `["break", "expired"]` |
+| Database error | `Kelou: ` and a short reason | `["error"]` |
+
+Waybar accepts `class` as an array of strings. Each state sets its phase and
+its status as two classes. One CSS rule such as `#custom-kelou.paused` styles
+both paused states, and `#custom-kelou.break.paused` targets one.
+
+The tooltip holds the full Current title, with its latest note on the next
+line. It's empty when there's no Current task. Waybar's man page says to
+separate tooltip lines with `\r`. Notes can span several lines, so check on a
+real Waybar whether a `\n` escape in the JSON string also works, and use
+whichever does.
+
+Kelou emits the full title and leaves truncation to Waybar's `max-length`,
+which counts characters, so it never splits UTF-8. The time comes first, so
+truncation only cuts the end of the title.
+
+Omarchy's [stock Waybar config](https://github.com/basecamp/omarchy/blob/master/config/waybar/config.jsonc)
+already uses its launch-or-focus helper for a TUI. The proposed module follows
+that pattern:
+
+```jsonc
+"custom/kelou": {
+  "exec": "kelou status --waybar --watch",
+  "return-type": "json",
+  "escape": true,
+  "max-length": 48,
+  "restart-interval": 5,
+  "on-click": "omarchy-launch-or-focus-tui kelou",
+  "on-click-right": "kelou toggle"
+}
+```
+
+Waybar doesn't restart an `exec` process that dies unless `restart-interval`
+is set. Kelou's watcher shouldn't die, but the setting brings it back if it
+does.
+
+On other Waybar setups, change the left-click command to the preferred
+terminal launcher, for example `foot -e kelou`. Ship the snippet as an
+example; the package should not overwrite anyone's bar layout. The TUI
+works on its own without Waybar or Omarchy.
+
+## Verification: wake up after the deadline
+
+After notes land in `0.0.2`, try this on a Linux desktop:
+
+1. Make `Fix keyboard navigation` Current. Add the note `Check Tab on an empty list.`
+   Start a two-minute focus interval.
+2. Close the TUI, stop Waybar and suspend the machine for at least three minutes.
+3. Wake the machine and start Waybar **before** opening the TUI. Expect
+   `Time's up · Fix keyboard navigation`, with the note in the tooltip.
+4. Open the TUI. The task should still be Current, the note unchanged, and
+   no break running. Start a break by hand and check that both views show it.
+
+## Roadmap
+
+| Phase | Deliverable | It counts when… |
+| --- | --- | --- |
+| 1. Timer across workspaces (`0.0.1`) | Zig 0.17.1 package, hand-written SQLite bindings, versioned schema, libvaxis TUI, Current task, editable focus/break durations, pause/resume and a Waybar watcher. | Close the TUI, restart the bar midway through focus, then reopen the TUI. Both agree on the task and deadline. |
+| 2. Daily workflow (`0.0.2`) | Todo, task notes, Done today, History and daily quotes. | A `0.0.1` database opens with its Current task and timer intact. Reopen yesterday's completed task with its notes intact. Midnight changes the quote and today's list without disturbing a running timer. |
+| 3. Linux release (`0.1.0`) | GitHub release, `PKGBUILD`, flake package and both Waybar examples. | Install the release on Arch and through Nix from the README's instructions; on Omarchy, open the TUI from the bar and pause from another workspace. |
+
+The first release is done when it can carry a real day's work without a
+second timer, a scratch file for the next step, or a terminal kept visible.
+
+## Zig technical constraints
+
+- Pin Zig 0.17.1 in `mise.toml` and as `minimum_zig_version` in
+  `build.zig.zon`; develop/test in `debug` and ship optimized `safe` binaries.
+- Run Zig through mise tasks defined in `mise.toml`, so every command uses the
+  pinned 0.17.1. A bare `zig` on Arch is the system package, which moves to
+  new versions, and `minimum_zig_version` only rejects compilers that are too
+  old. The tasks:
+
+  | Task | Runs |
+  | --- | --- |
+  | `mise run fetch` | `zig build --fetch` |
+  | `mise run fmt` | `zig fmt --check build.zig build.zig.zon src` |
+  | `mise run test` | `zig build test`, then `zig build test -Doptimize=safe` |
+  | `mise run build` | `zig build` |
+  | `mise run release` | `zig build -Doptimize=safe` |
+- Use `std.heap.SafeAllocator` in debug/test runs, `std.testing.allocator` in
+  unit tests and `std.heap.c_allocator` in release builds, since libc is
+  linked anyway. Every input has a fixed bound, so the watcher can use fixed
+  buffers and allocate nothing per tick.
+- Confine every SQLite C pointer to the adapter module. Link system
+  `libsqlite3` and libc. Define `SQLITE_TRANSIENT` by hand as the destructor
+  value `-1` and use it for bound slices. Pair `sqlite3_close` and
+  `sqlite3_finalize` with `defer`/`errdefer`.
+- Build the TUI on libvaxis. Its tagged releases (latest `v0.5.1`) target
+  Zig 0.13. Its `main` branch declares `minimum_zig_version = "0.17.0"`
+  (checked 2026-11-28), so pin a `main` commit by hash with
+  `zig fetch --save`. libvaxis pulls in `uucode` as a lazy dependency.
+  The TUI must restore the terminal on SIGHUP and SIGTERM (Omarchy closes the
+  terminal window) and handle resizes. See
+  `docs/decisions/0002-libvaxis-for-the-tui.md`.
+- Enforce the bounds above: `quotes.txt` at most 64 KiB, quote lines at most
+  512 bytes, task titles at most 256 bytes, notes at most 4 KiB, durations 1 to
+  180 minutes. Refuse input over a bound or fall back as described. Never
+  truncate silently.
+- Keep the core pure. Given the stored timer, the task state, an action and
+  `now`, it returns the new state or a refusal. The clock, local-time
+  conversion, the database and `inotify` sit behind small interfaces, so tests
+  can run the real core against a simulated clock and replay any seed.
+
+## Testing
+
+- Core: every cell of the transition table, remaining-time maths and rounding
+  with an injected clock (including a clock that jumps backwards), and local
+  day boundaries and the quote index under a fixed `TZ`. Tests set `TZ` and
+  call `tzset`, because `localtime_r` reads the environment.
+- Model test: seeded random sequences of actions and clock steps, checking
+  the invariants. There is only one Current task, a focus interval always has
+  a Current task, a paused timer's remaining time never changes, and remaining
+  time stays within `[0, interval duration]`. A failing seed must replay
+  exactly.
+- SQLite adapter: integration tests against a temporary `XDG_DATA_HOME`.
+  `kelou status` and `kelou toggle` create nothing before the first TUI
+  launch. A concurrent `kelou toggle` and TUI write both succeed or report
+  busy, and never leave a half-written state. An older schema migrates and a
+  newer one is refused.
+- Binaries: run the built `kelou status`, `kelou toggle` and the watcher
+  against a temporary data directory and check their output and exit codes.
+
+## Packaging
+
+- Zig is not backward compatible. If Arch's `zig` package moves past 0.17
+  before release, a `PKGBUILD` with `makedepends=(zig)` breaks. Download the
+  0.17.1 toolchain tarball in `source=()` instead. Pin it in the flake too,
+  through a pinned nixpkgs or zig-overlay.
+- Both builds must run offline. Fetch libvaxis and `uucode` at their pinned
+  hashes before the build step: as `PKGBUILD` sources, and as a generated
+  dependency lock in the flake.
+- Checking the Omarchy path needs an Omarchy install or VM.
+
+## Landing page: `kelou-site`
+
+`kelou-site` is the planned home for the website, separate from the Zig
+application. Build a single static page with Astro and host it on Cloudflare
+Pages, served at `kelou.org`.
+
+Open with "Close the terminal. Keep the timer." Show the heron
+beside a screenshot of one task in both the TUI and Waybar. The Download
+section links to the latest GitHub release and gives Arch and Nix install
+instructions. The Changelog lists dated releases, each linked to its GitHub tag.
+
+## Art brief: the heron at the water clock
+
+For the landing page, picture a heron bending its neck over a shallow brass
+bowl. A single drop hangs between its beak and the water. A small Waybar
+icon could use just the pointed bill and the drop in one colour, with the
+task and timer still readable beside it.
