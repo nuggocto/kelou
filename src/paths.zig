@@ -16,26 +16,24 @@ pub const Error = error{
 /// `$HOME/.local/share/kelou`) into `buf` as a NUL-terminated path.
 pub fn dataDir(buf: []u8, env: Env) Error![:0]const u8 {
     if (usableAbsolute(env.xdg_data_home)) |xdg| {
-        const base = trimTrailingSlashes(xdg);
-        return joinPath(buf, &.{ base, "/kelou" });
+        return joinPath(buf, &.{ trimTrailingSlashes(xdg), "/kelou" });
     }
 
     const home = usableAbsolute(env.home) orelse return error.NoHome;
-    const base = trimTrailingSlashes(home);
-    return joinPath(buf, &.{ base, "/.local/share/kelou" });
+    return joinPath(buf, &.{ trimTrailingSlashes(home), "/.local/share/kelou" });
 }
 
 /// Resolves the SQLite database path (`$XDG_DATA_HOME/kelou/kelou.db` or
 /// `$HOME/.local/share/kelou/kelou.db`) into `buf` as a NUL-terminated path.
 pub fn databasePath(buf: []u8, env: Env) Error![:0]const u8 {
-    if (usableAbsolute(env.xdg_data_home)) |xdg| {
-        const base = trimTrailingSlashes(xdg);
-        return joinPath(buf, &.{ base, "/kelou/kelou.db" });
-    }
+    const dir = try dataDir(buf, env);
+    const suffix = "/kelou.db";
+    if (dir.len + suffix.len + 1 > buf.len) return error.PathTooLong;
 
-    const home = usableAbsolute(env.home) orelse return error.NoHome;
-    const base = trimTrailingSlashes(home);
-    return joinPath(buf, &.{ base, "/.local/share/kelou/kelou.db" });
+    @memcpy(buf[dir.len..][0..suffix.len], suffix);
+    const total = dir.len + suffix.len;
+    buf[total] = 0;
+    return buf[0..total :0];
 }
 
 fn usableAbsolute(value: ?[]const u8) ?[]const u8 {

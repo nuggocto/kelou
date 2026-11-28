@@ -10,6 +10,7 @@ pub const paths = @import("paths.zig");
 pub const sqlite = @import("sqlite.zig");
 pub const store = @import("store.zig");
 pub const task = @import("task.zig");
+pub const test_support = @import("test_support.zig");
 pub const timer = @import("timer.zig");
 pub const transition = @import("transition.zig");
 pub const bar = @import("bar.zig");
@@ -51,18 +52,33 @@ pub fn main(init: std.process.Init) !u8 {
             try printVersion(init.io);
             return 0;
         },
+        .status => return runDbCommand(init.io, init.environ_map, .status),
+        .toggle => return runDbCommand(init.io, init.environ_map, .toggle),
+        .status_watch => {
+            try writeStderr(init.io, "kelou: not implemented yet\n");
+            return 1;
+        },
+    }
+}
+
+fn runDbCommand(
+    io: std.Io,
+    environ_map: *const std.process.Environ.Map,
+    kind: enum { status, toggle },
+) u8 {
+    var path_buf: [paths.max_path_bytes]u8 = undefined;
+    const db_path = resolveDbPath(io, environ_map, &path_buf) orelse return 1;
+    const now_ms = clock.nowMs(io);
+
+    var stderr_buf: [512]u8 = undefined;
+    var stderr_writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &stderr_buf);
+
+    return switch (kind) {
         .status => {
-            var path_buf: [paths.max_path_bytes]u8 = undefined;
-            const db_path = resolveDbPath(init.io, init.environ_map, &path_buf) orelse return 1;
-            const now_ms = clock.nowMs(init.io);
-
             var stdout_buf: [512]u8 = undefined;
-            var stderr_buf: [512]u8 = undefined;
-            var stdout_writer: std.Io.File.Writer = .initStreaming(.stdout(), init.io, &stdout_buf);
-            var stderr_writer: std.Io.File.Writer = .initStreaming(.stderr(), init.io, &stderr_buf);
-
+            var stdout_writer: std.Io.File.Writer = .initStreaming(.stdout(), io, &stdout_buf);
             return commands.status(
-                init.io,
+                io,
                 db_path,
                 now_ms,
                 .{},
@@ -70,27 +86,14 @@ pub fn main(init: std.process.Init) !u8 {
                 &stderr_writer.interface,
             );
         },
-        .toggle => {
-            var path_buf: [paths.max_path_bytes]u8 = undefined;
-            const db_path = resolveDbPath(init.io, init.environ_map, &path_buf) orelse return 1;
-            const now_ms = clock.nowMs(init.io);
-
-            var stderr_buf: [512]u8 = undefined;
-            var stderr_writer: std.Io.File.Writer = .initStreaming(.stderr(), init.io, &stderr_buf);
-
-            return commands.toggle(
-                init.io,
-                db_path,
-                now_ms,
-                .{},
-                &stderr_writer.interface,
-            );
-        },
-        .status_watch => {
-            try writeStderr(init.io, "kelou: not implemented yet\n");
-            return 1;
-        },
-    }
+        .toggle => commands.toggle(
+            io,
+            db_path,
+            now_ms,
+            .{},
+            &stderr_writer.interface,
+        ),
+    };
 }
 
 fn resolveDbPath(

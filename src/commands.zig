@@ -2,10 +2,12 @@ const std = @import("std");
 const bar = @import("bar.zig");
 const store = @import("store.zig");
 const task = @import("task.zig");
+const test_support = @import("test_support.zig");
 const timer_mod = @import("timer.zig");
 
 const OpenOptions = store.OpenOptions;
 const Store = store.Store;
+const CommandError = store.Error || std.Io.Dir.AccessError;
 
 const FilePresence = enum {
     present,
@@ -89,7 +91,7 @@ fn writeLine(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void 
     try writer.flush();
 }
 
-fn writeDbError(stderr: *std.Io.Writer, db_path: []const u8, err: anyerror) void {
+fn writeDbError(stderr: *std.Io.Writer, db_path: []const u8, err: CommandError) void {
     const write_res = switch (err) {
         error.SchemaTooOld => stderr.writeAll(
             "kelou: open kelou to upgrade the database\n",
@@ -109,40 +111,15 @@ fn writeDbError(stderr: *std.Io.Writer, db_path: []const u8, err: anyerror) void
             .{ db_path, @errorName(err) },
         ),
     };
-    if (write_res) |_| {
-        stderr.flush() catch {};
-    } else |_| {}
-}
-
-fn testDbPath(
-    allocator: std.mem.Allocator,
-    tmp: *std.testing.TmpDir,
-    name: []const u8,
-) ![:0]u8 {
-    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir_len = try tmp.dir.realPath(std.testing.io, &dir_buf);
-    return std.fmt.allocPrintSentinel(
-        allocator,
-        "{s}/{s}",
-        .{ dir_buf[0..dir_len], name },
-        0,
-    );
-}
-
-fn countDirEntries(dir: std.Io.Dir) !usize {
-    var iter = dir.iterate();
-    var count: usize = 0;
-    while (try iter.next(std.testing.io)) |_| {
-        count += 1;
-    }
-    return count;
+    write_res catch return;
+    stderr.flush() catch {};
 }
 
 test "status and toggle on missing file exit 0, print nothing, and create nothing" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
 
-    const path = try testDbPath(std.testing.allocator, &tmp, "kelou.db");
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
     defer std.testing.allocator.free(path);
 
     const now_ms: i64 = 1_700_000_000_000;
@@ -164,14 +141,14 @@ test "status and toggle on missing file exit 0, print nothing, and create nothin
         toggle(std.testing.io, path, now_ms, .{}, &err),
     );
     try std.testing.expectEqualStrings("", err.buffered());
-    try std.testing.expectEqual(@as(usize, 0), try countDirEntries(tmp.dir));
+    try std.testing.expectEqual(@as(usize, 0), try test_support.countDirEntries(tmp.dir));
 }
 
 test "status and toggle follow running, paused, resumed, and expired states" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const path = try testDbPath(std.testing.allocator, &tmp, "kelou.db");
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
     defer std.testing.allocator.free(path);
 
     const now_ms: i64 = 1_700_000_500_000;
@@ -274,7 +251,7 @@ test "status and toggle report SchemaTooNew and Busy errors with exit 1" {
     const now_ms: i64 = 1_700_000_000_000;
 
     // SchemaTooNew
-    const future_path = try testDbPath(std.testing.allocator, &tmp, "future.db");
+    const future_path = try test_support.dbPath(std.testing.allocator, &tmp, "future.db");
     defer std.testing.allocator.free(future_path);
     {
         var db = try Store.open(future_path, .create, .{});
@@ -306,7 +283,7 @@ test "status and toggle report SchemaTooNew and Busy errors with exit 1" {
     }
 
     // Busy lock
-    const busy_path = try testDbPath(std.testing.allocator, &tmp, "busy.db");
+    const busy_path = try test_support.dbPath(std.testing.allocator, &tmp, "busy.db");
     defer std.testing.allocator.free(busy_path);
 
     var locker = try Store.open(busy_path, .create, .{ .busy_timeout_ms = 50 });

@@ -3,6 +3,7 @@ const kelou = @import("kelou");
 const test_options = @import("test_options");
 
 const Store = kelou.store.Store;
+const test_support = kelou.test_support;
 
 fn runKelou(
     allocator: std.mem.Allocator,
@@ -27,21 +28,6 @@ fn runKelou(
     });
 }
 
-fn tempDirAbsPath(allocator: std.mem.Allocator, tmp: *std.testing.TmpDir) ![]u8 {
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const len = try tmp.dir.realPath(std.testing.io, &buf);
-    return allocator.dupe(u8, buf[0..len]);
-}
-
-fn countDirEntries(dir: std.Io.Dir) !usize {
-    var iter = dir.iterate();
-    var count: usize = 0;
-    while (try iter.next(std.testing.io)) |_| {
-        count += 1;
-    }
-    return count;
-}
-
 fn isMmSs(s: []const u8) bool {
     if (s.len != 5) return false;
     return std.ascii.isDigit(s[0]) and
@@ -56,7 +42,7 @@ test "kelou status and toggle before any database exit 0 and create nothing" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
 
-    const data_home = try tempDirAbsPath(allocator, &tmp);
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
     defer allocator.free(data_home);
 
     {
@@ -79,7 +65,7 @@ test "kelou status and toggle before any database exit 0 and create nothing" {
         try std.testing.expectEqualStrings("", res.stderr);
     }
 
-    try std.testing.expectEqual(@as(usize, 0), try countDirEntries(tmp.dir));
+    try std.testing.expectEqual(@as(usize, 0), try test_support.countDirEntries(tmp.dir));
 }
 
 test "kelou status and toggle report running and paused focus interval" {
@@ -87,7 +73,7 @@ test "kelou status and toggle report running and paused focus interval" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const data_home = try tempDirAbsPath(allocator, &tmp);
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
     defer allocator.free(data_home);
 
     try tmp.dir.createDir(std.testing.io, "kelou", .default_dir);
@@ -153,7 +139,7 @@ test "kelou bogus prints usage and exits 2" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const data_home = try tempDirAbsPath(allocator, &tmp);
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
     defer allocator.free(data_home);
 
     const res = try runKelou(allocator, data_home, &.{"bogus"});
