@@ -16,7 +16,9 @@ mise run test
 runs the test suite in both `debug` and `safe` optimize modes. Use
 `mise run release` to build a stripped `safe` binary (`-Dstrip=false` keeps
 debug info), `mise run install` to install both programs into `~/.local/bin`,
-and `mise run fmt` to check formatting.
+and `mise run fmt` to check formatting. GitHub Actions runs formatting, the
+debug and safe test suites, and the release build on every pull request and
+push to `shrek`.
 
 ## Timer core
 

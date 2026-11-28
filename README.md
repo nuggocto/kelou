@@ -1,5 +1,7 @@
 # Kelou (刻漏)
 
+[![CI](https://github.com/nuggocto/kelou/actions/workflows/ci.yml/badge.svg?branch=shrek)](https://github.com/nuggocto/kelou/actions/workflows/ci.yml)
+
 A local Pomodoro timer. Pick one task in the terminal, jot down where
 to start, then leave the terminal behind. Waybar shows the task and the time
 remaining on whichever workspace you're using.
