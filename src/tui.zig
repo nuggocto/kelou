@@ -34,6 +34,7 @@ const Mode = enum {
     confirm_delete,
     notes,
     confirm_delete_note,
+    history,
 };
 
 const DurationField = enum {
@@ -132,6 +133,7 @@ const AppState = struct {
     db: *store.Store,
     list_arena: std.heap.ArenaAllocator,
     notes_arena: std.heap.ArenaAllocator,
+    history_arena: std.heap.ArenaAllocator,
     last_data_version: i64 = 0,
     last_day_number: i64 = 0,
     title_buf: [task.max_title_bytes]u8 = undefined,
@@ -152,6 +154,10 @@ const AppState = struct {
     note_index: usize = 0,
     note_scroll: usize = 0,
     confirm_delete_note_id: ?store.NoteId = null,
+    history_rows: []store.TaskRow = &.{},
+    history_groups: []view.HistoryGroup = &.{},
+    history_index: usize = 0,
+    history_scroll: usize = 0,
     dyn_msg_buf: [std.fs.max_path_bytes + 64]u8 = undefined,
     dyn_msg_len: usize = 0,
     message: ?[]const u8 = null,
@@ -171,6 +177,7 @@ const AppState = struct {
             .db = db,
             .list_arena = std.heap.ArenaAllocator.init(allocator),
             .notes_arena = std.heap.ArenaAllocator.init(allocator),
+            .history_arena = std.heap.ArenaAllocator.init(allocator),
             .title_input = vaxis.widgets.TextInput.init(allocator),
             .focus_input = vaxis.widgets.TextInput.init(allocator),
             .rest_input = vaxis.widgets.TextInput.init(allocator),
@@ -183,6 +190,7 @@ const AppState = struct {
     fn deinit(self: *AppState) void {
         self.list_arena.deinit();
         self.notes_arena.deinit();
+        self.history_arena.deinit();
         self.title_input.deinit();
         self.focus_input.deinit();
         self.rest_input.deinit();
@@ -272,6 +280,43 @@ const AppState = struct {
 
         if (self.mode == .notes or self.mode == .confirm_delete_note) {
             try self.reloadNotes();
+        } else if (self.mode == .history) {
+            try self.reloadHistory();
+        }
+    }
+
+    fn reloadHistory(self: *AppState) !void {
+        const now_ms = clock.nowMs(self.io);
+        const day_start = @max(@as(i64, 0), localtime.LocalTime.system.dayStartMs(now_ms));
+        const today_year = localtime.civilFromDays(
+            localtime.LocalTime.system.dayNumber(now_ms),
+        ).year;
+
+        self.history_rows = &.{};
+        self.history_groups = &.{};
+        _ = self.history_arena.reset(.retain_capacity);
+        const arena_alloc = self.history_arena.allocator();
+
+        const rows = try self.db.listCompletedBetween(
+            arena_alloc,
+            0,
+            day_start,
+            view.max_history_items,
+        );
+        const groups = try view.groupHistoryByDay(
+            arena_alloc,
+            rows,
+            localtime.LocalTime.system,
+            today_year,
+        );
+
+        self.history_rows = rows;
+        self.history_groups = groups;
+        if (self.history_rows.len == 0) {
+            self.history_index = 0;
+            self.history_scroll = 0;
+        } else if (self.history_index >= self.history_rows.len) {
+            self.history_index = self.history_rows.len - 1;
         }
     }
 
@@ -356,6 +401,7 @@ const AppState = struct {
             .confirm_delete => self.handleConfirmDeleteKey(key),
             .notes => self.handleNotesKey(key),
             .confirm_delete_note => self.handleConfirmDeleteNoteKey(key),
+            .history => self.handleHistoryKey(key),
         };
     }
 
@@ -428,6 +474,16 @@ const AppState = struct {
                 self.mode = .notes;
                 self.setStaticMessage(null);
                 self.reloadNotes() catch |err| {
+                    self.mode = .main;
+                    self.setStaticMessage(storeErrorMessage(err));
+                };
+            },
+            .open_history => {
+                self.history_index = 0;
+                self.history_scroll = 0;
+                self.mode = .history;
+                self.setStaticMessage(null);
+                self.reloadHistory() catch |err| {
                     self.mode = .main;
                     self.setStaticMessage(storeErrorMessage(err));
                 };
@@ -526,6 +582,46 @@ const AppState = struct {
                     self.setStaticMessage(storeErrorMessage(err));
                 };
             }
+        }
+        return .none;
+    }
+
+    fn handleHistoryKey(self: *AppState, key: vaxis.Key) KeyResult {
+        if (key.mods.alt or key.mods.super or key.mods.ctrl) return .none;
+
+        switch (key.codepoint) {
+            keymap.key_escape, 'q', 'Q' => {
+                self.mode = .main;
+                self.setStaticMessage(null);
+                self.reload() catch |err| {
+                    self.setStaticMessage(storeErrorMessage(err));
+                };
+            },
+            'j', 'J', keymap.key_down => {
+                if (self.history_rows.len > 0 and
+                    self.history_index + 1 < self.history_rows.len)
+                {
+                    self.history_index += 1;
+                }
+                self.setStaticMessage(null);
+            },
+            'k', 'K', keymap.key_up => {
+                self.history_index -|= 1;
+                self.setStaticMessage(null);
+            },
+            keymap.key_enter => {
+                if (self.history_rows.len == 0) return .none;
+                const target = self.history_rows[self.history_index];
+                self.db.reopenTask(target.id) catch |err| {
+                    self.setStaticMessage(storeErrorMessage(err));
+                    return .none;
+                };
+                self.setStaticMessage(null);
+                self.reload() catch |err| {
+                    self.setStaticMessage(storeErrorMessage(err));
+                };
+            },
+            else => {},
         }
         return .none;
     }
@@ -863,6 +959,11 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
         try vx.render(tty.writer());
         return;
     }
+    if (app.mode == .history) {
+        drawHistoryView(win, app);
+        try vx.render(tty.writer());
+        return;
+    }
 
     const now_ms = clock.nowMs(app.io);
     const model = view.build(
@@ -962,7 +1063,7 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
     const hint_row = win.height -| 2;
     const msg_row = win.height -| 3;
     const modal_rows: u16 = switch (app.mode) {
-        .main, .confirm_delete, .notes, .confirm_delete_note => 0,
+        .main, .confirm_delete, .notes, .confirm_delete_note, .history => 0,
         .new_task, .edit_title => 3,
         .edit_durations => 4,
     };
@@ -1082,6 +1183,123 @@ fn drawNotesView(win: vaxis.Window, app: *AppState) void {
     }
 }
 
+fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
+    const pad: u16 = 2;
+    const cursor_col = pad + 2;
+    const title_col = pad + 4;
+    const text_width = win.width -| (title_col + pad);
+
+    _ = win.print(&.{.{ .text = "History", .style = .{ .bold = true } }}, .{
+        .row_offset = 1,
+        .col_offset = pad,
+    });
+
+    const hint_row = win.height -| 2;
+    const msg_row = win.height -| 3;
+    const at_limit = app.history_rows.len == view.max_history_items;
+    const notice_row = msg_row -| 1;
+    const list_start: u16 = 3;
+    const list_end = if (at_limit) notice_row -| 1 else msg_row -| 1;
+
+    if (app.history_rows.len == 0) {
+        if (list_end > list_start) {
+            _ = win.print(&.{.{
+                .text = "No completed tasks before today.",
+                .style = .{ .dim = true },
+            }}, .{ .row_offset = list_start, .col_offset = pad, .wrap = .none });
+        }
+    } else if (list_end > list_start and text_width > 0) {
+        const avail: usize = list_end - list_start;
+        var total_lines: usize = 0;
+        var sel_line: usize = 0;
+        var sel_top_line: usize = 0;
+        for (app.history_groups, 0..) |group, gi| {
+            if (gi > 0) total_lines += 1;
+            const heading_line = total_lines;
+            total_lines += 1;
+            if (app.history_index >= group.start and
+                app.history_index < group.start + group.len)
+            {
+                const offset = app.history_index - group.start;
+                sel_line = total_lines + offset;
+                sel_top_line = if (offset == 0) heading_line else sel_line;
+            }
+            total_lines += group.len;
+        }
+
+        if (sel_top_line < app.history_scroll) {
+            app.history_scroll = sel_top_line;
+        } else if (sel_line >= app.history_scroll + avail) {
+            app.history_scroll = sel_line + 1 - avail;
+        }
+        app.history_scroll = @min(app.history_scroll, total_lines -| avail);
+
+        const view_end = app.history_scroll + avail;
+        var line: usize = 0;
+        for (app.history_groups, 0..) |*group, gi| {
+            if (gi > 0) line += 1;
+            if (line >= app.history_scroll and line < view_end) {
+                const row_y: u16 = list_start + @as(u16, @intCast(line - app.history_scroll));
+                _ = win.print(&.{.{
+                    .text = group.heading(),
+                    .style = .{ .dim = true },
+                }}, .{ .row_offset = row_y, .col_offset = pad, .wrap = .none });
+            }
+            line += 1;
+
+            for (0..group.len) |offset| {
+                if (line >= app.history_scroll and line < view_end) {
+                    const row_y: u16 = list_start + @as(u16, @intCast(line - app.history_scroll));
+                    const idx = group.start + offset;
+                    const is_sel = idx == app.history_index;
+                    if (is_sel) {
+                        _ = win.print(&.{.{ .text = ">", .style = .{ .bold = true } }}, .{
+                            .row_offset = row_y,
+                            .col_offset = cursor_col,
+                        });
+                    }
+                    const item_win = win.child(.{
+                        .x_off = title_col,
+                        .y_off = row_y,
+                        .width = text_width,
+                        .height = 1,
+                    });
+                    const style: vaxis.Style = if (is_sel) .{ .bold = true } else .{};
+                    _ = item_win.print(&.{.{
+                        .text = app.history_rows[idx].title,
+                        .style = style,
+                    }}, .{ .wrap = .none });
+                }
+                line += 1;
+            }
+        }
+    }
+
+    if (at_limit and notice_row > 2) {
+        _ = win.print(&.{.{
+            .text = std.fmt.comptimePrint("Showing the latest {d}", .{view.max_history_items}),
+            .style = .{ .dim = true },
+        }}, .{ .row_offset = notice_row, .col_offset = pad, .wrap = .none });
+    }
+
+    if (app.activeMessage()) |msg| {
+        if (msg.len > 0 and msg_row > 2) {
+            _ = win.print(&.{.{ .text = msg, .style = .{ .bold = true } }}, .{
+                .row_offset = msg_row,
+                .col_offset = pad,
+                .wrap = .none,
+            });
+        }
+    }
+
+    if (win.height > 2) {
+        _ = win.print(&.{.{
+            .text = view.history_key_hints,
+            .style = .{ .dim = true },
+        }}, .{ .row_offset = hint_row, .col_offset = pad, .wrap = .none });
+    }
+}
+
 fn drawLists(
     win: vaxis.Window,
     model: *const view.Model,
@@ -1171,7 +1389,7 @@ fn drawModal(
     row: u16,
 ) void {
     switch (app.mode) {
-        .main, .confirm_delete, .notes, .confirm_delete_note => {},
+        .main, .confirm_delete, .notes, .confirm_delete_note, .history => {},
         .new_task, .edit_title => {
             const prompt = if (app.mode == .new_task) "New task" else "Edit title";
             _ = win.print(&.{.{ .text = prompt, .style = .{ .bold = true } }}, .{

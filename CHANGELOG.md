@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `h` opens History, showing tasks completed before today grouped by local day
+  (newest day first). Pressing `Enter` reopens the selected task into Todo.
 - Tasks can hold multiple notes (`n` opens the notes view; `a`/`e` open
   `$VISUAL`/`$EDITOR`/`vi`, `x` deletes with `y/n`). The latest note's first
   line shows under Current on the main screen, and the full latest note appears

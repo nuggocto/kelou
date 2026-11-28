@@ -1,4 +1,5 @@
 const std = @import("std");
+const localtime = @import("localtime.zig");
 const store = @import("store.zig");
 const timer = @import("timer.zig");
 const transition = @import("transition.zig");
@@ -6,14 +7,90 @@ const transition = @import("transition.zig");
 pub const no_task_placeholder = "No current task. Press a to add one.";
 pub const key_hints =
     "j/k move  Enter pick  Space focus  p pause  b break  s stop  " ++
-    "a new  e edit  d done  x del  n notes  t times  q quit";
+    "a new  e edit  d done  x del  n notes  h history  t times  q quit";
 pub const notes_key_hints = "j/k move  a add  e edit  x delete  Esc/q back";
+pub const history_key_hints = "j/k move  Enter reopen  Esc/q back";
 
 pub const max_todo_items: usize = 200;
 pub const max_done_today_items: usize = 100;
 pub const max_notes_items: usize = 100;
+pub const max_history_items: usize = 300;
+pub const max_day_heading_bytes: usize = 24;
 pub const max_delete_prompt_bytes: usize = 96;
 const max_prompt_title_bytes: usize = 40;
+
+const weekday_names = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+const month_names = [_][]const u8{
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+};
+
+pub const HistoryGroup = struct {
+    day_number: i64,
+    start: usize,
+    len: usize,
+    heading_buf: [max_day_heading_bytes]u8 = undefined,
+    heading_len: u8 = 0,
+
+    pub fn heading(self: *const HistoryGroup) []const u8 {
+        return self.heading_buf[0..self.heading_len];
+    }
+};
+
+/// Formats a local day heading: `Fri 27 Nov` in `current_year`, or
+/// `Fri 27 Nov 2025` for other years.
+pub fn formatDayHeading(
+    buf: *[max_day_heading_bytes]u8,
+    day_number: i64,
+    current_year: i32,
+) []const u8 {
+    const d = localtime.civilFromDays(day_number);
+    const wday = weekday_names[d.weekday];
+    const mon = month_names[d.month - 1];
+    if (d.year == current_year) {
+        return writeFixed(buf, "{s} {d} {s}", .{ wday, d.day, mon });
+    }
+    return writeFixed(buf, "{s} {d} {s} {d}", .{ wday, d.day, mon, d.year });
+}
+
+/// Groups completed tasks (ordered newest `completed_at_ms` first) by local calendar day.
+/// Caller owns the returned slice.
+pub fn groupHistoryByDay(
+    allocator: std.mem.Allocator,
+    rows: []const store.TaskRow,
+    lt: localtime.LocalTime,
+    current_year: i32,
+) std.mem.Allocator.Error![]HistoryGroup {
+    if (rows.len == 0) return &.{};
+
+    var count: usize = 0;
+    var prev_day: i64 = 0;
+    for (rows, 0..) |row, i| {
+        const completed_ms = row.completed_at_ms.?;
+        std.debug.assert(i == 0 or rows[i - 1].completed_at_ms.? >= completed_ms);
+        const day = lt.dayNumber(completed_ms);
+        if (i == 0 or day != prev_day) {
+            count += 1;
+            prev_day = day;
+        }
+    }
+
+    const groups = try allocator.alloc(HistoryGroup, count);
+    var g: usize = 0;
+    for (rows, 0..) |row, i| {
+        const day = lt.dayNumber(row.completed_at_ms.?);
+        if (i == 0 or day != groups[g - 1].day_number) {
+            groups[g] = .{ .day_number = day, .start = i, .len = 1 };
+            const h = formatDayHeading(&groups[g].heading_buf, day, current_year);
+            groups[g].heading_len = @intCast(h.len);
+            g += 1;
+        } else {
+            groups[g - 1].len += 1;
+        }
+    }
+    std.debug.assert(g == count);
+    return groups;
+}
 
 pub const DurationInputError = error{
     InvalidMinutes,
@@ -382,4 +459,81 @@ test "model holds Current, Last note, Todo, Done today; selection tracks task id
     const long_title: [60]u8 = @splat('a');
     const trunc = formatDeletePrompt(&pbuf, &long_title);
     try std.testing.expect(std.mem.endsWith(u8, trunc, "...\"? y/n"));
+}
+
+test "groupHistoryByDay groups newest day first and respects local midnight" {
+    // UTC+2: 2026-11-26 22:05Z is 2026-11-27 00:05 local (Fri 27 Nov),
+    // while 2026-11-26 21:55Z is 2026-11-26 23:55 local (Thu 26 Nov).
+    const plus2: i32 = 2 * 60;
+    const lt = localtime.LocalTime.fixedOffset(&plus2);
+
+    const day27 = localtime.daysFromCivil(2026, 11, 27);
+    const day26 = localtime.daysFromCivil(2026, 11, 26);
+    const day_prev_year = localtime.daysFromCivil(2025, 12, 31);
+
+    const ms = struct {
+        fn utc(day: i64, hour: i64, min: i64) i64 {
+            return day * localtime.ms_per_day +
+                hour * localtime.ms_per_hour +
+                min * localtime.ms_per_minute;
+        }
+    };
+
+    var t1 = "Afternoon work".*;
+    var t2 = "Just after midnight".*;
+    var t3 = "Just before midnight".*;
+    var t4 = "Last year task".*;
+
+    const rows = [_]store.TaskRow{
+        .{
+            .id = @fromBackingInt(1),
+            .title = &t1,
+            .created_at_ms = 1,
+            .completed_at_ms = ms.utc(day27, 14, 0),
+        },
+        .{
+            .id = @fromBackingInt(2),
+            .title = &t2,
+            .created_at_ms = 1,
+            .completed_at_ms = ms.utc(day26, 22, 5),
+        },
+        .{
+            .id = @fromBackingInt(3),
+            .title = &t3,
+            .created_at_ms = 1,
+            .completed_at_ms = ms.utc(day26, 21, 55),
+        },
+        .{
+            .id = @fromBackingInt(4),
+            .title = &t4,
+            .created_at_ms = 1,
+            .completed_at_ms = ms.utc(day_prev_year, 12, 0),
+        },
+    };
+
+    const groups = try groupHistoryByDay(std.testing.allocator, &rows, lt, 2026);
+    defer std.testing.allocator.free(groups);
+
+    const Want = struct {
+        day: i64,
+        heading: []const u8,
+        start: usize,
+        len: usize,
+    };
+    const expected = [_]Want{
+        .{ .day = day27, .heading = "Fri 27 Nov", .start = 0, .len = 2 },
+        .{ .day = day26, .heading = "Thu 26 Nov", .start = 2, .len = 1 },
+        .{ .day = day_prev_year, .heading = "Wed 31 Dec 2025", .start = 3, .len = 1 },
+    };
+
+    try std.testing.expectEqual(expected.len, groups.len);
+    for (expected, groups) |want, got| {
+        try std.testing.expectEqual(want.day, got.day_number);
+        try std.testing.expectEqualStrings(want.heading, got.heading());
+        try std.testing.expectEqual(want.start, got.start);
+        try std.testing.expectEqual(want.len, got.len);
+    }
+
+    const empty = try groupHistoryByDay(std.testing.allocator, &.{}, lt, 2026);
+    try std.testing.expectEqual(@as(usize, 0), empty.len);
 }
