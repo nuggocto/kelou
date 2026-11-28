@@ -73,4 +73,6 @@ test {
     _ = @import("timer.zig");
     _ = @import("transition.zig");
     _ = @import("bar.zig");
+    _ = @import("task.zig");
+    _ = @import("store.zig");
 }

@@ -1,16 +1,15 @@
 const std = @import("std");
+const task = @import("task.zig");
 const timer_mod = @import("timer.zig");
 
 const State = timer_mod.State;
-
-pub const max_title_bytes: usize = 256;
 
 /// Separator used in bar text. `·` (U+00B7) is 2 bytes in UTF-8, so " · " is 4 bytes.
 const sep = " · ";
 
 /// Worst-case length is `focus_paused`: "Paused · 3:00:00 · <256-byte title>" (277 bytes).
 pub const max_text_len: usize =
-    "Paused".len + sep.len + timer_mod.max_formatted_len + sep.len + max_title_bytes;
+    "Paused".len + sep.len + timer_mod.max_formatted_len + sep.len + task.max_title_bytes;
 
 pub const Display = struct {
     text: []const u8,
@@ -110,7 +109,7 @@ pub fn render(
 fn requireTitle(title: ?[]const u8) []const u8 {
     std.debug.assert(title != null);
     const value = title.?;
-    std.debug.assert(value.len <= max_title_bytes);
+    std.debug.assert(value.len <= task.max_title_bytes);
     return value;
 }
 
@@ -194,7 +193,7 @@ test "render matches every row of the Waybar table" {
 }
 
 test "render fits maximum 256-byte title and 180-minute paused timer" {
-    const long_title: [max_title_bytes]u8 = @splat('a');
+    const long_title: [task.max_title_bytes]u8 = @splat('a');
     var buf: [max_text_len]u8 = undefined;
 
     const display = render(&buf, .focus_paused, timer_mod.max_duration_ms, &long_title);
