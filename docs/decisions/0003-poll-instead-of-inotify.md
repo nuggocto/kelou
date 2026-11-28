@@ -21,7 +21,7 @@ unavailable. That required `src/inotify.zig` plus event-driven state across
 Remove `inotify` and poll every 250 ms in both the watcher and the TUI helper
 thread.
 
-- The watcher runs one loop: `stat` the database path (reopening on device or
+- The watcher runs one loop: `statx` the database path (reopening on device or
   inode change, emitting idle when missing), check `PRAGMA data_version`,
   reload when changed (`Store.load` also rechecks `PRAGMA user_version`), render
   and emit only when the JSON line changes, then sleep up to 250 ms by polling
