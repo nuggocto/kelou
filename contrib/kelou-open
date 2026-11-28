@@ -11,16 +11,27 @@ if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>
     esac
 fi
 
+# Prefer a sibling kelou binary so full-path Waybar setups work without ~/.local/bin on PATH.
+case "$0" in
+    */*) script_dir=${0%/*} ;;
+    *) script_dir=. ;;
+esac
+if [ -f "$script_dir/kelou" ] && [ -x "$script_dir/kelou" ]; then
+    kelou="$script_dir/kelou"
+else
+    kelou=kelou
+fi
+
 # Prefer xdg-terminal-exec when installed so the user's default terminal opens Kelou.
 if command -v xdg-terminal-exec >/dev/null 2>&1; then
-    exec xdg-terminal-exec kelou
+    exec xdg-terminal-exec "$kelou"
 fi
 
 # Fall back to $TERMINAL if set; never guess a terminal emulator.
 if [ -n "${TERMINAL:-}" ]; then
-    exec "$TERMINAL" -e kelou
+    exec "$TERMINAL" -e "$kelou"
 fi
 
-printf '%s\n' 'kelou-open: neither xdg-terminal-exec nor TERMINAL is set' >&2
+printf '%s\n' 'kelou-open: install xdg-terminal-exec or set TERMINAL' >&2
 exit 1
 

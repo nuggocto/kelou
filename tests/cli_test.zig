@@ -429,6 +429,7 @@ fn writeExecutableStub(dir: std.Io.Dir, name: []const u8, content: []const u8) !
 
 fn runKelouOpen(
     allocator: std.mem.Allocator,
+    script_path: []const u8,
     path_env: []const u8,
     log_path: []const u8,
     hypr_sig: ?[]const u8,
@@ -442,7 +443,7 @@ fn runKelouOpen(
     if (terminal_env) |term| try env_map.put("TERMINAL", term);
 
     return std.process.run(allocator, std.testing.io, .{
-        .argv = &.{ "/bin/sh", test_options.kelou_open },
+        .argv = &.{script_path},
         .environ_map = &env_map,
     });
 }
@@ -486,7 +487,14 @@ test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
         const log_path = try std.fmt.allocPrint(allocator, "{s}/case1.log", .{tmp_abs});
         defer allocator.free(log_path);
 
-        const res = try runKelouOpen(allocator, bin_dir, log_path, "test-sig", null);
+        const res = try runKelouOpen(
+            allocator,
+            test_options.kelou_open,
+            bin_dir,
+            log_path,
+            "test-sig",
+            null,
+        );
         defer allocator.free(res.stdout);
         defer allocator.free(res.stderr);
 
@@ -528,7 +536,14 @@ test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
         const log_path = try std.fmt.allocPrint(allocator, "{s}/case2.log", .{tmp_abs});
         defer allocator.free(log_path);
 
-        const res = try runKelouOpen(allocator, bin_dir, log_path, "test-sig", null);
+        const res = try runKelouOpen(
+            allocator,
+            test_options.kelou_open,
+            bin_dir,
+            log_path,
+            "test-sig",
+            null,
+        );
         defer allocator.free(res.stdout);
         defer allocator.free(res.stderr);
 
@@ -547,7 +562,14 @@ test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
         const log_path = try std.fmt.allocPrint(allocator, "{s}/case3.log", .{tmp_abs});
         defer allocator.free(log_path);
 
-        const res = try runKelouOpen(allocator, bin_dir, log_path, null, null);
+        const res = try runKelouOpen(
+            allocator,
+            test_options.kelou_open,
+            bin_dir,
+            log_path,
+            null,
+            null,
+        );
         defer allocator.free(res.stdout);
         defer allocator.free(res.stderr);
 
@@ -576,7 +598,14 @@ test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
         const log_path = try std.fmt.allocPrint(allocator, "{s}/case4.log", .{tmp_abs});
         defer allocator.free(log_path);
 
-        const res = try runKelouOpen(allocator, bin_dir, log_path, null, "fake-term");
+        const res = try runKelouOpen(
+            allocator,
+            test_options.kelou_open,
+            bin_dir,
+            log_path,
+            null,
+            "fake-term",
+        );
         defer allocator.free(res.stdout);
         defer allocator.free(res.stderr);
 
@@ -596,12 +625,76 @@ test "contrib/kelou-open focuses Hyprland window or launches default terminal" {
         const log_path = try std.fmt.allocPrint(allocator, "{s}/case5.log", .{tmp_abs});
         defer allocator.free(log_path);
 
-        const res = try runKelouOpen(allocator, bin_dir, log_path, null, null);
+        const res = try runKelouOpen(
+            allocator,
+            test_options.kelou_open,
+            bin_dir,
+            log_path,
+            null,
+            null,
+        );
         defer allocator.free(res.stdout);
         defer allocator.free(res.stderr);
 
         try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, res.term);
         try std.testing.expectEqualStrings("", res.stdout);
-        try std.testing.expect(std.mem.startsWith(u8, res.stderr, "kelou-open:"));
+        try std.testing.expectEqualStrings(
+            "kelou-open: install xdg-terminal-exec or set TERMINAL\n",
+            res.stderr,
+        );
+    }
+
+    // Case 6: Copied next to a sibling kelou binary, launches that sibling even without PATH.
+    {
+        try tmp.dir.createDir(std.testing.io, "case6_bin", .default_dir);
+        var bin_handle = try tmp.dir.openDir(std.testing.io, "case6_bin", .{});
+        defer bin_handle.close(std.testing.io);
+        try writeExecutableStub(
+            bin_handle,
+            "xdg-terminal-exec",
+            "#!/bin/sh\nprintf 'xdg:%s\\n' \"$*\" >> \"$STUB_LOG\"\n",
+        );
+
+        try tmp.dir.createDir(std.testing.io, "case6_install", .default_dir);
+        var install_dir = try tmp.dir.openDir(std.testing.io, "case6_install", .{});
+        defer install_dir.close(std.testing.io);
+
+        const script_src = try std.Io.Dir.cwd().readFileAlloc(
+            std.testing.io,
+            test_options.kelou_open,
+            allocator,
+            .limited(8192),
+        );
+        defer allocator.free(script_src);
+        try writeExecutableStub(install_dir, "kelou-open", script_src);
+        try writeExecutableStub(install_dir, "kelou", "#!/bin/sh\nexit 0\n");
+
+        const script_path = try std.fmt.allocPrint(
+            allocator,
+            "{s}/case6_install/kelou-open",
+            .{tmp_abs},
+        );
+        defer allocator.free(script_path);
+        const bin_dir = try std.fmt.allocPrint(allocator, "{s}/case6_bin", .{tmp_abs});
+        defer allocator.free(bin_dir);
+        const log_path = try std.fmt.allocPrint(allocator, "{s}/case6.log", .{tmp_abs});
+        defer allocator.free(log_path);
+
+        const res = try runKelouOpen(allocator, script_path, bin_dir, log_path, null, null);
+        defer allocator.free(res.stdout);
+        defer allocator.free(res.stderr);
+
+        try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, res.term);
+        try std.testing.expectEqualStrings("", res.stderr);
+
+        const log = try readLogFile(allocator, tmp.dir, "case6.log");
+        defer allocator.free(log);
+        const expected = try std.fmt.allocPrint(
+            allocator,
+            "xdg:{s}/case6_install/kelou\n",
+            .{tmp_abs},
+        );
+        defer allocator.free(expected);
+        try std.testing.expectEqualStrings(expected, log);
     }
 }
