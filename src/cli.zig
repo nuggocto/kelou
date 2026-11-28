@@ -62,8 +62,14 @@ test "parse accepts every valid invocation" {
     try std.testing.expectEqual(Command.tui, try parse(&.{}));
     try std.testing.expectEqual(Command.version, try parse(&.{"--version"}));
     try std.testing.expectEqual(Command.status, try parse(&.{"status"}));
-    try std.testing.expectEqual(Command.status_watch, try parse(&.{ "status", "--waybar", "--watch" }));
-    try std.testing.expectEqual(Command.status_watch, try parse(&.{ "status", "--watch", "--waybar" }));
+    try std.testing.expectEqual(
+        Command.status_watch,
+        try parse(&.{ "status", "--waybar", "--watch" }),
+    );
+    try std.testing.expectEqual(
+        Command.status_watch,
+        try parse(&.{ "status", "--watch", "--waybar" }),
+    );
     try std.testing.expectEqual(Command.toggle, try parse(&.{"toggle"}));
 }
 
@@ -77,14 +83,26 @@ test "parse rejects unknown commands" {
 test "parse rejects incomplete or duplicate status flags" {
     try std.testing.expectError(error.InvalidArguments, parse(&.{ "status", "--waybar" }));
     try std.testing.expectError(error.InvalidArguments, parse(&.{ "status", "--watch" }));
-    try std.testing.expectError(error.InvalidArguments, parse(&.{ "status", "--waybar", "--waybar" }));
-    try std.testing.expectError(error.InvalidArguments, parse(&.{ "status", "--watch", "--watch" }));
-    try std.testing.expectError(error.InvalidArguments, parse(&.{ "status", "--waybar", "--bogus" }));
+    try std.testing.expectError(
+        error.InvalidArguments,
+        parse(&.{ "status", "--waybar", "--waybar" }),
+    );
+    try std.testing.expectError(
+        error.InvalidArguments,
+        parse(&.{ "status", "--watch", "--watch" }),
+    );
+    try std.testing.expectError(
+        error.InvalidArguments,
+        parse(&.{ "status", "--waybar", "--bogus" }),
+    );
 }
 
 test "parse rejects extra arguments" {
     try std.testing.expectError(error.InvalidArguments, parse(&.{ "--version", "extra" }));
     try std.testing.expectError(error.InvalidArguments, parse(&.{ "toggle", "extra" }));
     try std.testing.expectError(error.InvalidArguments, parse(&.{ "status", "extra" }));
-    try std.testing.expectError(error.InvalidArguments, parse(&.{ "status", "--waybar", "--watch", "extra" }));
+    try std.testing.expectError(
+        error.InvalidArguments,
+        parse(&.{ "status", "--waybar", "--watch", "extra" }),
+    );
 }

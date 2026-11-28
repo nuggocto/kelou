@@ -320,14 +320,18 @@ test "transition table covers every cell in PROJECT.md" {
             .input_state = .idle,
             .snapshot = .{ .timer = .idle, .current = task_a },
             .action = .start_focus,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = fresh_focus, .current = task_a } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = fresh_focus, .current = task_a },
+            } },
         },
         .{
             .label = "idle + start_break",
             .input_state = .idle,
             .snapshot = .{ .timer = .idle, .current = task_a },
             .action = .start_break,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = fresh_rest, .current = task_a } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = fresh_rest, .current = task_a },
+            } },
         },
         .{
             .label = "idle + stop",
@@ -370,7 +374,9 @@ test "transition table covers every cell in PROJECT.md" {
             .input_state = .focus_running,
             .snapshot = .{ .timer = focus_running, .current = task_a },
             .action = .toggle,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = focus_paused, .current = task_a } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = focus_paused, .current = task_a },
+            } },
         },
         .{
             .label = "focus_running + start_focus",
@@ -424,7 +430,9 @@ test "transition table covers every cell in PROJECT.md" {
             .input_state = .focus_paused,
             .snapshot = .{ .timer = focus_paused, .current = task_a },
             .action = .toggle,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = focus_running, .current = task_a } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = focus_running, .current = task_a },
+            } },
         },
         .{
             .label = "focus_paused + start_focus",
@@ -485,14 +493,18 @@ test "transition table covers every cell in PROJECT.md" {
             .input_state = .focus_expired,
             .snapshot = .{ .timer = focus_expired, .current = task_a },
             .action = .start_focus,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = fresh_focus, .current = task_a } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = fresh_focus, .current = task_a },
+            } },
         },
         .{
             .label = "focus_expired + start_break",
             .input_state = .focus_expired,
             .snapshot = .{ .timer = focus_expired, .current = task_a },
             .action = .start_break,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = fresh_rest, .current = task_a } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = fresh_rest, .current = task_a },
+            } },
         },
         .{
             .label = "focus_expired + stop",
@@ -518,7 +530,9 @@ test "transition table covers every cell in PROJECT.md" {
             .input_state = .rest_running,
             .snapshot = .{ .timer = rest_running, .current = task_a },
             .action = .{ .switch_task = task_b },
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = rest_running, .current = task_b } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = rest_running, .current = task_b },
+            } },
         },
         .{
             .label = "rest_running + mark_done",
@@ -535,14 +549,18 @@ test "transition table covers every cell in PROJECT.md" {
             .input_state = .rest_running,
             .snapshot = .{ .timer = rest_running, .current = task_a },
             .action = .toggle,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = rest_paused, .current = task_a } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = rest_paused, .current = task_a },
+            } },
         },
         .{
             .label = "rest_running + start_focus",
             .input_state = .rest_running,
             .snapshot = .{ .timer = rest_running, .current = task_a },
             .action = .start_focus,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = fresh_focus, .current = task_a } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = fresh_focus, .current = task_a },
+            } },
         },
         .{
             .label = "rest_running + start_break",
@@ -575,7 +593,9 @@ test "transition table covers every cell in PROJECT.md" {
             .input_state = .rest_paused,
             .snapshot = .{ .timer = rest_paused, .current = task_a },
             .action = .{ .switch_task = task_b },
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = rest_paused, .current = task_b } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = rest_paused, .current = task_b },
+            } },
         },
         .{
             .label = "rest_paused + mark_done",
@@ -592,14 +612,18 @@ test "transition table covers every cell in PROJECT.md" {
             .input_state = .rest_paused,
             .snapshot = .{ .timer = rest_paused, .current = task_a },
             .action = .toggle,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = rest_running, .current = task_a } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = rest_running, .current = task_a },
+            } },
         },
         .{
             .label = "rest_paused + start_focus",
             .input_state = .rest_paused,
             .snapshot = .{ .timer = rest_paused, .current = task_a },
             .action = .start_focus,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = fresh_focus, .current = task_a } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = fresh_focus, .current = task_a },
+            } },
         },
         .{
             .label = "rest_paused + start_break",
@@ -656,14 +680,18 @@ test "transition table covers every cell in PROJECT.md" {
             .input_state = .rest_expired,
             .snapshot = .{ .timer = rest_expired, .current = task_a },
             .action = .start_focus,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = fresh_focus, .current = task_a } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = fresh_focus, .current = task_a },
+            } },
         },
         .{
             .label = "rest_expired + start_break",
             .input_state = .rest_expired,
             .snapshot = .{ .timer = rest_expired, .current = task_a },
             .action = .start_break,
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = fresh_rest, .current = task_a } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = fresh_rest, .current = task_a },
+            } },
         },
         .{
             .label = "rest_expired + stop",
@@ -798,7 +826,9 @@ test "transition table covers every cell in PROJECT.md" {
             .input_state = .rest_running,
             .snapshot = .{ .timer = rest_running, .current = null },
             .action = .{ .switch_task = task_a },
-            .expected = .{ .changed = .{ .snapshot = .{ .timer = rest_running, .current = task_a } } },
+            .expected = .{ .changed = .{
+                .snapshot = .{ .timer = rest_running, .current = task_a },
+            } },
         },
     };
 
@@ -958,7 +988,8 @@ test "seeded model test preserves invariants across random actions and clock ste
                 const after_state = timer_mod.stateAt(snapshot.timer, now_ms);
                 const still_active_focus =
                     after_state == .focus_running or after_state == .focus_paused;
-                if (was_active_focus and still_active_focus and snapshot.current != before.current) {
+                const current_changed = snapshot.current != before.current;
+                if (was_active_focus and still_active_focus and current_changed) {
                     std.debug.print(
                         "model test failed: seed={d} step={d}: " ++
                             "current task changed during active focus interval\n",

@@ -163,20 +163,22 @@ pub fn formatRemaining(buf: *[max_formatted_len]u8, remaining_ms: i64) []const u
     if (hours > 0) {
         buf[0] = '0' + @as(u8, @intCast(hours));
         buf[1] = ':';
-        buf[2] = '0' + @as(u8, @intCast(minutes / 10));
-        buf[3] = '0' + @as(u8, @intCast(minutes % 10));
+        writeTwoDigits(buf[2..4], minutes);
         buf[4] = ':';
-        buf[5] = '0' + @as(u8, @intCast(seconds / 10));
-        buf[6] = '0' + @as(u8, @intCast(seconds % 10));
+        writeTwoDigits(buf[5..7], seconds);
         return buf[0..7];
     }
 
-    buf[0] = '0' + @as(u8, @intCast(minutes / 10));
-    buf[1] = '0' + @as(u8, @intCast(minutes % 10));
+    writeTwoDigits(buf[0..2], minutes);
     buf[2] = ':';
-    buf[3] = '0' + @as(u8, @intCast(seconds / 10));
-    buf[4] = '0' + @as(u8, @intCast(seconds % 10));
+    writeTwoDigits(buf[3..5], seconds);
     return buf[0..5];
+}
+
+fn writeTwoDigits(buf: *[2]u8, value: u32) void {
+    std.debug.assert(value < 100);
+    buf[0] = '0' + @as(u8, @intCast(value / 10));
+    buf[1] = '0' + @as(u8, @intCast(value % 10));
 }
 
 test "remaining time and state at start, mid-way, 1 ms left, and deadline" {
