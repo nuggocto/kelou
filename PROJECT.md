@@ -370,8 +370,8 @@ second timer, a scratch file for the next step, or a terminal kept visible.
 
   | Task | Runs |
   | --- | --- |
-  | `mise run fetch` | `zig build --fetch` |
-  | `mise run fmt` | `zig fmt --check build.zig build.zig.zon src` |
+  | `mise run fetch` | `zig build --fetch=all` |
+  | `mise run fmt` | `zig fmt --check build.zig build.zig.zon src tests` |
   | `mise run test` | `zig build test`, then `zig build test -Doptimize=safe` |
   | `mise run build` | `zig build` |
   | `mise run release` | `zig build -Doptimize=safe` |
