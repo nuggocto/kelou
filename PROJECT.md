@@ -283,7 +283,7 @@ checks that inside its transaction.
 - Every state change is decided inside one `BEGIN IMMEDIATE` transaction,
   from state read in that transaction.
 
-## Waybar and Omarchy
+## Waybar
 
 Place `custom/kelou` beside `clock` in `modules-center`. Emit JSON with
 `text`, `tooltip` and `class`, so the user's theme controls the colours.
@@ -315,9 +315,10 @@ Kelou emits the full title and leaves truncation to Waybar's `max-length`,
 which counts characters, so it never splits UTF-8. The time comes first, so
 truncation only cuts the end of the title.
 
-Omarchy's [stock Waybar config](https://github.com/basecamp/omarchy/blob/master/config/waybar/config.jsonc)
-already uses its launch-or-focus helper for a TUI. The proposed module follows
-that pattern:
+`contrib/kelou-open` handles left-click: on Hyprland it focuses an existing
+`Kelou` window; otherwise it opens `kelou` in the default terminal via
+`xdg-terminal-exec` (or `$TERMINAL -e kelou` when set). The proposed Waybar
+module:
 
 ```jsonc
 "custom/kelou": {
@@ -326,7 +327,7 @@ that pattern:
   "escape": true,
   "max-length": 48,
   "restart-interval": 5,
-  "on-click": "omarchy-launch-or-focus-tui kelou",
+  "on-click": "kelou-open",
   "on-click-right": "kelou toggle"
 }
 ```
@@ -335,10 +336,17 @@ Waybar doesn't restart an `exec` process that dies unless `restart-interval`
 is set. Kelou's watcher shouldn't die, but the setting brings it back if it
 does.
 
-On other Waybar setups, change the left-click command to the preferred
-terminal launcher, for example `foot -e kelou`. Ship the snippet as an
-example; the package should not overwrite anyone's bar layout. The TUI
-works on its own without Waybar or Omarchy.
+Waybar must be able to find `kelou` and `kelou-open` on its `PATH`. When Waybar
+runs as a systemd user service (for example under `uwsm`), `~/.local/bin` may
+be missing from its environment, so use full paths such as
+`/home/<user>/.local/bin/kelou` in `exec`, `on-click`, and `on-click-right`.
+
+On Omarchy, you can use its launch-or-focus helper instead:
+`"on-click": "omarchy-launch-or-focus-tui kelou"`, matching Omarchy's
+[stock Waybar config](https://github.com/basecamp/omarchy/blob/master/config/waybar/config.jsonc).
+
+Ship the snippet as an example; the package should not overwrite anyone's bar
+layout. The TUI works on its own without Waybar, Hyprland, or Omarchy.
 
 ## Verification: wake up after the deadline
 
@@ -358,7 +366,7 @@ After notes land in `0.0.2`, try this on a Linux desktop:
 | --- | --- | --- |
 | 1. Timer across workspaces (`0.0.1`) | Zig 0.17.1 package, hand-written SQLite bindings, versioned schema, libvaxis TUI, Current task, editable focus/break durations, pause/resume and a Waybar watcher. | Close the TUI, restart the bar midway through focus, then reopen the TUI. Both agree on the task and deadline. |
 | 2. Daily workflow (`0.0.2`) | Todo, task notes, Done today, History and daily quotes. | A `0.0.1` database opens with its Current task and timer intact. Reopen yesterday's completed task with its notes intact. Midnight changes the quote and today's list without disturbing a running timer. |
-| 3. Linux release (`0.1.0`) | GitHub release, `PKGBUILD`, flake package and both Waybar examples. | Install the release on Arch and through Nix from the README's instructions; on Omarchy, open the TUI from the bar and pause from another workspace. |
+| 3. Linux release (`0.1.0`) | GitHub release, `PKGBUILD`, flake package and both Waybar examples. | Install the release on Arch and through Nix from the README's instructions; on native Arch with Hyprland and on Omarchy, open the TUI from the bar and pause from another workspace. |
 
 The first release is done when it can carry a real day's work without a
 second timer, a scratch file for the next step, or a terminal kept visible.
@@ -368,9 +376,9 @@ second timer, a scratch file for the next step, or a terminal kept visible.
 - Pin Zig 0.17.1 in `mise.toml` and as `minimum_zig_version` in
   `build.zig.zon`; develop/test in `debug` and ship optimized `safe` binaries.
 - Run Zig through mise tasks defined in `mise.toml`, so every command uses the
-  pinned 0.17.1. A bare `zig` on Arch is the system package, which moves to
-  new versions, and `minimum_zig_version` only rejects compilers that are too
-  old. The tasks:
+  pinned 0.17.1. A bare `zig` on Arch is the system package, which works while
+  `zig version` is exactly 0.17.1, but moves to new versions over time and
+  `minimum_zig_version` only rejects compilers that are too old. The tasks:
 
   | Task | Runs |
   | --- | --- |
@@ -391,7 +399,7 @@ second timer, a scratch file for the next step, or a terminal kept visible.
   Zig 0.13. Its `main` branch declares `minimum_zig_version = "0.17.0"`
   (checked 2026-11-28), so pin a `main` commit by hash with
   `zig fetch --save`. libvaxis pulls in `uucode` as a lazy dependency.
-  The TUI must restore the terminal on SIGHUP and SIGTERM (Omarchy closes the
+  The TUI must restore the terminal on SIGHUP and SIGTERM (closing the
   terminal window) and handle resizes. See
   `docs/decisions/0002-libvaxis-for-the-tui.md`.
 - Enforce the bounds above: `quotes.txt` at most 64 KiB, quote lines at most

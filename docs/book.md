@@ -121,17 +121,21 @@ Waybar module example:
   "escape": true,
   "max-length": 48,
   "restart-interval": 5,
-  "on-click": "omarchy-launch-or-focus-tui kelou",
+  "on-click": "kelou-open",
   "on-click-right": "kelou toggle"
 }
 ```
+
+On Omarchy, `"on-click"` can use `"omarchy-launch-or-focus-tui kelou"` instead.
 
 ## TUI
 
 Running `kelou` opens the terminal interface built on `libvaxis` (`src/tui.zig`,
 `src/keymap.zig`, and `src/view.zig`). The TUI is the only command that creates
 the data directory (`$XDG_DATA_HOME/kelou` or `~/.local/share/kelou`) and the
-SQLite database.
+SQLite database. After entering the alternate screen, it sets the terminal
+window title to `Kelou` via `setTitle` so compositor rules and
+`contrib/kelou-open` can find and focus an open window.
 
 Keys in the current build (letter shortcuts are case-insensitive; typing into
 an input keeps the case you type):
