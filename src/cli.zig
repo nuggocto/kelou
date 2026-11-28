@@ -13,6 +13,9 @@ pub const ParseError = error{
     InvalidArguments,
 };
 
+/// Longest valid invocation: `status --waybar --watch`.
+pub const max_args = 3;
+
 pub const usage =
     \\Usage:
     \\  kelou
@@ -40,18 +43,19 @@ pub fn parse(args: []const []const u8) ParseError!Command {
 
     if (std.mem.eql(u8, head, "status")) {
         if (args.len == 1) return .status;
-        if (args.len != 3) return error.InvalidArguments;
-
-        const first = args[1];
-        const second = args[2];
-        const waybar_then_watch = std.mem.eql(u8, first, "--waybar") and std.mem.eql(u8, second, "--watch");
-        const watch_then_waybar = std.mem.eql(u8, first, "--watch") and std.mem.eql(u8, second, "--waybar");
-        if (waybar_then_watch or watch_then_waybar) return .status_watch;
-
+        if (args.len == 3 and isWatchFlags(args[1], args[2])) return .status_watch;
         return error.InvalidArguments;
     }
 
     return error.UnknownCommand;
+}
+
+fn isWatchFlags(first: []const u8, second: []const u8) bool {
+    const waybar_then_watch =
+        std.mem.eql(u8, first, "--waybar") and std.mem.eql(u8, second, "--watch");
+    const watch_then_waybar =
+        std.mem.eql(u8, first, "--watch") and std.mem.eql(u8, second, "--waybar");
+    return waybar_then_watch or watch_then_waybar;
 }
 
 test "parse accepts every valid invocation" {

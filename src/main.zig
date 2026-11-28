@@ -15,18 +15,18 @@ pub fn main(init: std.process.Init) !u8 {
     // allocator for optimized builds.
     const allocator = if (builtin.mode == .debug) init.gpa else std.heap.c_allocator;
 
-    var arg_buf: [4][]const u8 = undefined;
+    var arg_buf: [cli.max_args][]const u8 = undefined;
     var arg_count: usize = 0;
 
     var args_iter = init.minimal.args.iterate();
     _ = args_iter.skip();
     while (args_iter.next()) |arg| {
-        if (arg_count < arg_buf.len) {
-            arg_buf[arg_count] = arg;
-            arg_count += 1;
-        } else {
-            break;
+        if (arg_count == arg_buf.len) {
+            try writeStderr(init.io, cli.usage);
+            return 2;
         }
+        arg_buf[arg_count] = arg;
+        arg_count += 1;
     }
 
     const command = cli.parse(arg_buf[0..arg_count]) catch {
