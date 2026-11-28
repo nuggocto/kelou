@@ -103,7 +103,11 @@ The watcher moves between three states:
   polls for the database path every second until the TUI creates it.
 - **Open:** keeps one read-only SQLite connection open and watches the database
   directory with `inotify`. Each wake compares `PRAGMA data_version` against
-  the last seen value and reloads only when another connection wrote.
+  the last seen value and reloads only when another connection wrote. `Store.load`
+  rechecks `PRAGMA user_version` on every reload, so an in-place schema upgrade
+  from a newer binary immediately surfaces the out-of-date error. If `inotify`
+  cannot watch the directory, the fallback 1-second poll closes and reopens the
+  database by path so replaced files are picked up.
 - **Error:** transient `Busy` and `ReadOnlyRollback` errors keep the last line
   and retry after a second. Persistent errors (unsupported `user_version`,
   corrupt database, or permission failure) emit `class: ["error"]`, close the
@@ -117,9 +121,12 @@ mode creates and deletes the journal on every write.
 
 While a timer is running and not expired, the watcher wakes at the next
 wall-clock second (`1000 - now_ms % 1000`). Paused, expired, and idle timers
-set no tick and block on `inotify` only. The watcher ignores `SIGPIPE` and
-exits only when writing to stdout fails (for example when Waybar closes the
-pipe), so it never dies on a database error and never outlives Waybar.
+set no tick and block on `inotify` only once the emitted line matches the
+current state; if a deadline passes after render or during an ignored event,
+the next wait uses timeout `0` so `Time's up` or `Break over` is never skipped.
+The watcher ignores `SIGPIPE`, includes stdout in its `poll` set with
+`events = 0` so a closed Waybar pipe wakes `wait` with `POLLERR`/`POLLHUP` even
+while idle or paused, and exits cleanly with status `0` on `error.BrokenPipe`.
 
 Waybar module example:
 

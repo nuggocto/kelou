@@ -167,10 +167,7 @@ pub const Store = struct {
                 try migrate(&db);
             },
             .read_write, .read_only => {
-                const version = try readUserVersion(&db);
-                if (version == 0) return error.SchemaMissing;
-                if (version < schema_version) return error.SchemaTooOld;
-                if (version > schema_version) return error.SchemaTooNew;
+                try checkSchemaVersion(&db);
             },
         }
 
@@ -185,6 +182,8 @@ pub const Store = struct {
     /// Reads and validates the current snapshot, duration preferences, and Current
     /// task title. Copies the title into `title_buf` before finalizing the query.
     pub fn load(self: *Store, title_buf: *[task.max_title_bytes]u8) Error!Loaded {
+        try checkSchemaVersion(&self.db);
+
         var stmt = try self.db.prepare(sql_load_state);
         defer stmt.finalize();
 
@@ -403,6 +402,13 @@ fn readUserVersion(db: *sqlite.Db) sqlite.Error!i64 {
 
     if (try stmt.step() != .row) return error.SqliteFailed;
     return stmt.columnInt64(0);
+}
+
+fn checkSchemaVersion(db: *sqlite.Db) Error!void {
+    const version = try readUserVersion(db);
+    if (version == 0) return error.SchemaMissing;
+    if (version < schema_version) return error.SchemaTooOld;
+    if (version > schema_version) return error.SchemaTooNew;
 }
 
 fn migrate(db: *sqlite.Db) Error!void {
@@ -744,6 +750,26 @@ test "schema version checks reject newer and empty databases" {
         error.SchemaMissing,
         Store.open(empty_path, .read_write, .{}),
     );
+}
+
+test "load refuses a database upgraded to a newer schema while already open" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "upgrade.db");
+    defer std.testing.allocator.free(path);
+
+    var writer = try Store.open(path, .create, .{});
+    defer writer.close();
+
+    var reader = try Store.open(path, .read_only, .{});
+    defer reader.close();
+
+    var title_buf: [task.max_title_bytes]u8 = undefined;
+    _ = try reader.load(&title_buf);
+
+    try writer.db.exec("PRAGMA user_version = 2;");
+    try std.testing.expectError(error.SchemaTooNew, reader.load(&title_buf));
 }
 
 test "load rejects corrupt state rows written with check constraints disabled" {

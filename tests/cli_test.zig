@@ -249,6 +249,47 @@ test "kelou status --waybar --watch emits idle then running task JSON" {
     );
 }
 
+test "kelou status --waybar --watch exits 0 when stdout pipe closes while idle" {
+    const linux = std.os.linux;
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(data_home);
+
+    var env_map: std.process.Environ.Map = .init(allocator);
+    defer env_map.deinit();
+    try env_map.put("XDG_DATA_HOME", data_home);
+    try env_map.put("HOME", data_home);
+
+    var child = try std.process.spawn(std.testing.io, .{
+        .argv = &.{ test_options.kelou_bin, "status", "--waybar", "--watch" },
+        .environ_map = &env_map,
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .ignore,
+    });
+    defer if (child.id != null) child.kill(std.testing.io);
+
+    var line_buf: [kelou.waybar.max_line_bytes]u8 = undefined;
+    const first_line = try readLineWithTimeout(child.stdout.?.handle, &line_buf, 3_000);
+    try std.testing.expectEqualStrings(
+        "{\"text\":\"\",\"tooltip\":\"\",\"class\":[\"idle\"]}\n",
+        first_line,
+    );
+
+    // Closing the read end must wake the idle watcher and exit 0 promptly.
+    child.stdout.?.close(std.testing.io);
+    child.stdout = null;
+
+    const exit_status = try waitChildExit(child.id.?, 2_000);
+    child.id = null;
+
+    try std.testing.expect(linux.W.IFEXITED(exit_status));
+    try std.testing.expectEqual(@as(u8, 0), linux.W.EXITSTATUS(exit_status));
+}
+
 extern "c" fn posix_openpt(flags: c_int) c_int;
 extern "c" fn grantpt(fd: c_int) c_int;
 extern "c" fn unlockpt(fd: c_int) c_int;
