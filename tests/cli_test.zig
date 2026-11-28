@@ -150,3 +150,101 @@ test "kelou bogus prints usage and exits 2" {
     try std.testing.expectEqualStrings("", res.stdout);
     try std.testing.expect(std.mem.startsWith(u8, res.stderr, "Usage:\n"));
 }
+
+fn readLineWithTimeout(fd: std.posix.fd_t, buf: []u8, timeout_ms: i32) ![]const u8 {
+    var len: usize = 0;
+    const deadline_ms = kelou.clock.nowMs(std.testing.io) + timeout_ms;
+
+    while (len < buf.len) {
+        const remaining = deadline_ms - kelou.clock.nowMs(std.testing.io);
+        if (remaining <= 0) return error.Timeout;
+
+        var fds = [_]std.posix.pollfd{.{
+            .fd = fd,
+            .events = std.posix.POLL.IN,
+            .revents = 0,
+        }};
+        const ready = try std.posix.poll(&fds, @intCast(remaining));
+        if (ready == 0) return error.Timeout;
+
+        const n = try std.posix.read(fd, buf[len .. len + 1]);
+        if (n == 0) return error.EndOfStream;
+        len += 1;
+        if (buf[len - 1] == '\n') return buf[0..len];
+    }
+
+    return error.LineTooLong;
+}
+
+test "kelou status --waybar --watch emits idle then running task JSON" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(data_home);
+
+    var env_map: std.process.Environ.Map = .init(allocator);
+    defer env_map.deinit();
+    try env_map.put("XDG_DATA_HOME", data_home);
+    try env_map.put("HOME", data_home);
+
+    var child = try std.process.spawn(std.testing.io, .{
+        .argv = &.{ test_options.kelou_bin, "status", "--waybar", "--watch" },
+        .environ_map = &env_map,
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .pipe,
+    });
+    defer child.kill(std.testing.io);
+
+    const stdout_fd = child.stdout.?.handle;
+    var line_buf: [kelou.waybar.max_line_bytes]u8 = undefined;
+
+    const first_line = try readLineWithTimeout(stdout_fd, &line_buf, 3_000);
+    try std.testing.expectEqualStrings(
+        "{\"text\":\"\",\"tooltip\":\"\",\"class\":[\"idle\"]}\n",
+        first_line,
+    );
+
+    try tmp.dir.createDir(std.testing.io, "kelou", .default_dir);
+
+    var path_buf: [kelou.paths.max_path_bytes]u8 = undefined;
+    const db_path = try kelou.paths.databasePath(&path_buf, .{
+        .xdg_data_home = data_home,
+        .home = data_home,
+    });
+
+    const title = "Watch from bar";
+    {
+        var db = try Store.open(db_path, .create, .{});
+        defer db.close();
+
+        const now_ms = kelou.clock.nowMs(std.testing.io);
+        const task_id = try db.createTask(title);
+        _ = try db.apply(.{ .switch_task = task_id }, now_ms);
+        _ = try db.apply(.start_focus, now_ms);
+    }
+
+    const Parsed = struct {
+        text: []const u8,
+        tooltip: []const u8,
+        class: []const []const u8,
+    };
+
+    const next_line = try readLineWithTimeout(stdout_fd, &line_buf, 3_000);
+    const parsed = try std.json.parseFromSlice(
+        Parsed,
+        allocator,
+        next_line[0 .. next_line.len - 1],
+        .{},
+    );
+    defer parsed.deinit();
+
+    try std.testing.expect(std.mem.endsWith(u8, parsed.value.text, " · " ++ title));
+    try std.testing.expectEqualStrings(title, parsed.value.tooltip);
+    try std.testing.expectEqualDeep(
+        @as([]const []const u8, &.{ "focus", "running" }),
+        parsed.value.class,
+    );
+}
