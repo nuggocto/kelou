@@ -169,7 +169,7 @@ test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, 
     const now_ms: i64 = 1_700_000_500_000;
     const start_ms = now_ms - 378_000;
     {
-        var db = try Store.open(path, .create, .{});
+        var db = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&start_ms) });
         defer db.close();
         _ = try db.createCurrentTask("Fix nav", clock.Clock.fixed(&start_ms));
         _ = try db.apply(.start_focus, clock.Clock.fixed(&start_ms));

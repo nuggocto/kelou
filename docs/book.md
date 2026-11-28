@@ -47,14 +47,24 @@ the declarations in one file avoids fetching `translate-c` for offline Arch and
 Nix builds, and the adapter tests call every declared function to catch ABI
 mismatches.
 
-`src/store.zig` manages schema version 1 in two tables: `tasks` (id and byte-
-bounded UTF-8 title) and a single-row `state` table (`CHECK (id = 1)`) storing
-`current_task_id`, the timer columns, and focus/rest minute preferences. Table
-`CHECK` constraints enforce valid timer shapes directly in SQLite (idle clears
-all timer fields; running needs phase, deadline, and interval; paused needs
-`remaining_ms` between `1` and `interval_ms`; a focus timer requires a Current
-task). On read, `Store.load` still validates every column and returns
-`error.CorruptState` instead of asserting on disk data.
+`src/store.zig` manages schema version 2 across three tables: `tasks` (id,
+byte-bounded UTF-8 title, `created_at_ms`, and nullable positive
+`completed_at_ms`), `notes` (`task_id` with `ON DELETE CASCADE`, 1 to 4096 byte
+UTF-8 body, `created_at_ms`, and `updated_at_ms`), and a single-row `state`
+table (`CHECK (id = 1)`) storing `current_task_id`, the timer columns, and
+focus/rest minute preferences. Indexes cover `notes(task_id)` and
+`tasks(completed_at_ms)`. Migrating a version 1 database runs 1 → 2 inside one
+`BEGIN IMMEDIATE` transaction, stamping existing rows with the migration time
+from the injected clock so leftover unfinished tasks show up in Todo. Table
+`CHECK` constraints enforce valid timer shapes and note bounds in SQLite, and
+`Store.load` validates every column (including that Current is unfinished) and
+returns `error.CorruptState` instead of asserting on disk data.
+
+List queries (`listTodo`, `listCompletedBetween`, `listNotes`) take an
+allocator and an explicit row limit; `latestNote` copies the newest note
+(`updated_at_ms DESC, id DESC`) into a caller buffer with no allocation.
+`apply` stores `mark_done` by writing `completed_at_ms` and clearing Current,
+and `reopenTask` clears `completed_at_ms` back to NULL.
 
 Kelou uses rollback-journal mode (`PRAGMA journal_mode = DELETE`) instead of
 WAL so `kelou status` can open the database strictly `SQLITE_OPEN_READONLY`

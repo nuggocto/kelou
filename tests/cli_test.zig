@@ -106,11 +106,12 @@ test "watcher emits idle, picks up running task, and exits 0 when pipe closes" {
     var path_buf: [kelou.paths.max_path_bytes]u8 = undefined;
     const db_path = try kelou.paths.databasePath(&path_buf, .{ .xdg_data_home = data_home });
     {
-        var db = try Store.open(db_path, .create, .{});
-        defer db.close();
         const now_ms = kelou.clock.nowMs(std.testing.io);
-        _ = try db.createCurrentTask("Watch from bar", kelou.clock.Clock.fixed(&now_ms));
-        _ = try db.apply(.start_focus, kelou.clock.Clock.fixed(&now_ms));
+        const clk = kelou.clock.Clock.fixed(&now_ms);
+        var db = try Store.open(db_path, .create, .{ .clock = clk });
+        defer db.close();
+        _ = try db.createCurrentTask("Watch from bar", clk);
+        _ = try db.apply(.start_focus, clk);
     }
 
     const run_line = try readLineWithTimeout(child.stdout.?.handle, &line_buf, 2_000);

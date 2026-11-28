@@ -182,6 +182,14 @@ it's newer, they report that this binary is out of date. A Waybar watcher left
 running after a package upgrade hits the second case and recovers when Waybar
 restarts.
 
+Schema version 2 adds `created_at_ms` and `completed_at_ms` (NULL while
+unfinished, positive when done) to `tasks`, plus a `notes` table (`task_id`
+cascading on delete, 1 to 4096 byte UTF-8 body, `created_at_ms`, and
+`updated_at_ms`) and indexes on `notes(task_id)` and `tasks(completed_at_ms)`.
+Migrating from version 1 stamps existing tasks with the migration time, so any
+unfinished tasks left over from version 1 appear in Todo. The Current task
+cannot be completed.
+
 ### The watcher
 
 `kelou status --waybar --watch` keeps one read-only connection open, because
