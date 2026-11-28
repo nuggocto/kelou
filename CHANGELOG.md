@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Tasks can hold multiple notes (`n` opens the notes view; `a`/`e` open
+  `$VISUAL`/`$EDITOR`/`vi`, `x` deletes with `y/n`). The latest note's first
+  line shows under Current on the main screen, and the full latest note appears
+  in the Waybar tooltip.
 - The TUI shows a **Todo** list (oldest first) and **Done today**, with `j`/`k`
   (or arrow keys) to move, `Enter` to switch Current, `d` to mark a task done,
   and a `y/n` confirmation on `x`.

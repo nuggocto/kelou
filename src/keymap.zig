@@ -2,6 +2,7 @@ const std = @import("std");
 
 // Codepoints matching libvaxis Key constants (verified at comptime in tui.zig).
 pub const key_enter: u21 = 0x0D;
+pub const key_escape: u21 = 0x1B;
 pub const key_up: u21 = 57352;
 pub const key_down: u21 = 57353;
 
@@ -20,6 +21,7 @@ pub const UiCommand = enum {
     edit_title,
     mark_done,
     delete_task,
+    open_notes,
     space,
     pause_resume,
     start_break,
@@ -48,6 +50,7 @@ pub fn mapKey(codepoint: u21, mods: Modifiers) ?UiCommand {
         'e', 'E' => .edit_title,
         'd', 'D' => .mark_done,
         'x', 'X' => .delete_task,
+        'n', 'N' => .open_notes,
         ' ' => .space,
         'p', 'P' => .pause_resume,
         'b', 'B' => .start_break,
@@ -76,6 +79,8 @@ test "mapKey handles navigation, actions, Ctrl-C, and ignores modified or unknow
         .{ .cp = 'D', .want = .mark_done },
         .{ .cp = 'x', .want = .delete_task },
         .{ .cp = 'X', .want = .delete_task },
+        .{ .cp = 'n', .want = .open_notes },
+        .{ .cp = 'N', .want = .open_notes },
         .{ .cp = ' ', .want = .space },
         .{ .cp = 'p', .want = .pause_resume },
         .{ .cp = 'P', .want = .pause_resume },

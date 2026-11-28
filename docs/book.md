@@ -177,6 +177,8 @@ an input keeps the case you type):
 - `e`: rename the selected task in place
 - `d`: mark the selected task done
 - `x`: ask `Delete "<title>"? y/n`; only `y` deletes, any other key cancels
+- `n`: open the notes view for the selected task (`j`/`k` move, `a` add, `e`
+  edit, `x` delete with `y/n`, `Esc`/`q` back)
 - `Space`: start focus when idle, expired, or on a break; pause or resume focus
 - `p`: pause or resume the active interval (focus or break)
 - `b`: start a break
@@ -184,12 +186,21 @@ an input keeps the case you type):
 - `t`: edit focus and break durations in minutes (`Tab` switches fields)
 - `q` or `Ctrl-C`: quit
 
-The main screen shows **Current** (with phase and countdown on the right),
-**Todo** (oldest first, up to 200 items, scrolled to keep the cursor visible),
-and **Done today** (completed since local midnight via `localtime.LocalTime.system`,
-up to 100 items). Todo and Done today are loaded into a per-reload arena that
-resets on every refresh, and selection stays on the same task id across reloads
-(clamping if that task disappears).
+The main screen shows **Current** (with phase and countdown on the right), an
+optional **Last note** row with the first line of the Current task's latest
+note, **Todo** (oldest first, up to 200 items, scrolled to keep the cursor
+visible), and **Done today** (completed since local midnight via
+`localtime.LocalTime.system`, up to 100 items). Todo and Done today are loaded
+into a per-reload arena that resets on every refresh, and selection stays on the
+same task id across reloads (clamping if that task disappears).
+
+Adding or editing a note writes to a `0600` temp file in `$XDG_RUNTIME_DIR` (or
+`/tmp`), suspends `libvaxis` and restores cooked mode, runs `$VISUAL` (then
+`$EDITOR`, then `vi`) through `sh -c '$EDITOR_CMD "$1"'`, and re-enters raw mode
+and the alt screen on exit. Empty edits cancel; edits over 4 KiB or containing
+invalid bytes keep the previous note, leave the temp file intact, and display
+its path on the message line. The Waybar watcher also loads the Current task's
+latest note and appends it after a newline in the JSON `tooltip`.
 
 Because `libvaxis`'s event loop owns terminal reads, the TUI spawns one helper
 thread that polls an `eventfd` with a 250 ms timeout and posts `.tick` and

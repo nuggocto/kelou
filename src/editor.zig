@@ -1,0 +1,172 @@
+const std = @import("std");
+const linux = std.os.linux;
+const task = @import("task.zig");
+
+pub const max_read_bytes: usize = task.max_note_bytes + 64;
+
+pub const Env = struct {
+    visual: ?[]const u8 = null,
+    editor: ?[]const u8 = null,
+    xdg_runtime_dir: ?[]const u8 = null,
+};
+
+pub const ReadResult = union(enum) {
+    empty,
+    ok: []const u8,
+    too_long,
+    invalid: task.TextError,
+};
+
+var temp_seq: std.atomic.Value(u64) = .init(0);
+
+/// Picks the editor command from `$VISUAL`, then `$EDITOR`, then `vi`.
+pub fn chooseCommand(env: Env) []const u8 {
+    if (env.visual) |v| {
+        const trimmed = std.mem.trim(u8, v, &std.ascii.whitespace);
+        if (trimmed.len > 0) return trimmed;
+    }
+    if (env.editor) |e| {
+        const trimmed = std.mem.trim(u8, e, &std.ascii.whitespace);
+        if (trimmed.len > 0) return trimmed;
+    }
+    return "vi";
+}
+
+/// Picks `$XDG_RUNTIME_DIR` when set and absolute, otherwise `/tmp`.
+pub fn tempDir(env: Env) []const u8 {
+    if (env.xdg_runtime_dir) |raw| {
+        const dir = std.mem.trimEnd(u8, raw, "/");
+        if (dir.len > 0 and dir[0] == '/') return dir;
+    }
+    return "/tmp";
+}
+
+/// Creates a private (`0600`) temp file for note editing and writes `initial`.
+pub fn createTempFile(
+    path_buf: *[std.fs.max_path_bytes]u8,
+    env: Env,
+    initial: []const u8,
+) ![:0]const u8 {
+    const dir = tempDir(env);
+    const pid = linux.getpid();
+
+    var attempt: usize = 0;
+    while (attempt < 32) : (attempt += 1) {
+        const seq = temp_seq.fetchAdd(1, .monotonic);
+        const slice = std.fmt.bufPrint(
+            path_buf[0 .. path_buf.len - 1],
+            "{s}/kelou-note-{d}-{d}.txt",
+            .{ dir, pid, seq },
+        ) catch return error.PathTooLong;
+        path_buf[slice.len] = 0;
+        const path: [:0]const u8 = path_buf[0..slice.len :0];
+
+        const rc = linux.open(path.ptr, .{
+            .ACCMODE = .WRONLY,
+            .CREAT = true,
+            .EXCL = true,
+            .CLOEXEC = true,
+        }, 0o600);
+        switch (linux.errno(rc)) {
+            .SUCCESS => {
+                const fd: std.posix.fd_t = @intCast(rc);
+                defer _ = linux.close(fd);
+                try writeAll(fd, initial);
+                return path;
+            },
+            .EXIST => continue,
+            else => return error.CreateTempFailed,
+        }
+    }
+
+    return error.CreateTempFailed;
+}
+
+/// Runs `$EDITOR_CMD "$1"` through `sh`, inheriting the terminal.
+/// Passing the path as `$1` avoids splicing filenames into the command string
+/// while allowing `$EDITOR_CMD` to include arguments such as `code --wait`.
+pub fn runEditor(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    base_env: *const std.process.Environ.Map,
+    command: []const u8,
+    file_path: []const u8,
+) !bool {
+    var child_env = try base_env.clone(allocator);
+    defer child_env.deinit();
+    try child_env.put("EDITOR_CMD", command);
+
+    var child = try std.process.spawn(io, .{
+        .argv = &.{ "sh", "-c", "$EDITOR_CMD \"$1\"", "sh", file_path },
+        .environ_map = &child_env,
+        .stdin = .inherit,
+        .stdout = .inherit,
+        .stderr = .inherit,
+    });
+    const term = try child.wait(io);
+    return switch (term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+}
+
+/// Reads back the edited temp file with a bounded cap slightly above 4 KiB,
+/// trims trailing whitespace, and validates the note body.
+pub fn readEditedFile(
+    io: std.Io,
+    path: [:0]const u8,
+    buf: *[max_read_bytes]u8,
+) !ReadResult {
+    const file = try std.Io.Dir.openFileAbsolute(io, path, .{ .mode = .read_only });
+    defer file.close(io);
+
+    var total: usize = 0;
+    while (total < buf.len) {
+        const n = try std.posix.read(file.handle, buf[total..]);
+        if (n == 0) break;
+        total += n;
+    }
+
+    if (total == buf.len) {
+        var extra: [1]u8 = undefined;
+        if (try std.posix.read(file.handle, &extra) > 0) return .too_long;
+    }
+
+    const trimmed = std.mem.trimEnd(u8, buf[0..total], &std.ascii.whitespace);
+    if (trimmed.len == 0) return .empty;
+
+    const valid = task.validateNoteBody(trimmed) catch |err| switch (err) {
+        error.Empty => return .empty,
+        error.TooLong => return .too_long,
+        error.InvalidUtf8, error.ControlChar => return .{ .invalid = err },
+    };
+    return .{ .ok = valid };
+}
+
+fn writeAll(fd: std.posix.fd_t, bytes: []const u8) !void {
+    var written: usize = 0;
+    while (written < bytes.len) {
+        const rc = linux.write(fd, bytes[written..].ptr, bytes.len - written);
+        switch (linux.errno(rc)) {
+            .SUCCESS => written += rc,
+            .INTR => continue,
+            else => return error.WriteTempFailed,
+        }
+    }
+}
+
+test "chooseCommand prefers VISUAL, falls back to EDITOR, then vi" {
+    const Case = struct { Env, []const u8 };
+    const cases = [_]Case{
+        .{ .{ .visual = "nvim", .editor = "nano" }, "nvim" },
+        .{ .{ .visual = "code --wait", .editor = "vi" }, "code --wait" },
+        .{ .{ .visual = "   ", .editor = "helix" }, "helix" },
+        .{ .{ .visual = "", .editor = "vim" }, "vim" },
+        .{ .{ .visual = null, .editor = "nano" }, "nano" },
+        .{ .{ .visual = "", .editor = "" }, "vi" },
+        .{ .{}, "vi" },
+    };
+    for (cases) |c| {
+        try std.testing.expectEqualStrings(c[1], chooseCommand(c[0]));
+    }
+}

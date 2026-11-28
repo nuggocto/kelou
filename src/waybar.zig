@@ -10,11 +10,15 @@ const error_classes = [_][]const u8{"error"};
 const json_framing_bytes =
     "{\"text\":\"\",\"tooltip\":\"\",\"class\":[\"focus\",\"running\"]}\n".len;
 
+/// Worst-case tooltip: 256-byte title + `\n` + 4096-byte latest note.
+pub const max_tooltip_bytes: usize = task.max_title_bytes + 1 + task.max_note_bytes;
+
 /// Worst-case single JSON line: a 277-byte text (`bar.max_text_len`) and a
-/// 256-byte tooltip (`task.max_title_bytes`), each potentially escaped to
-/// `\u00XX` (6 bytes per input byte), plus fixed JSON framing.
+/// 4353-byte tooltip (`max_tooltip_bytes`: 256-byte title, 1 newline, and a
+/// 4096-byte note), each potentially escaped to `\u00XX` (6 bytes per input
+/// byte), plus fixed JSON framing.
 pub const max_line_bytes: usize =
-    bar.max_text_len * 6 + task.max_title_bytes * 6 + json_framing_bytes;
+    bar.max_text_len * 6 + max_tooltip_bytes * 6 + json_framing_bytes;
 
 pub const Error = error{
     BufferTooSmall,
@@ -25,6 +29,23 @@ const Payload = struct {
     tooltip: []const u8,
     class: []const []const u8,
 };
+
+/// Combines the Current title and its latest note (separated by `\n`) into
+/// `buf`, or returns `""` when there is no Current task.
+pub fn formatTooltip(
+    buf: *[max_tooltip_bytes]u8,
+    title: ?[]const u8,
+    latest_note: ?[]const u8,
+) []const u8 {
+    const t = title orelse return "";
+    const note = latest_note orelse return t;
+    std.debug.assert(t.len + 1 + note.len <= buf.len);
+
+    @memcpy(buf[0..t.len], t);
+    buf[t.len] = '\n';
+    @memcpy(buf[t.len + 1 ..][0..note.len], note);
+    return buf[0 .. t.len + 1 + note.len];
+}
 
 /// Serializes one Waybar JSON line (`{"text":...,"tooltip":...,"class":[...]}\n`)
 /// into `buf` using `std.json.Stringify`.
@@ -78,23 +99,42 @@ test "bar and waybar format every state, error, and escaped JSON cleanly" {
     const f_ms = 18 * timer.ms_per_minute + 42 * timer.ms_per_second;
     const r_ms = 4 * timer.ms_per_minute + 12 * timer.ms_per_second;
 
-    const Case = struct { timer.State, i64, ?[]const u8, []const u8, []const []const u8 };
+    const Case = struct {
+        timer.State,
+        i64,
+        ?[]const u8,
+        ?[]const u8,
+        []const u8,
+        []const u8,
+        []const []const u8,
+    };
     const cases = [_]Case{
-        .{ .idle, 0, null, "", &.{"idle"} },
-        .{ .focus_running, f_ms, t, "18:42 · Fix nav", &.{ "focus", "running" } },
-        .{ .focus_paused, f_ms, t, "Paused · 18:42 · Fix nav", &.{ "focus", "paused" } },
-        .{ .focus_expired, 0, t, "Time's up · Fix nav", &.{ "focus", "expired" } },
-        .{ .rest_running, r_ms, null, "Break · 04:12", &.{ "break", "running" } },
-        .{ .rest_paused, r_ms, null, "Paused · Break · 04:12", &.{ "break", "paused" } },
-        .{ .rest_expired, 0, null, "Break over", &.{ "break", "expired" } },
+        .{ .idle, 0, null, null, "", "", &.{"idle"} },
+        .{ .focus_running, f_ms, t, null, "18:42 · Fix nav", t, &.{ "focus", "running" } },
+        .{
+            .focus_running,
+            f_ms,
+            t,
+            "Next: check Tab\nSecond line",
+            "18:42 · Fix nav",
+            "Fix nav\nNext: check Tab\nSecond line",
+            &.{ "focus", "running" },
+        },
+        .{ .focus_paused, f_ms, t, null, "Paused · 18:42 · Fix nav", t, &.{ "focus", "paused" } },
+        .{ .focus_expired, 0, t, null, "Time's up · Fix nav", t, &.{ "focus", "expired" } },
+        .{ .rest_running, r_ms, null, null, "Break · 04:12", "", &.{ "break", "running" } },
+        .{ .rest_paused, r_ms, null, null, "Paused · Break · 04:12", "", &.{ "break", "paused" } },
+        .{ .rest_expired, 0, null, null, "Break over", "", &.{ "break", "expired" } },
     };
 
     var bar_buf: [bar.max_text_len]u8 = undefined;
+    var tip_buf: [max_tooltip_bytes]u8 = undefined;
     var line_buf: [max_line_bytes]u8 = undefined;
     for (cases) |c| {
         const display = bar.render(&bar_buf, c[0], c[1], c[2]);
-        const line = try formatLine(&line_buf, display, c[2] orelse "");
-        try expectJson(line, c[3], c[2] orelse "", c[4]);
+        const tip = formatTooltip(&tip_buf, c[2], c[3]);
+        const line = try formatLine(&line_buf, display, tip);
+        try expectJson(line, c[4], c[5], c[6]);
     }
 
     const err_line = try formatError(&line_buf, "database is damaged");

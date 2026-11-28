@@ -3,6 +3,7 @@ const linux = std.os.linux;
 const vaxis = @import("vaxis");
 
 const clock = @import("clock.zig");
+const editor = @import("editor.zig");
 const keymap = @import("keymap.zig");
 const localtime = @import("localtime.zig");
 const store = @import("store.zig");
@@ -13,6 +14,7 @@ const view = @import("view.zig");
 
 comptime {
     std.debug.assert(keymap.key_enter == vaxis.Key.enter);
+    std.debug.assert(keymap.key_escape == vaxis.Key.escape);
     std.debug.assert(keymap.key_up == vaxis.Key.up);
     std.debug.assert(keymap.key_down == vaxis.Key.down);
 }
@@ -30,11 +32,23 @@ const Mode = enum {
     edit_title,
     edit_durations,
     confirm_delete,
+    notes,
+    confirm_delete_note,
 };
 
 const DurationField = enum {
     focus,
     rest,
+};
+
+const KeyResult = union(enum) {
+    none,
+    quit,
+    add_note: transition.TaskId,
+    edit_note: struct {
+        task_id: transition.TaskId,
+        note_id: store.NoteId,
+    },
 };
 
 const query_timeout = std.Io.Duration.fromMilliseconds(250);
@@ -117,18 +131,29 @@ const AppState = struct {
     allocator: std.mem.Allocator,
     db: *store.Store,
     list_arena: std.heap.ArenaAllocator,
+    notes_arena: std.heap.ArenaAllocator,
     last_data_version: i64 = 0,
     last_day_number: i64 = 0,
     title_buf: [task.max_title_bytes]u8 = undefined,
     loaded: store.Loaded = undefined,
+    last_note_buf: [task.max_note_bytes]u8 = undefined,
+    last_note_len: usize = 0,
+    has_last_note: bool = false,
     todo: []store.TaskRow = &.{},
     done_today: []store.TaskRow = &.{},
     selection: view.Selection = .{},
     mode: Mode = .main,
     edit_task_id: ?transition.TaskId = null,
     confirm_delete_id: ?transition.TaskId = null,
-    prompt_buf: [view.max_delete_prompt_bytes]u8 = undefined,
-    prompt_len: usize = 0,
+    notes_task_id: ?transition.TaskId = null,
+    notes_title_buf: [task.max_title_bytes]u8 = undefined,
+    notes_title_len: usize = 0,
+    notes: []store.NoteRow = &.{},
+    note_index: usize = 0,
+    note_scroll: usize = 0,
+    confirm_delete_note_id: ?store.NoteId = null,
+    dyn_msg_buf: [std.fs.max_path_bytes + 64]u8 = undefined,
+    dyn_msg_len: usize = 0,
     message: ?[]const u8 = null,
     title_input: vaxis.widgets.TextInput,
     focus_input: vaxis.widgets.TextInput,
@@ -145,6 +170,7 @@ const AppState = struct {
             .allocator = allocator,
             .db = db,
             .list_arena = std.heap.ArenaAllocator.init(allocator),
+            .notes_arena = std.heap.ArenaAllocator.init(allocator),
             .title_input = vaxis.widgets.TextInput.init(allocator),
             .focus_input = vaxis.widgets.TextInput.init(allocator),
             .rest_input = vaxis.widgets.TextInput.init(allocator),
@@ -156,6 +182,7 @@ const AppState = struct {
 
     fn deinit(self: *AppState) void {
         self.list_arena.deinit();
+        self.notes_arena.deinit();
         self.title_input.deinit();
         self.focus_input.deinit();
         self.rest_input.deinit();
@@ -165,10 +192,31 @@ const AppState = struct {
         return self.loaded.currentTitle(&self.title_buf);
     }
 
+    fn latestNote(self: *const AppState) ?[]const u8 {
+        if (!self.has_last_note) return null;
+        return self.last_note_buf[0..self.last_note_len];
+    }
+
+    fn notesTitle(self: *const AppState) []const u8 {
+        return self.notes_title_buf[0..self.notes_title_len];
+    }
+
+    fn setStaticMessage(self: *AppState, msg: ?[]const u8) void {
+        self.dyn_msg_len = 0;
+        self.message = msg;
+    }
+
+    fn setDynamicMessage(self: *AppState, comptime fmt: []const u8, args: anytype) void {
+        const written = std.fmt.bufPrint(&self.dyn_msg_buf, fmt, args) catch {
+            self.setStaticMessage("Error");
+            return;
+        };
+        self.dyn_msg_len = written.len;
+        self.message = null;
+    }
+
     fn activeMessage(self: *const AppState) ?[]const u8 {
-        if (self.mode == .confirm_delete and self.prompt_len > 0) {
-            return self.prompt_buf[0..self.prompt_len];
-        }
+        if (self.dyn_msg_len > 0) return self.dyn_msg_buf[0..self.dyn_msg_len];
         return self.message;
     }
 
@@ -178,6 +226,16 @@ const AppState = struct {
         const version = try self.db.dataVersion();
         var next_title_buf: [task.max_title_bytes]u8 = undefined;
         const next_loaded = try self.db.load(&next_title_buf);
+
+        var next_note_buf: [task.max_note_bytes]u8 = undefined;
+        var next_note_len: usize = 0;
+        var next_has_note = false;
+        if (next_loaded.snapshot.current) |cur_id| {
+            if (try self.db.latestNote(cur_id, &next_note_buf)) |n| {
+                next_note_len = n.len;
+                next_has_note = true;
+            }
+        }
 
         const now_ms = clock.nowMs(self.io);
         const day_num = localtime.LocalTime.system.dayNumber(now_ms);
@@ -201,11 +259,38 @@ const AppState = struct {
 
         self.title_buf = next_title_buf;
         self.loaded = next_loaded;
+        if (next_has_note) {
+            @memcpy(self.last_note_buf[0..next_note_len], next_note_buf[0..next_note_len]);
+        }
+        self.last_note_len = next_note_len;
+        self.has_last_note = next_has_note;
         self.todo = next_todo;
         self.done_today = next_done;
         self.last_data_version = version;
         self.last_day_number = day_num;
         _ = self.selected();
+
+        if (self.mode == .notes or self.mode == .confirm_delete_note) {
+            try self.reloadNotes();
+        }
+    }
+
+    fn reloadNotes(self: *AppState) !void {
+        const tid = self.notes_task_id orelse return;
+        self.notes = &.{};
+        _ = self.notes_arena.reset(.retain_capacity);
+        const next_notes = try self.db.listNotes(
+            self.notes_arena.allocator(),
+            tid,
+            view.max_notes_items,
+        );
+        self.notes = next_notes;
+        if (self.notes.len == 0) {
+            self.note_index = 0;
+            self.note_scroll = 0;
+        } else if (self.note_index >= self.notes.len) {
+            self.note_index = self.notes.len - 1;
+        }
     }
 
     fn selected(self: *AppState) ?view.SelectedTask {
@@ -223,7 +308,7 @@ const AppState = struct {
             self.currentTitle(),
             self.todo,
         );
-        self.message = null;
+        self.setStaticMessage(null);
     }
 
     fn syncOnTick(self: *AppState) void {
@@ -231,100 +316,121 @@ const AppState = struct {
         const day_num = localtime.LocalTime.system.dayNumber(clock.nowMs(self.io));
         if (version == self.last_data_version and day_num == self.last_day_number) return;
         self.reload() catch |err| {
-            self.message = storeErrorMessage(err);
+            self.setStaticMessage(storeErrorMessage(err));
         };
     }
 
     fn applyOutcome(self: *AppState, outcome: transition.Outcome) void {
         switch (outcome) {
             .changed => {
-                self.message = null;
+                self.setStaticMessage(null);
                 self.reload() catch |err| {
-                    self.message = storeErrorMessage(err);
+                    self.setStaticMessage(storeErrorMessage(err));
                 };
             },
-            .no_op => self.message = null,
+            .no_op => self.setStaticMessage(null),
             .refused => |reason| {
-                self.message = switch (reason) {
+                self.setStaticMessage(switch (reason) {
                     .stop_focus_first => "Stop focus first",
                     .no_current_task => "Pick a task first",
-                };
+                });
             },
         }
     }
 
     fn applyAction(self: *AppState, action: transition.Action) void {
         const outcome = self.db.apply(action, clock.Clock.system(&self.io)) catch |err| {
-            self.message = storeErrorMessage(err);
+            self.setStaticMessage(storeErrorMessage(err));
             return;
         };
         self.applyOutcome(outcome);
     }
 
-    fn handleKey(self: *AppState, key: vaxis.Key) !bool {
-        if (key.matches('c', .{ .ctrl = true })) return true;
+    fn handleKey(self: *AppState, key: vaxis.Key) !KeyResult {
+        if (key.matches('c', .{ .ctrl = true })) return .quit;
 
         return switch (self.mode) {
             .main => self.handleMainKey(key),
             .new_task, .edit_title => try self.handleTitleInputKey(key),
             .edit_durations => try self.handleDurationInputKey(key),
             .confirm_delete => self.handleConfirmDeleteKey(key),
+            .notes => self.handleNotesKey(key),
+            .confirm_delete_note => self.handleConfirmDeleteNoteKey(key),
         };
     }
 
-    fn handleMainKey(self: *AppState, key: vaxis.Key) bool {
+    fn handleMainKey(self: *AppState, key: vaxis.Key) KeyResult {
         const mods: keymap.Modifiers = .{
             .shift = key.mods.shift,
             .ctrl = key.mods.ctrl,
             .alt = key.mods.alt,
             .super = key.mods.super,
         };
-        const cmd = keymap.mapKey(key.codepoint, mods) orelse return false;
+        const cmd = keymap.mapKey(key.codepoint, mods) orelse return .none;
 
         switch (cmd) {
-            .quit => return true,
+            .quit => return .quit,
             .move_down => self.moveSelection(1),
             .move_up => self.moveSelection(-1),
             .select_current => {
-                const sel = self.selected() orelse return false;
+                const sel = self.selected() orelse return .none;
                 if (!sel.is_current) self.applyAction(.{ .switch_task = sel.id });
             },
             .new_task => {
                 self.title_input.clearRetainingCapacity();
-                self.message = null;
+                self.setStaticMessage(null);
                 self.mode = .new_task;
             },
             .edit_title => {
                 const sel = self.selected() orelse {
-                    self.message = "No task selected";
-                    return false;
+                    self.setStaticMessage("No task selected");
+                    return .none;
                 };
                 self.title_input.clearRetainingCapacity();
                 self.title_input.insertSliceAtCursor(sel.title) catch {
-                    self.message = "Out of memory";
-                    return false;
+                    self.setStaticMessage("Out of memory");
+                    return .none;
                 };
                 self.edit_task_id = sel.id;
-                self.message = null;
+                self.setStaticMessage(null);
                 self.mode = .edit_title;
             },
             .mark_done => {
                 const sel = self.selected() orelse {
-                    self.message = "No task selected";
-                    return false;
+                    self.setStaticMessage("No task selected");
+                    return .none;
                 };
                 self.applyAction(.{ .mark_done = sel.id });
             },
             .delete_task => {
                 const sel = self.selected() orelse {
-                    self.message = "No task selected";
-                    return false;
+                    self.setStaticMessage("No task selected");
+                    return .none;
                 };
-                const prompt = view.formatDeletePrompt(&self.prompt_buf, sel.title);
-                self.prompt_len = prompt.len;
-                self.confirm_delete_id = sel.id;
+                var pbuf: [view.max_delete_prompt_bytes]u8 = undefined;
+                const prompt = view.formatDeletePrompt(&pbuf, sel.title);
+                @memcpy(self.dyn_msg_buf[0..prompt.len], prompt);
+                self.dyn_msg_len = prompt.len;
                 self.message = null;
+                self.confirm_delete_id = sel.id;
                 self.mode = .confirm_delete;
+            },
+            .open_notes => {
+                const sel = self.selected() orelse {
+                    self.setStaticMessage("No task selected");
+                    return .none;
+                };
+                self.notes_task_id = sel.id;
+                @memcpy(self.notes_title_buf[0..sel.title.len], sel.title);
+                self.notes_title_len = sel.title.len;
+                self.note_index = 0;
+                self.note_scroll = 0;
+                self.mode = .notes;
+                self.setStaticMessage(null);
+                self.reloadNotes() catch |err| {
+                    self.mode = .main;
+                    self.setStaticMessage(storeErrorMessage(err));
+                };
             },
             .space => self.applyAction(.space),
             .pause_resume => self.applyAction(.toggle),
@@ -332,22 +438,96 @@ const AppState = struct {
             .stop => self.applyAction(.stop),
             .edit_durations => self.openDurationForm(),
         }
-        return false;
+        return .none;
     }
 
-    fn handleConfirmDeleteKey(self: *AppState, key: vaxis.Key) bool {
+    fn handleConfirmDeleteKey(self: *AppState, key: vaxis.Key) KeyResult {
         const target_id = self.confirm_delete_id;
         self.confirm_delete_id = null;
-        self.prompt_len = 0;
+        self.setStaticMessage(null);
         self.mode = .main;
 
         const unmodified = !key.mods.ctrl and !key.mods.alt and !key.mods.super;
         if (unmodified and (key.codepoint == 'y' or key.codepoint == 'Y')) {
             if (target_id) |id| self.applyAction(.{ .delete_task = id });
-        } else {
-            self.message = null;
         }
-        return false;
+        return .none;
+    }
+
+    fn handleNotesKey(self: *AppState, key: vaxis.Key) KeyResult {
+        if (key.mods.alt or key.mods.super or key.mods.ctrl) return .none;
+        const tid = self.notes_task_id orelse {
+            self.mode = .main;
+            return .none;
+        };
+
+        switch (key.codepoint) {
+            keymap.key_escape, 'q', 'Q' => {
+                self.mode = .main;
+                self.notes_task_id = null;
+                self.setStaticMessage(null);
+                self.reload() catch |err| {
+                    self.setStaticMessage(storeErrorMessage(err));
+                };
+            },
+            'j', 'J', keymap.key_down => {
+                if (self.notes.len > 0 and self.note_index + 1 < self.notes.len) {
+                    self.note_index += 1;
+                }
+                self.setStaticMessage(null);
+            },
+            'k', 'K', keymap.key_up => {
+                self.note_index -|= 1;
+                self.setStaticMessage(null);
+            },
+            'a', 'A' => {
+                self.setStaticMessage(null);
+                return .{ .add_note = tid };
+            },
+            'e', 'E' => {
+                if (self.notes.len == 0) {
+                    self.setStaticMessage("No note selected");
+                    return .none;
+                }
+                self.setStaticMessage(null);
+                return .{ .edit_note = .{
+                    .task_id = tid,
+                    .note_id = self.notes[self.note_index].id,
+                } };
+            },
+            'x', 'X' => {
+                if (self.notes.len == 0) {
+                    self.setStaticMessage("No note selected");
+                    return .none;
+                }
+                self.confirm_delete_note_id = self.notes[self.note_index].id;
+                self.setStaticMessage("Delete note? y/n");
+                self.mode = .confirm_delete_note;
+            },
+            else => {},
+        }
+        return .none;
+    }
+
+    fn handleConfirmDeleteNoteKey(self: *AppState, key: vaxis.Key) KeyResult {
+        const target_id = self.confirm_delete_note_id;
+        self.confirm_delete_note_id = null;
+        self.setStaticMessage(null);
+        self.mode = .notes;
+
+        const unmodified = !key.mods.ctrl and !key.mods.alt and !key.mods.super;
+        if (unmodified and (key.codepoint == 'y' or key.codepoint == 'Y')) {
+            if (target_id) |nid| {
+                self.db.deleteNote(nid) catch |err| {
+                    self.setStaticMessage(storeErrorMessage(err));
+                    return .none;
+                };
+                self.reload() catch |err| {
+                    self.setStaticMessage(storeErrorMessage(err));
+                };
+            }
+        }
+        return .none;
     }
 
     fn openDurationForm(self: *AppState) void {
@@ -364,77 +544,77 @@ const AppState = struct {
         self.rest_input.insertSliceAtCursor(rest_str) catch return;
 
         self.duration_field = .focus;
-        self.message = null;
+        self.setStaticMessage(null);
         self.mode = .edit_durations;
     }
 
-    fn handleTitleInputKey(self: *AppState, key: vaxis.Key) !bool {
+    fn handleTitleInputKey(self: *AppState, key: vaxis.Key) !KeyResult {
         if (key.matches(vaxis.Key.escape, .{})) {
             self.edit_task_id = null;
             self.mode = .main;
-            self.message = null;
-            return false;
+            self.setStaticMessage(null);
+            return .none;
         }
-        if (key.matches(vaxis.Key.tab, .{})) return false;
+        if (key.matches(vaxis.Key.tab, .{})) return .none;
 
         if (key.matches(vaxis.Key.enter, .{})) {
             const raw = try self.title_input.toOwnedContents(self.allocator);
             defer self.allocator.free(raw);
 
             const valid = task.validateTitle(raw) catch |err| {
-                self.message = titleErrorMessage(err);
-                return false;
+                self.setStaticMessage(titleErrorMessage(err));
+                return .none;
             };
 
             if (self.mode == .new_task) {
                 const clk = clock.Clock.system(&self.io);
                 if (self.loaded.snapshot.current == null) {
                     const outcome = self.db.createCurrentTask(valid, clk) catch |err| {
-                        self.message = storeErrorMessage(err);
-                        return false;
+                        self.setStaticMessage(storeErrorMessage(err));
+                        return .none;
                     };
                     self.mode = .main;
                     self.applyOutcome(outcome);
                 } else {
                     _ = self.db.createTask(valid, clk) catch |err| {
-                        self.message = storeErrorMessage(err);
-                        return false;
+                        self.setStaticMessage(storeErrorMessage(err));
+                        return .none;
                     };
                     self.mode = .main;
-                    self.message = null;
+                    self.setStaticMessage(null);
                     try self.reload();
                 }
             } else {
                 const target_id = self.edit_task_id orelse {
                     self.mode = .main;
-                    self.message = "No task selected";
-                    return false;
+                    self.setStaticMessage("No task selected");
+                    return .none;
                 };
                 self.db.renameTask(target_id, valid) catch |err| {
-                    self.message = storeErrorMessage(err);
-                    return false;
+                    self.setStaticMessage(storeErrorMessage(err));
+                    return .none;
                 };
                 self.edit_task_id = null;
                 self.mode = .main;
-                self.message = null;
+                self.setStaticMessage(null);
                 try self.reload();
             }
-            return false;
+            return .none;
         }
 
         try self.title_input.update(.{ .key_press = key });
-        return false;
+        return .none;
     }
 
-    fn handleDurationInputKey(self: *AppState, key: vaxis.Key) !bool {
+    fn handleDurationInputKey(self: *AppState, key: vaxis.Key) !KeyResult {
         if (key.matches(vaxis.Key.escape, .{})) {
             self.mode = .main;
-            self.message = null;
-            return false;
+            self.setStaticMessage(null);
+            return .none;
         }
         if (key.matches(vaxis.Key.tab, .{})) {
             self.duration_field = if (self.duration_field == .focus) .rest else .focus;
-            return false;
+            return .none;
         }
         if (key.matches(vaxis.Key.enter, .{})) {
             const focus_raw = try self.focus_input.toOwnedContents(self.allocator);
@@ -443,18 +623,18 @@ const AppState = struct {
             defer self.allocator.free(rest_raw);
 
             const durations = view.parseDurationForm(focus_raw, rest_raw) catch {
-                self.message = "Durations must be whole minutes from 1 to 180";
-                return false;
+                self.setStaticMessage("Durations must be whole minutes from 1 to 180");
+                return .none;
             };
 
             self.db.setDurations(durations) catch |err| {
-                self.message = storeErrorMessage(err);
-                return false;
+                self.setStaticMessage(storeErrorMessage(err));
+                return .none;
             };
             self.mode = .main;
-            self.message = null;
+            self.setStaticMessage(null);
             try self.reload();
-            return false;
+            return .none;
         }
 
         const active = switch (self.duration_field) {
@@ -462,7 +642,7 @@ const AppState = struct {
             .rest => &self.rest_input,
         };
         try active.update(.{ .key_press = key });
-        return false;
+        return .none;
     }
 };
 
@@ -529,8 +709,33 @@ pub fn run(
         switch (event) {
             .quit => break,
             .key_press => |key| {
-                const should_quit = try app.handleKey(key);
-                if (should_quit) break;
+                const res = try app.handleKey(key);
+                switch (res) {
+                    .quit => break,
+                    .none => {},
+                    .add_note => |tid| try runNoteEditor(
+                        io,
+                        allocator,
+                        env_map,
+                        &vx,
+                        &tty,
+                        &loop,
+                        &app,
+                        tid,
+                        null,
+                    ),
+                    .edit_note => |edit| try runNoteEditor(
+                        io,
+                        allocator,
+                        env_map,
+                        &vx,
+                        &tty,
+                        &loop,
+                        &app,
+                        edit.task_id,
+                        edit.note_id,
+                    ),
+                }
                 try drawAndRender(&vx, &tty, &app);
             },
             .winsize => |ws| {
@@ -545,16 +750,126 @@ pub fn run(
     }
 }
 
+fn editorEnv(env_map: *const std.process.Environ.Map) editor.Env {
+    return .{
+        .visual = env_map.get("VISUAL"),
+        .editor = env_map.get("EDITOR"),
+        .xdg_runtime_dir = env_map.get("XDG_RUNTIME_DIR"),
+    };
+}
+
+fn runNoteEditor(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    env_map: *const std.process.Environ.Map,
+    vx: *vaxis.Vaxis,
+    tty: *vaxis.Tty,
+    loop: *vaxis.Loop(Event),
+    app: *AppState,
+    task_id: transition.TaskId,
+    edit_note_id: ?store.NoteId,
+) !void {
+    const initial: []const u8 = if (edit_note_id) |nid| blk: {
+        for (app.notes) |n| {
+            if (n.id == nid) break :blk n.body;
+        }
+        app.setStaticMessage("Note no longer exists");
+        return;
+    } else "";
+
+    const env = editorEnv(env_map);
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const temp_path = editor.createTempFile(&path_buf, env, initial) catch {
+        app.setStaticMessage("Could not create temporary file");
+        return;
+    };
+
+    // Hand the terminal back to cooked mode while the external editor runs.
+    loop.stop();
+    vx.resetState(tty.writer()) catch {};
+    // Use Linux kernel tcsetattr ioctl to match libvaxis's kernel termios struct.
+    _ = linux.tcsetattr(tty.fd.handle, .FLUSH, &tty.termios);
+
+    const cmd = editor.chooseCommand(env);
+    const exited_ok = editor.runEditor(io, allocator, env_map, cmd, temp_path) catch false;
+
+    // Always restore raw mode, alt screen, and event loop before returning.
+    _ = try vaxis.Tty.makeRaw(tty.fd.handle);
+    try vx.enterAltScreen(tty.writer());
+    try vx.setTitle(tty.writer(), "Kelou");
+    if (tty.getWinsize()) |ws| {
+        vx.resize(allocator, tty.writer(), ws) catch {};
+    } else |_| {}
+    vx.queueRefresh();
+    try loop.start();
+
+    if (!exited_ok) {
+        app.setDynamicMessage("Editor failed; kept your text in {s}", .{temp_path});
+        return;
+    }
+
+    var read_buf: [editor.max_read_bytes]u8 = undefined;
+    const edited = editor.readEditedFile(io, temp_path, &read_buf) catch {
+        app.setDynamicMessage("Could not read note; kept your text in {s}", .{temp_path});
+        return;
+    };
+
+    switch (edited) {
+        .empty => {
+            std.Io.Dir.cwd().deleteFile(io, temp_path) catch {};
+            app.setStaticMessage(null);
+        },
+        .too_long => {
+            app.setDynamicMessage("Note too long; kept your text in {s}", .{temp_path});
+        },
+        .invalid => {
+            app.setDynamicMessage("Note has invalid text; kept your text in {s}", .{temp_path});
+        },
+        .ok => |body| {
+            const clk = clock.Clock.system(&io);
+            if (edit_note_id) |nid| {
+                app.db.editNote(nid, body, clk) catch |err| {
+                    app.setDynamicMessage(
+                        "{s}; kept your text in {s}",
+                        .{ storeErrorMessage(err), temp_path },
+                    );
+                    return;
+                };
+            } else {
+                _ = app.db.addNote(task_id, body, clk) catch |err| {
+                    app.setDynamicMessage(
+                        "{s}; kept your text in {s}",
+                        .{ storeErrorMessage(err), temp_path },
+                    );
+                    return;
+                };
+            }
+            std.Io.Dir.cwd().deleteFile(io, temp_path) catch {};
+            app.setStaticMessage(null);
+            app.reload() catch |err| {
+                app.setStaticMessage(storeErrorMessage(err));
+            };
+        },
+    }
+}
+
 fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
     const win = vx.window();
     win.clear();
     win.hideCursor();
+
+    if (app.mode == .notes or app.mode == .confirm_delete_note) {
+        drawNotesView(win, app);
+        try vx.render(tty.writer());
+        return;
+    }
 
     const now_ms = clock.nowMs(app.io);
     const model = view.build(
         app.loaded.snapshot,
         app.loaded.durations,
         app.currentTitle(),
+        app.latestNote(),
         app.todo,
         app.done_today,
         &app.selection,
@@ -611,27 +926,50 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
         .style = .{ .bold = true },
     }}, .{ .row_offset = 1, .col_offset = status_col, .wrap = .none });
 
+    // Optional Last note row under Current.
+    var next_row: u16 = 2;
+    if (model.last_note_first_line) |line| {
+        _ = win.print(&.{.{
+            .text = "Last note",
+            .style = .{ .dim = true },
+        }}, .{ .row_offset = next_row, .col_offset = pad });
+        const note_width = win.width -| (value_col + pad);
+        if (note_width > 0) {
+            const note_win = win.child(.{
+                .x_off = value_col,
+                .y_off = next_row,
+                .width = note_width,
+                .height = 1,
+            });
+            _ = note_win.print(&.{.{ .text = line, .style = .{ .dim = true } }}, .{
+                .wrap = .none,
+            });
+        }
+        next_row += 1;
+    }
+
     // Durations row.
     _ = win.print(&.{.{
         .text = "Durations",
         .style = .{ .dim = true },
-    }}, .{ .row_offset = 2, .col_offset = pad });
+    }}, .{ .row_offset = next_row, .col_offset = pad });
     _ = win.print(&.{.{
         .text = model.durationsText(),
         .style = .{ .dim = true },
-    }}, .{ .row_offset = 2, .col_offset = value_col, .wrap = .none });
+    }}, .{ .row_offset = next_row, .col_offset = value_col, .wrap = .none });
+    next_row += 2;
 
     const hint_row = win.height -| 2;
     const msg_row = win.height -| 3;
     const modal_rows: u16 = switch (app.mode) {
-        .main, .confirm_delete => 0,
+        .main, .confirm_delete, .notes, .confirm_delete_note => 0,
         .new_task, .edit_title => 3,
         .edit_durations => 4,
     };
     const modal_start = msg_row -| modal_rows;
     const list_end = if (modal_rows > 0) modal_start -| 1 else msg_row -| 1;
 
-    drawLists(win, &model, &app.selection, pad, value_col, cursor_col, 4, list_end);
+    drawLists(win, &model, &app.selection, pad, value_col, cursor_col, next_row, list_end);
 
     if (modal_rows > 0 and modal_start > 3) {
         drawModal(win, app, pad, value_col, modal_start);
@@ -654,6 +992,94 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
     // Render while `model` is still on the stack: libvaxis cells borrow the
     // slices passed to `win.print` until `vx.render` flushes them.
     try vx.render(tty.writer());
+}
+
+fn drawNotesView(win: vaxis.Window, app: *AppState) void {
+    const pad: u16 = 2;
+    const label_width: u16 = 14;
+    const value_col = pad + label_width;
+    const cursor_col = value_col - 2;
+    const text_width = win.width -| (value_col + pad);
+
+    _ = win.print(&.{.{ .text = "Notes", .style = .{ .bold = true } }}, .{
+        .row_offset = 1,
+        .col_offset = pad,
+    });
+    if (text_width > 0) {
+        const title_win = win.child(.{
+            .x_off = value_col,
+            .y_off = 1,
+            .width = text_width,
+            .height = 1,
+        });
+        _ = title_win.print(&.{.{ .text = app.notesTitle(), .style = .{ .bold = true } }}, .{
+            .wrap = .none,
+        });
+    }
+
+    const hint_row = win.height -| 2;
+    const msg_row = win.height -| 3;
+    const list_start: u16 = 3;
+    const list_end = msg_row -| 1;
+
+    if (app.notes.len == 0) {
+        if (list_end > list_start) {
+            _ = win.print(&.{.{
+                .text = "No notes yet. Press a to add one.",
+                .style = .{ .dim = true },
+            }}, .{ .row_offset = list_start, .col_offset = value_col, .wrap = .none });
+        }
+    } else if (list_end > list_start and text_width > 0) {
+        const avail: usize = list_end - list_start;
+        if (app.note_index < app.note_scroll) {
+            app.note_scroll = app.note_index;
+        } else if (app.note_index >= app.note_scroll + avail) {
+            app.note_scroll = app.note_index + 1 - avail;
+        }
+
+        var row_y: u16 = list_start;
+        var idx = app.note_scroll;
+        while (idx < app.notes.len and row_y < list_end) : (idx += 1) {
+            const is_sel = idx == app.note_index;
+            if (is_sel) {
+                _ = win.print(&.{.{ .text = ">", .style = .{ .bold = true } }}, .{
+                    .row_offset = row_y,
+                    .col_offset = cursor_col,
+                });
+            }
+            const style: vaxis.Style = if (is_sel) .{ .bold = true } else .{};
+            var lines = std.mem.splitScalar(u8, app.notes[idx].body, '\n');
+            while (lines.next()) |line| {
+                if (row_y >= list_end) break;
+                const line_win = win.child(.{
+                    .x_off = value_col,
+                    .y_off = row_y,
+                    .width = text_width,
+                    .height = 1,
+                });
+                _ = line_win.print(&.{.{ .text = line, .style = style }}, .{ .wrap = .none });
+                row_y += 1;
+            }
+            row_y += 1;
+        }
+    }
+
+    if (app.activeMessage()) |msg| {
+        if (msg.len > 0 and msg_row > 2) {
+            _ = win.print(&.{.{ .text = msg, .style = .{ .bold = true } }}, .{
+                .row_offset = msg_row,
+                .col_offset = pad,
+                .wrap = .none,
+            });
+        }
+    }
+
+    if (win.height > 2) {
+        _ = win.print(&.{.{
+            .text = view.notes_key_hints,
+            .style = .{ .dim = true },
+        }}, .{ .row_offset = hint_row, .col_offset = pad, .wrap = .none });
+    }
 }
 
 fn drawLists(
@@ -745,7 +1171,7 @@ fn drawModal(
     row: u16,
 ) void {
     switch (app.mode) {
-        .main, .confirm_delete => {},
+        .main, .confirm_delete, .notes, .confirm_delete_note => {},
         .new_task, .edit_title => {
             const prompt = if (app.mode == .new_task) "New task" else "Edit title";
             _ = win.print(&.{.{ .text = prompt, .style = .{ .bold = true } }}, .{
@@ -838,6 +1264,7 @@ fn storeErrorMessage(err: ReloadError) []const u8 {
         error.InvalidUtf8,
         => |title_err| titleErrorMessage(title_err),
         error.TaskNotFound => "That task changed; reopen the editor",
+        error.NoteNotFound => "That note no longer exists",
         error.Busy => "Database is busy; try again",
         error.SchemaTooNew => "This kelou is older than the database",
         error.Corrupt, error.CorruptState => "Database is damaged",
