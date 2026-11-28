@@ -22,27 +22,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install SQLite development library
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libsqlite3-dev
+      - name: Install SQLite
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
 
-      - name: Cache Zig packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/zig/p
-          key: zig-p-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
+      - name: Check format
+        run: zig fmt --check build.zig build.zig.zon src tests
 
-      - name: Fetch Zig dependencies
-        run: mise run fetch
+      - name: Test (debug)
+        run: zig build test
 
-      - name: Check formatting
-        run: mise run fmt
+      - name: Test (safe)
+        run: zig build test -Doptimize=safe
 
-      - name: Run tests
-        run: mise run test
-
-      - name: Build release binary
-        run: mise run release
+      - name: Build release
+        run: zig build -Doptimize=safe
