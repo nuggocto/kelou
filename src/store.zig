@@ -225,11 +225,8 @@ pub const Store = struct {
         action: transition.Action,
         now_ms: i64,
     ) Error!transition.Outcome {
-        try self.db.exec("BEGIN IMMEDIATE;");
-        var committed = false;
-        defer if (!committed) {
-            self.db.exec("ROLLBACK;") catch {};
-        };
+        var tx = try Transaction.begin(&self.db);
+        defer tx.rollbackUnlessCommitted();
 
         var title_buf: [task.max_title_bytes]u8 = undefined;
         const loaded = try self.load(&title_buf);
@@ -244,26 +241,22 @@ pub const Store = struct {
         switch (outcome) {
             .no_op, .refused => return outcome,
             .changed => |change| {
-                if (change.task_effect) |effect| switch (effect) {
-                    .mark_done => {
-                        // Schema version 1 has no completion timestamp column yet, so
-                        // mark_done cannot be stored until a later migration adds it.
-                        return error.MarkDoneNeedsSchemaUpgrade;
-                    },
-                    .delete => {},
-                };
+                // Schema version 1 has no completion timestamp column yet, so
+                // mark_done cannot be stored until a later migration adds it.
+                const delete_id: ?TaskId = if (change.task_effect) |effect| switch (effect) {
+                    .mark_done => return error.MarkDoneNeedsSchemaUpgrade,
+                    .delete => |id| id,
+                } else null;
 
                 // Update state first so clearing current_task_id satisfies the FK
                 // before deleting the referenced task row.
                 try writeSnapshot(&self.db, change.snapshot);
 
-                if (change.task_effect) |effect| switch (effect) {
-                    .delete => |task_id| try deleteTaskRow(&self.db, task_id),
-                    .mark_done => unreachable,
-                };
+                if (delete_id) |id| {
+                    try deleteTaskRow(&self.db, id);
+                }
 
-                try self.db.exec("COMMIT;");
-                committed = true;
+                try tx.commit();
                 return outcome;
             },
         }
@@ -272,11 +265,8 @@ pub const Store = struct {
     pub fn createTask(self: *Store, raw_title: []const u8) Error!TaskId {
         const title = try task.validateTitle(raw_title);
 
-        try self.db.exec("BEGIN IMMEDIATE;");
-        var committed = false;
-        defer if (!committed) {
-            self.db.exec("ROLLBACK;") catch {};
-        };
+        var tx = try Transaction.begin(&self.db);
+        defer tx.rollbackUnlessCommitted();
 
         const task_id = blk: {
             var stmt = try self.db.prepare(sql_insert_task);
@@ -287,8 +277,7 @@ pub const Store = struct {
             break :blk @as(TaskId, @fromBackingInt(@intCast(stmt.columnInt64(0))));
         };
 
-        try self.db.exec("COMMIT;");
-        committed = true;
+        try tx.commit();
         return task_id;
     }
 
@@ -299,11 +288,8 @@ pub const Store = struct {
         const focus_minutes = @divExact(durations.focus_ms, timer_mod.ms_per_minute);
         const rest_minutes = @divExact(durations.rest_ms, timer_mod.ms_per_minute);
 
-        try self.db.exec("BEGIN IMMEDIATE;");
-        var committed = false;
-        defer if (!committed) {
-            self.db.exec("ROLLBACK;") catch {};
-        };
+        var tx = try Transaction.begin(&self.db);
+        defer tx.rollbackUnlessCommitted();
 
         {
             var stmt = try self.db.prepare(sql_update_durations);
@@ -314,8 +300,7 @@ pub const Store = struct {
             if (try stmt.step() != .done) return error.SqliteFailed;
         }
 
-        try self.db.exec("COMMIT;");
-        committed = true;
+        try tx.commit();
     }
 
     pub fn dataVersion(self: *Store) Error!i64 {
@@ -324,6 +309,27 @@ pub const Store = struct {
 
         if (try stmt.step() != .row) return error.SqliteFailed;
         return stmt.columnInt64(0);
+    }
+};
+
+const Transaction = struct {
+    db: *sqlite.Db,
+    committed: bool = false,
+
+    fn begin(db: *sqlite.Db) sqlite.Error!Transaction {
+        try db.exec("BEGIN IMMEDIATE;");
+        return .{ .db = db };
+    }
+
+    fn commit(self: *Transaction) sqlite.Error!void {
+        try self.db.exec("COMMIT;");
+        self.committed = true;
+    }
+
+    fn rollbackUnlessCommitted(self: *Transaction) void {
+        if (!self.committed) {
+            self.db.exec("ROLLBACK;") catch {};
+        }
     }
 };
 
@@ -336,11 +342,8 @@ fn readUserVersion(db: *sqlite.Db) sqlite.Error!i64 {
 }
 
 fn migrate(db: *sqlite.Db) Error!void {
-    try db.exec("BEGIN IMMEDIATE;");
-    var committed = false;
-    defer if (!committed) {
-        db.exec("ROLLBACK;") catch {};
-    };
+    var tx = try Transaction.begin(db);
+    defer tx.rollbackUnlessCommitted();
 
     var version = try readUserVersion(db);
     if (version > schema_version) return error.SchemaTooNew;
@@ -354,22 +357,13 @@ fn migrate(db: *sqlite.Db) Error!void {
     }
 
     std.debug.assert(version == schema_version);
-    try db.exec("COMMIT;");
-    committed = true;
+    try tx.commit();
 }
 
 fn parseDurations(focus_raw: i64, rest_raw: i64) Error!Durations {
-    if (focus_raw < timer_mod.min_duration_minutes or
-        focus_raw > timer_mod.max_duration_minutes or
-        rest_raw < timer_mod.min_duration_minutes or
-        rest_raw > timer_mod.max_duration_minutes)
-    {
-        return error.CorruptState;
-    }
-    return Durations.initMinutes(
-        @intCast(focus_raw),
-        @intCast(rest_raw),
-    ) catch error.CorruptState;
+    const focus = std.math.cast(u16, focus_raw) orelse return error.CorruptState;
+    const rest = std.math.cast(u16, rest_raw) orelse return error.CorruptState;
+    return Durations.initMinutes(focus, rest) catch error.CorruptState;
 }
 
 fn parsePhase(phase_str: ?[]const u8) Error!Phase {
@@ -715,7 +709,7 @@ test "load rejects corrupt state rows written with check constraints disabled" {
         try stmt.bindNull(4);
         try stmt.bindInt64(5, 0);
         try stmt.bindInt64(6, Durations.defaults.focus_ms);
-        _ = try stmt.step();
+        try std.testing.expectEqual(sqlite.StepResult.done, try stmt.step());
     }
     try std.testing.expectError(error.CorruptState, store.load(&title_buf));
 
@@ -729,7 +723,7 @@ test "load rejects corrupt state rows written with check constraints disabled" {
         try stmt.bindInt64(4, 1_700_000_060_000);
         try stmt.bindNull(5);
         try stmt.bindInt64(6, Durations.defaults.focus_ms);
-        _ = try stmt.step();
+        try std.testing.expectEqual(sqlite.StepResult.done, try stmt.step());
     }
     try std.testing.expectError(error.CorruptState, store.load(&title_buf));
 }
