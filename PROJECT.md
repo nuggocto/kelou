@@ -168,10 +168,13 @@ schema version 1 minimal (Current task, duration preferences, and timer state)
 so adding Todo, notes, and completion history bumps `user_version` to 2 and
 exercises the migration path on real data. The TUI migrates an older database
 in one transaction when it opens. `kelou status` and `kelou toggle` never
-migrate. If the schema is older, they report "open kelou to upgrade the
-database". If it's newer, they report that this binary is out of date. A Waybar
-watcher left running after a package upgrade hits the second case and recovers
-when Waybar restarts.
+migrate. A database file whose `user_version` is 0 (created by the TUI before
+its first migration commits) counts as not created yet: `kelou status`,
+`kelou toggle`, and the watcher treat it like a missing file. If `user_version`
+is older (greater than 0), they report "open kelou to upgrade the database". If
+it's newer, they report that this binary is out of date. A Waybar watcher left
+running after a package upgrade hits the second case and recovers when Waybar
+restarts.
 
 ### The watcher
 
@@ -180,9 +183,10 @@ when Waybar restarts.
 same connection. Each read is a short transaction. The watcher never holds a
 read lock between wake-ups, so writers don't wait on it.
 
-- Before the database file exists, it emits `idle` and checks the path with
-  `stat()` once a second. That picks up the first session without a Waybar
-  restart.
+- Before the database file exists, or while a newly created file still has
+  `user_version` 0, it emits `idle` and checks once a second. That picks up the
+  first session without a Waybar restart and avoids flashing an upgrade error
+  while the TUI commits its initial schema.
 - Once the file exists, it opens it and watches the database's directory with
   `inotify`. Any event on `kelou.db` or `kelou.db-journal` triggers a
   `PRAGMA data_version` check. Rollback mode creates and deletes the journal
