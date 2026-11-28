@@ -51,7 +51,13 @@ including across suspend and reboot.
 
 ### Waybar
 
-Add a `custom/kelou` module to your Waybar config:
+List `"custom/kelou"` next to `"clock"` in `modules-center`, for example:
+
+```jsonc
+"modules-center": ["clock", "custom/kelou"],
+```
+
+Then define the module in your Waybar config:
 
 ```jsonc
 "custom/kelou": {
@@ -67,6 +73,9 @@ Add a `custom/kelou` module to your Waybar config:
 
 If you aren't on Omarchy, replace `on-click` with your terminal launcher, such
 as `foot -e kelou` or `ghostty -e kelou`.
+
+Restart Waybar after editing the config (`killall waybar && waybar &`, or
+through your session's reload command) so the new module appears.
 
 ### Other bars and scripts
 
