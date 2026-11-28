@@ -205,7 +205,25 @@ const AppState = struct {
         self.done_today = next_done;
         self.last_data_version = version;
         self.last_day_number = day_num;
-        _ = self.selection.resolve(self.loaded.snapshot.current, self.currentTitle(), self.todo);
+        _ = self.selected();
+    }
+
+    fn selected(self: *AppState) ?view.SelectedTask {
+        return self.selection.resolve(
+            self.loaded.snapshot.current,
+            self.currentTitle(),
+            self.todo,
+        );
+    }
+
+    fn moveSelection(self: *AppState, delta: i2) void {
+        self.selection.move(
+            delta,
+            self.loaded.snapshot.current,
+            self.currentTitle(),
+            self.todo,
+        );
+        self.message = null;
     }
 
     fn syncOnTick(self: *AppState) void {
@@ -265,30 +283,10 @@ const AppState = struct {
 
         switch (cmd) {
             .quit => return true,
-            .move_down => {
-                self.selection.move(
-                    1,
-                    self.loaded.snapshot.current,
-                    self.currentTitle(),
-                    self.todo,
-                );
-                self.message = null;
-            },
-            .move_up => {
-                self.selection.move(
-                    -1,
-                    self.loaded.snapshot.current,
-                    self.currentTitle(),
-                    self.todo,
-                );
-                self.message = null;
-            },
+            .move_down => self.moveSelection(1),
+            .move_up => self.moveSelection(-1),
             .select_current => {
-                const sel = self.selection.resolve(
-                    self.loaded.snapshot.current,
-                    self.currentTitle(),
-                    self.todo,
-                ) orelse return false;
+                const sel = self.selected() orelse return false;
                 if (!sel.is_current) self.applyAction(.{ .switch_task = sel.id });
             },
             .new_task => {
@@ -297,11 +295,7 @@ const AppState = struct {
                 self.mode = .new_task;
             },
             .edit_title => {
-                const sel = self.selection.resolve(
-                    self.loaded.snapshot.current,
-                    self.currentTitle(),
-                    self.todo,
-                ) orelse {
+                const sel = self.selected() orelse {
                     self.message = "No task selected";
                     return false;
                 };
@@ -315,22 +309,14 @@ const AppState = struct {
                 self.mode = .edit_title;
             },
             .mark_done => {
-                const sel = self.selection.resolve(
-                    self.loaded.snapshot.current,
-                    self.currentTitle(),
-                    self.todo,
-                ) orelse {
+                const sel = self.selected() orelse {
                     self.message = "No task selected";
                     return false;
                 };
                 self.applyAction(.{ .mark_done = sel.id });
             },
             .delete_task => {
-                const sel = self.selection.resolve(
-                    self.loaded.snapshot.current,
-                    self.currentTitle(),
-                    self.todo,
-                ) orelse {
+                const sel = self.selected() orelse {
                     self.message = "No task selected";
                     return false;
                 };
