@@ -261,17 +261,7 @@ const SimPlatform = struct {
     }
 
     pub fn statDatabase(_: *SimPlatform, path: [:0]const u8) error{AccessFailed}!DbStat {
-        const linux = std.os.linux;
-        var st: linux.Statx = undefined;
-        const rc = linux.statx(linux.AT.FDCWD, path.ptr, 0, .{ .INO = true }, &st);
-        return switch (linux.errno(rc)) {
-            .SUCCESS => .{ .present = .{
-                .dev = (@as(u64, st.dev_major) << 32) | st.dev_minor,
-                .ino = st.ino,
-            } },
-            .NOENT, .NOTDIR => .missing,
-            else => error.AccessFailed,
-        };
+        return @import("watch_linux.zig").statDatabase(path);
     }
 
     pub fn openStore(_: *SimPlatform, db_path: [:0]const u8) store.Error!store.Store {

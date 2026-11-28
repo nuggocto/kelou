@@ -5,6 +5,22 @@ const store = @import("store.zig");
 const watch = @import("watch.zig");
 const waybar = @import("waybar.zig");
 
+const watch_linux = @This();
+
+/// Stats the database file to return its device/inode identity or `.missing`.
+pub fn statDatabase(path: [:0]const u8) error{AccessFailed}!watch.DbStat {
+    var st: linux.Statx = undefined;
+    const rc = linux.statx(linux.AT.FDCWD, path.ptr, 0, .{ .INO = true }, &st);
+    return switch (linux.errno(rc)) {
+        .SUCCESS => .{ .present = .{
+            .dev = (@as(u64, st.dev_major) << 32) | st.dev_minor,
+            .ino = st.ino,
+        } },
+        .NOENT, .NOTDIR => .missing,
+        else => error.AccessFailed,
+    };
+}
+
 /// Real Linux watcher platform backed by stat, POSIX poll on stdout, and stdout writes.
 /// All buffers live on the struct so the watcher allocates nothing per tick.
 pub const LinuxPlatform = struct {
@@ -29,16 +45,7 @@ pub const LinuxPlatform = struct {
     }
 
     pub fn statDatabase(_: *LinuxPlatform, path: [:0]const u8) error{AccessFailed}!watch.DbStat {
-        var st: linux.Statx = undefined;
-        const rc = linux.statx(linux.AT.FDCWD, path.ptr, 0, .{ .INO = true }, &st);
-        return switch (linux.errno(rc)) {
-            .SUCCESS => .{ .present = .{
-                .dev = (@as(u64, st.dev_major) << 32) | st.dev_minor,
-                .ino = st.ino,
-            } },
-            .NOENT, .NOTDIR => .missing,
-            else => error.AccessFailed,
-        };
+        return watch_linux.statDatabase(path);
     }
 
     pub fn openStore(_: *LinuxPlatform, db_path: [:0]const u8) store.Error!store.Store {
