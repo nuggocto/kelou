@@ -107,6 +107,48 @@ pub const Window = struct {
     end: usize,
 };
 
+/// Updates `scroll_offset` so `[focus_top, focus_bottom]` (when present) stays
+/// within a viewport of `visible_rows` lines over `total_rows`, and returns the
+/// visible `[start, end)` range. Resets `scroll_offset` to 0 when `focus_top`
+/// is `null`.
+pub fn scrollWindow(
+    scroll_offset: *usize,
+    total_rows: usize,
+    visible_rows: usize,
+    focus_top: ?usize,
+    focus_bottom: ?usize,
+) Window {
+    if (total_rows == 0 or visible_rows == 0) {
+        scroll_offset.* = 0;
+        return .{ .start = 0, .end = 0 };
+    }
+
+    if (focus_top) |top| {
+        const clamped_top = @min(top, total_rows - 1);
+        const clamped_bottom = @min(focus_bottom orelse clamped_top, total_rows - 1);
+        std.debug.assert(clamped_top <= clamped_bottom);
+
+        if (clamped_top < scroll_offset.*) {
+            scroll_offset.* = clamped_top;
+        } else if (clamped_bottom >= scroll_offset.* + visible_rows) {
+            scroll_offset.* = clamped_bottom + 1 - visible_rows;
+            // If the focused span is taller than the viewport, keep its top visible.
+            if (clamped_top < scroll_offset.*) {
+                scroll_offset.* = clamped_top;
+            }
+        }
+    } else {
+        scroll_offset.* = 0;
+    }
+
+    const max_offset = total_rows -| visible_rows;
+    scroll_offset.* = @min(scroll_offset.*, max_offset);
+    return .{
+        .start = scroll_offset.*,
+        .end = @min(scroll_offset.* + visible_rows, total_rows),
+    };
+}
+
 /// Cursor over the Current row (if present) followed by Todo rows.
 /// Keeps selection on the same task id across reloads and clamps when gone.
 pub const Selection = struct {
@@ -173,37 +215,6 @@ pub const Selection = struct {
             current_id.?
         else
             todo[next_idx - @as(usize, @intFromBool(has_current))].id;
-    }
-
-    pub fn todoWindow(
-        self: *Selection,
-        has_current: bool,
-        todo_len: usize,
-        visible_rows: usize,
-    ) Window {
-        if (todo_len == 0 or visible_rows == 0) {
-            self.scroll_offset = 0;
-            return .{ .start = 0, .end = 0 };
-        }
-
-        const base: usize = @intFromBool(has_current);
-        if (self.last_index >= base) {
-            const todo_idx = @min(self.last_index - base, todo_len - 1);
-            if (todo_idx < self.scroll_offset) {
-                self.scroll_offset = todo_idx;
-            } else if (todo_idx >= self.scroll_offset + visible_rows) {
-                self.scroll_offset = todo_idx + 1 - visible_rows;
-            }
-        } else {
-            self.scroll_offset = 0;
-        }
-
-        const max_offset = todo_len -| visible_rows;
-        self.scroll_offset = @min(self.scroll_offset, max_offset);
-        return .{
-            .start = self.scroll_offset,
-            .end = @min(self.scroll_offset + visible_rows, todo_len),
-        };
     }
 };
 
@@ -536,4 +547,53 @@ test "groupHistoryByDay groups newest day first and respects local midnight" {
 
     const empty = try groupHistoryByDay(std.testing.allocator, &.{}, lt, 2026);
     try std.testing.expectEqual(@as(usize, 0), empty.len);
+}
+
+test "scrollWindow keeps focus visible, handles multi-line spans, and clamps" {
+    const Case = struct {
+        scroll: usize,
+        total: usize,
+        visible: usize,
+        top: ?usize,
+        bottom: ?usize = null,
+        want: Window,
+    };
+    const cases = [_]Case{
+        // Empty list or zero-height viewport resets scroll.
+        .{ .scroll = 3, .total = 0, .visible = 5, .top = 0, .want = .{ .start = 0, .end = 0 } },
+        .{ .scroll = 3, .total = 5, .visible = 0, .top = 1, .want = .{ .start = 0, .end = 0 } },
+        // No focused item resets scroll to top.
+        .{ .scroll = 4, .total = 10, .visible = 4, .top = null, .want = .{ .start = 0, .end = 4 } },
+        // Focus already inside viewport leaves scroll unchanged.
+        .{ .scroll = 2, .total = 10, .visible = 4, .top = 4, .want = .{ .start = 2, .end = 6 } },
+        // Moving past bottom advances viewport just enough.
+        .{ .scroll = 0, .total = 10, .visible = 4, .top = 5, .want = .{ .start = 2, .end = 6 } },
+        // Moving above top pulls viewport up (including a heading line above an item).
+        .{
+            .scroll = 5,
+            .total = 10,
+            .visible = 4,
+            .top = 3,
+            .bottom = 4,
+            .want = .{ .start = 3, .end = 7 },
+        },
+        // Multi-line span taller than viewport pins its top line in view.
+        .{
+            .scroll = 0,
+            .total = 10,
+            .visible = 4,
+            .top = 2,
+            .bottom = 7,
+            .want = .{ .start = 2, .end = 6 },
+        },
+        // List shrinking clamps scroll to max offset.
+        .{ .scroll = 8, .total = 6, .visible = 4, .top = 5, .want = .{ .start = 2, .end = 6 } },
+    };
+
+    for (cases) |c| {
+        var scroll = c.scroll;
+        const got = scrollWindow(&scroll, c.total, c.visible, c.top, c.bottom);
+        try std.testing.expectEqual(c.want, got);
+        try std.testing.expectEqual(c.want.start, scroll);
+    }
 }
