@@ -156,23 +156,23 @@ const Palette = struct {
         return if (self.use_color) .{ .index = index } else .default;
     }
 
-    fn stateStyle(self: Palette, state: timer.State) vaxis.Style {
+    fn stateColor(self: Palette, state: timer.State) vaxis.Color {
         return switch (state) {
-            .idle => .{ .dim = true },
-            .focus_running => .{ .fg = self.fg(1), .bold = true },
-            .rest_running => .{ .fg = self.fg(2), .bold = true },
-            .focus_paused, .rest_paused => .{ .fg = self.fg(3), .bold = true },
-            .focus_expired, .rest_expired => .{ .fg = self.fg(5), .bold = true },
+            .idle => .default,
+            .focus_running => self.fg(1),
+            .rest_running => self.fg(2),
+            .focus_paused, .rest_paused => self.fg(3),
+            .focus_expired, .rest_expired => self.fg(5),
         };
     }
 
+    fn stateStyle(self: Palette, state: timer.State) vaxis.Style {
+        if (state == .idle) return .{ .dim = true };
+        return .{ .fg = self.stateColor(state), .bold = true };
+    }
+
     fn barFilledStyle(self: Palette, state: timer.State) vaxis.Style {
-        return switch (state) {
-            .focus_running => .{ .fg = self.fg(1) },
-            .rest_running => .{ .fg = self.fg(2) },
-            .focus_paused, .rest_paused => .{ .fg = self.fg(3) },
-            .idle, .focus_expired, .rest_expired => .{},
-        };
+        return .{ .fg = self.stateColor(state) };
     }
 
     fn selectedStyle(self: Palette) vaxis.Style {
