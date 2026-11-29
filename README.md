@@ -49,8 +49,9 @@ Letters work in either case. Titles keep the case you type.
 | `t` | Edit focus and break durations in minutes (`Tab` switches fields) |
 | `q`, `Ctrl-C` | Quit |
 
-Notes open in `$VISUAL`, then `$EDITOR`, then `vi`. Close the TUI anytime. A
-running timer keeps counting down across suspend and reboot.
+Notes open in `$VISUAL`, then `$EDITOR`, then the first of `nvim`, `vim`, `vi`,
+or `nano` on `$PATH`. Close the TUI anytime. A running timer keeps counting down
+across suspend and reboot.
 
 ### Waybar
 

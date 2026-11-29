@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Notes now fall back to the first of `nvim`, `vim`, `vi`, or `nano` on `$PATH`
+  when `$VISUAL` and `$EDITOR` are unset, and show "No editor found; set
+  $EDITOR" if none is installed.
+- `kelou open` now uses Hyprland 0.57's Lua dispatch syntax to focus an open
+  Kelou window.
+- Adding or renaming a task now refuses titles that already match an unfinished
+  task (ignoring case), showing "Already in your list" while keeping the form
+  open.
+
 ## 0.0.23 - 2026-11-29
 
 Fixes from a fourth review: notes and renames stay safe with two windows open,

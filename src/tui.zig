@@ -1121,6 +1121,14 @@ fn runNoteEditor(
     };
 
     const env = editorEnv(env_map);
+    const cmd = editor.chooseCommand(
+        env,
+        editor.lookupFallbacks(io, env_map.get("PATH")),
+    ) orelse {
+        app.setStaticMessage("No editor found; set $EDITOR");
+        return;
+    };
+
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const temp_path = editor.createTempFile(&path_buf, env, initial) catch {
         app.setStaticMessage("Could not create temporary file");
@@ -1134,7 +1142,6 @@ fn runNoteEditor(
     // Use Linux kernel tcsetattr ioctl to match libvaxis's kernel termios struct.
     _ = linux.tcsetattr(tty.fd.handle, .FLUSH, &tty.termios);
 
-    const cmd = editor.chooseCommand(env);
     const exited_ok = editor.runEditor(io, allocator, env_map, cmd, temp_path) catch false;
 
     // Always restore raw mode, alt screen, resize reporting, and event loop.
@@ -1737,6 +1744,7 @@ fn storeErrorMessage(err: ReloadError) []const u8 {
         error.TaskChanged => "That task changed in another window",
         error.TaskNotFound => "That task no longer exists",
         error.TaskCompleted => "That task is already done",
+        error.DuplicateTitle => "Already in your list",
         error.NoteChanged => "That note changed in another window",
         error.Busy => "Database is busy; try again",
         error.SchemaTooNew => "This kelou is older than the database",

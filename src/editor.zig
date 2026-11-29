@@ -1,5 +1,6 @@
 const std = @import("std");
 const linux = std.os.linux;
+const paths = @import("paths.zig");
 const task = @import("task.zig");
 
 pub const max_read_bytes: usize = task.max_note_bytes + 64;
@@ -8,6 +9,13 @@ pub const Env = struct {
     visual: ?[]const u8 = null,
     editor: ?[]const u8 = null,
     xdg_runtime_dir: ?[]const u8 = null,
+};
+
+pub const Lookups = struct {
+    has_nvim: bool = false,
+    has_vim: bool = false,
+    has_vi: bool = false,
+    has_nano: bool = false,
 };
 
 pub const ReadResult = union(enum) {
@@ -19,8 +27,19 @@ pub const ReadResult = union(enum) {
 
 var temp_seq: std.atomic.Value(u64) = .init(0);
 
-/// Picks the editor command from `$VISUAL`, then `$EDITOR`, then `vi`.
-pub fn chooseCommand(env: Env) []const u8 {
+/// Checks `$PATH` for fallback terminal editors.
+pub fn lookupFallbacks(io: std.Io, path_env: ?[]const u8) Lookups {
+    return .{
+        .has_nvim = paths.isOnPath(io, path_env, "nvim"),
+        .has_vim = paths.isOnPath(io, path_env, "vim"),
+        .has_vi = paths.isOnPath(io, path_env, "vi"),
+        .has_nano = paths.isOnPath(io, path_env, "nano"),
+    };
+}
+
+/// Picks the editor command from `$VISUAL`, then `$EDITOR`, then the first of
+/// `nvim`, `vim`, `vi`, `nano` present in `lookups`, or `null` if none exists.
+pub fn chooseCommand(env: Env, lookups: Lookups) ?[]const u8 {
     if (env.visual) |v| {
         const trimmed = std.mem.trim(u8, v, &std.ascii.whitespace);
         if (trimmed.len > 0) return trimmed;
@@ -29,7 +48,11 @@ pub fn chooseCommand(env: Env) []const u8 {
         const trimmed = std.mem.trim(u8, e, &std.ascii.whitespace);
         if (trimmed.len > 0) return trimmed;
     }
-    return "vi";
+    if (lookups.has_nvim) return "nvim";
+    if (lookups.has_vim) return "vim";
+    if (lookups.has_vi) return "vi";
+    if (lookups.has_nano) return "nano";
+    return null;
 }
 
 /// Picks `$XDG_RUNTIME_DIR` when set and absolute, otherwise `/tmp`.
@@ -155,18 +178,27 @@ fn writeAll(fd: std.posix.fd_t, bytes: []const u8) !void {
     }
 }
 
-test "chooseCommand prefers VISUAL, falls back to EDITOR, then vi" {
-    const Case = struct { Env, []const u8 };
+test "chooseCommand prefers VISUAL, then EDITOR, then PATH fallbacks" {
+    const all: Lookups = .{ .has_nvim = true, .has_vim = true, .has_vi = true, .has_nano = true };
+    const no_nvim: Lookups = .{ .has_vim = true, .has_vi = true, .has_nano = true };
+    const vi_nano: Lookups = .{ .has_vi = true, .has_nano = true };
+    const nano_only: Lookups = .{ .has_nano = true };
+    const none: Lookups = .{};
+
+    const Case = struct { Env, Lookups, ?[]const u8 };
     const cases = [_]Case{
-        .{ .{ .visual = "nvim", .editor = "nano" }, "nvim" },
-        .{ .{ .visual = "code --wait", .editor = "vi" }, "code --wait" },
-        .{ .{ .visual = "   ", .editor = "helix" }, "helix" },
-        .{ .{ .visual = "", .editor = "vim" }, "vim" },
-        .{ .{ .visual = null, .editor = "nano" }, "nano" },
-        .{ .{ .visual = "", .editor = "" }, "vi" },
-        .{ .{}, "vi" },
+        .{ .{ .visual = "hx", .editor = "nano" }, all, "hx" },
+        .{ .{ .visual = "code --wait", .editor = "vi" }, none, "code --wait" },
+        .{ .{ .visual = "   ", .editor = "helix" }, all, "helix" },
+        .{ .{ .visual = "", .editor = "vim" }, none, "vim" },
+        .{ .{ .visual = null, .editor = "nano" }, all, "nano" },
+        .{ .{ .visual = "", .editor = "" }, all, "nvim" },
+        .{ .{}, no_nvim, "vim" },
+        .{ .{}, vi_nano, "vi" },
+        .{ .{}, nano_only, "nano" },
+        .{ .{}, none, null },
     };
     for (cases) |c| {
-        try std.testing.expectEqualStrings(c[1], chooseCommand(c[0]));
+        try std.testing.expectEqualDeep(c[2], chooseCommand(c[0], c[1]));
     }
 }
