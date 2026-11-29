@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Keep terminal teardown protected from `SIGTERM`/`SIGHUP` until after raw mode
+  is restored.
+- Guard adding a note (`addNote`) against a reused task ID from another window.
+- Expand tab characters in notes and the **Last note** row so indentation stays
+  visible in the TUI without modifying stored text.
+- Show truncation notices only when extra rows actually exist across **Todo**,
+  **Done today**, **History**, and **Notes**.
+- Report `"That task is already done"` in the TUI and `kelou: failed to write
+  output: …` on stdout write errors in `kelou --version` and `kelou status`.
+
 ## 0.0.21 - 2026-11-29
 
 Fixes from a review: safer edits with two windows open, a private data folder,

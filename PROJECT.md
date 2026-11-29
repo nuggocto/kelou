@@ -74,8 +74,8 @@ lines, so the TUI opens them in `$VISUAL`, then `$EDITOR`, then `vi`, and
 restores the screen when the editor exits. A note holds at most 4 KiB. If an
 edit comes back longer, the TUI keeps the previous text, shows an error, and
 leaves the temporary file in place so nothing typed is lost. Pressing `x` asks
-`Delete "<title>"? y/n`. Only `y` deletes the task and its notes; any other key
-cancels.
+`Delete "<title>"? y/n`. Only `y` or `Y` deletes the task and its notes; any
+other key cancels.
 
 Marking a task done ends its focus interval and records its completion time.
 Done today is a view of tasks completed on the local calendar date. Nothing

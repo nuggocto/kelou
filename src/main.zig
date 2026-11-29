@@ -60,7 +60,7 @@ pub fn main(init: std.process.Init) !u8 {
 
     return switch (command) {
         .tui => try runTui(init.io, allocator, init.environ_map, env),
-        .version => try printVersion(&out_w.interface),
+        .version => printVersion(&out_w, &err_w.interface),
         .status => runStatus(init.io, env, &out_w.interface, &err_w.interface),
         .toggle => runToggle(init.io, env, &err_w.interface),
         .open => open.run(init.io, allocator, init.environ_map, &err_w.interface),
@@ -112,13 +112,19 @@ fn runWatch(io: std.Io, env: paths.Env, stderr: *std.Io.Writer) u8 {
     return 0;
 }
 
-fn printVersion(stdout: *std.Io.Writer) !u8 {
-    try stdout.print("kelou {s} (SQLite {s})\n", .{
+fn printVersion(out_w: *std.Io.File.Writer, stderr: *std.Io.Writer) u8 {
+    out_w.interface.print("kelou {s} (SQLite {s})\n", .{
         build_options.version,
         sqlite.libVersion(),
-    });
-    try stdout.flush();
+    }) catch |err| return failStdout(stderr, out_w.err orelse err);
+    out_w.interface.flush() catch |err| return failStdout(stderr, out_w.err orelse err);
     return 0;
+}
+
+fn failStdout(stderr: *std.Io.Writer, err: anyerror) u8 {
+    stderr.print("kelou: failed to write output: {s}\n", .{@errorName(err)}) catch {};
+    stderr.flush() catch {};
+    return 1;
 }
 
 fn pathsEnv(environ_map: *const std.process.Environ.Map) paths.Env {
