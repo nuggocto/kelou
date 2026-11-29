@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.0.24 - 2026-11-29
+
+Fixes from testing on a real machine: notes work without `$EDITOR`, the bar
+focuses an open Kelou window on Hyprland 0.57, and duplicate tasks are refused.
 
 - Notes now fall back to the first of `nvim`, `vim`, `vi`, or `nano` on `$PATH`
   when `$VISUAL` and `$EDITOR` are unset, and show "No editor found; set
