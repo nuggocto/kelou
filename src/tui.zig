@@ -495,7 +495,6 @@ const AppState = struct {
         const target = self.notes_task orelse return;
         self.notes = &.{};
         self.notes_truncated = false;
-        self.note_line_offset = 0;
         _ = self.notes_arena.reset(.retain_capacity);
 
         if (!try db.hasTask(target.id, target.created_at_ms)) {
