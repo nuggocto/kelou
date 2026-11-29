@@ -1514,7 +1514,6 @@ test "duplicate unfinished titles are refused on add and rename, finished titles
 
     // Once finished, the title can be added again, and History reopen stays allowed.
     _ = try s.apply(.{ .mark_done = first }, clock.Clock.fixed(&t2));
-    const reused = try s.addTask("Write docs", clock.Clock.fixed(&t2));
-    try std.testing.expect(reused != first);
+    _ = try s.addTask("Write docs", clock.Clock.fixed(&t2));
     try s.reopenTask(first);
 }

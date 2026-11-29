@@ -74,11 +74,11 @@ Notes belong to a task. Add, edit or delete individual notes; show the latest
 one beneath Current and the latest 100 in the task view, with a notice when
 there are more. Notes can span several lines, so the TUI opens them in
 `$VISUAL`, then `$EDITOR`, then the first of `nvim`, `vim`, `vi`, or `nano` on
-`$PATH`, and restores the screen when the editor exits. A note holds at most 4 KiB. If an
-edit comes back longer, the TUI keeps the previous text, shows an error, and
-leaves the temporary file in place so nothing typed is lost. Pressing `x` asks
-`Delete "<title>"? y/n`. Only `y` or `Y` deletes the task and its notes; any
-other key cancels.
+`$PATH`, and restores the screen when the editor exits. A note holds at most
+4 KiB. If an edit comes back longer, the TUI keeps the previous text, shows an
+error, and leaves the temporary file in place so nothing typed is lost. Pressing
+`x` asks `Delete "<title>"? y/n`. Only `y` or `Y` deletes the task and its
+notes; any other key cancels.
 
 Marking a task done ends its focus interval and records its completion time.
 Done today is a view of tasks completed on the local calendar date. Nothing
