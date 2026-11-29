@@ -258,10 +258,14 @@ const sql_delete_note =
 
 const sql_list_notes =
     \\SELECT id, task_id, body, created_at_ms, updated_at_ms
-    \\FROM notes
-    \\WHERE task_id = ?1
-    \\ORDER BY created_at_ms ASC, id ASC
-    \\LIMIT ?2;
+    \\FROM (
+    \\    SELECT id, task_id, body, created_at_ms, updated_at_ms
+    \\    FROM notes
+    \\    WHERE task_id = ?1
+    \\    ORDER BY created_at_ms DESC, id DESC
+    \\    LIMIT ?2
+    \\)
+    \\ORDER BY created_at_ms ASC, id ASC;
 ;
 
 const sql_latest_note =
@@ -628,8 +632,8 @@ pub const Store = struct {
         try tx.commit();
     }
 
-    /// Lists notes for `task_id`, oldest first (`created_at_ms`, then `id`),
-    /// returning at most `max_rows` items owned by `allocator`. Free with `freeNoteRows`.
+    /// Lists the latest `max_rows` notes for `task_id` (`created_at_ms`, then `id`),
+    /// returned oldest first and owned by `allocator`. Free with `freeNoteRows`.
     pub fn listNotes(
         self: *Store,
         allocator: std.mem.Allocator,
@@ -1425,4 +1429,30 @@ test "writes recheck schema version after acquiring BEGIN IMMEDIATE" {
     const loaded = try s.load(&buf);
     try std.testing.expectEqualStrings("Keep me", loaded.currentTitle(&buf).?);
     try std.testing.expectEqual(Durations.defaults, loaded.durations);
+}
+
+test "listNotes returns the latest max_rows notes oldest first" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "latest_notes.db");
+    defer std.testing.allocator.free(path);
+
+    const t0: i64 = 1_700_000_000_000;
+    const t1 = t0 + 1_000;
+    const t2 = t1 + 1_000;
+    var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&t0) });
+    defer s.close();
+
+    const tid = (try s.addTask("Notes limit", clock.Clock.fixed(&t0))).id;
+    _ = try s.addNote(tid, "First", clock.Clock.fixed(&t0));
+    const n2 = try s.addNote(tid, "Second", clock.Clock.fixed(&t1));
+    const n3 = try s.addNote(tid, "Third", clock.Clock.fixed(&t2));
+
+    const latest = try s.listNotes(std.testing.allocator, tid, 2);
+    defer freeNoteRows(std.testing.allocator, latest);
+    try std.testing.expectEqual(@as(usize, 2), latest.len);
+    try std.testing.expectEqual(n2, latest[0].id);
+    try std.testing.expectEqualStrings("Second", latest[0].body);
+    try std.testing.expectEqual(n3, latest[1].id);
+    try std.testing.expectEqualStrings("Third", latest[1].body);
 }

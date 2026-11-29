@@ -286,6 +286,13 @@ test "TUI under PTY adds task, starts focus, agrees with status, quits, and reop
 
         try waitForPtyText(allocator, pty.master_fd, &out, "No current task", 2_000);
         try std.testing.expect(std.mem.indexOf(u8, out.items, "\x1b]2;Kelou\x1b\\") != null);
+
+        var dir_buf: [kelou.paths.max_path_bytes]u8 = undefined;
+        const dir_path = try kelou.paths.dataDir(&dir_buf, .{ .xdg_data_home = data_home });
+        var dir_st: linux.Statx = undefined;
+        const st_rc = linux.statx(linux.AT.FDCWD, dir_path.ptr, 0, .{ .MODE = true }, &dir_st);
+        try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(st_rc));
+        try std.testing.expectEqual(@as(u16, 0o700), dir_st.mode & 0o777);
         try writeAllFd(pty.master_fd, "a");
         try waitForPtyText(allocator, pty.master_fd, &out, "New task", 2_000);
         try writeAllFd(pty.master_fd, title ++ "\r");
