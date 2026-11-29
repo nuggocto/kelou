@@ -243,7 +243,6 @@ pub const Selection = struct {
 
 /// Plain screen model rendered by the TUI from a `store.Loaded` snapshot and lists.
 pub const Model = struct {
-    current_id: ?transition.TaskId,
     task_text: []const u8,
     has_task: bool,
     last_note_first_line: ?[]const u8,
@@ -255,7 +254,6 @@ pub const Model = struct {
     durations_buf: [48]u8 = undefined,
     durations_len: usize = 0,
     message: []const u8,
-    state: timer.State,
 
     pub fn statusText(self: *const Model) []const u8 {
         return self.status_buf[0..self.status_len];
@@ -265,6 +263,32 @@ pub const Model = struct {
         return self.durations_buf[0..self.durations_len];
     }
 };
+
+pub const tab_width: usize = 4;
+
+/// Expands each ASCII tab (`\t`) to `tab_width` spaces for terminal display.
+/// Returns `line` unchanged without allocating when it contains no tabs.
+pub fn expandTabs(
+    allocator: std.mem.Allocator,
+    line: []const u8,
+) std.mem.Allocator.Error![]const u8 {
+    const tabs = std.mem.count(u8, line, "\t");
+    if (tabs == 0) return line;
+
+    const out = try allocator.alloc(u8, line.len + tabs * (tab_width - 1));
+    var pos: usize = 0;
+    for (line) |b| {
+        if (b == '\t') {
+            @memset(out[pos..][0..tab_width], ' ');
+            pos += tab_width;
+        } else {
+            out[pos] = b;
+            pos += 1;
+        }
+    }
+    std.debug.assert(pos == out.len);
+    return out;
+}
 
 /// Returns the first line of `note` (up to the first `\n`), or `null` if none.
 pub fn firstLine(note: ?[]const u8) ?[]const u8 {
@@ -290,7 +314,6 @@ pub fn build(
     const remaining_ms = timer.remainingMs(snapshot.timer, now_ms);
 
     var model: Model = .{
-        .current_id = snapshot.current,
         .task_text = current_title orelse no_task_placeholder,
         .has_task = current_title != null,
         .last_note_first_line = firstLine(latest_note),
@@ -298,7 +321,6 @@ pub fn build(
         .done_today = done_today,
         .selected = selection.resolve(snapshot.current, current_title, null, todo),
         .message = message orelse "",
-        .state = state,
     };
 
     var time_buf: [timer.max_formatted_len]u8 = undefined;
@@ -493,6 +515,12 @@ test "model holds Current, Last note, Todo, Done today; selection tracks task id
     const long_title: [60]u8 = @splat('a');
     const trunc = formatDeletePrompt(&pbuf, &long_title);
     try std.testing.expect(std.mem.endsWith(u8, trunc, "...\"? y/n"));
+
+    const plain = "No tabs here";
+    try std.testing.expectEqual(plain.ptr, (try expandTabs(std.testing.allocator, plain)).ptr);
+    const expanded = try expandTabs(std.testing.allocator, "\tindented\tcol");
+    defer std.testing.allocator.free(expanded);
+    try std.testing.expectEqualStrings("    indented    col", expanded);
 }
 
 test "groupHistoryByDay groups newest day first and respects local midnight" {

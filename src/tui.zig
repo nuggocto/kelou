@@ -6,6 +6,7 @@ const clock = @import("clock.zig");
 const editor = @import("editor.zig");
 const keymap = @import("keymap.zig");
 const localtime = @import("localtime.zig");
+const open = @import("open.zig");
 const paths = @import("paths.zig");
 const quotes = @import("quotes.zig");
 const store = @import("store.zig");
@@ -56,14 +57,15 @@ const NoteTarget = struct {
     updated_at_ms: i64,
 };
 
+const NoteEditAction = union(enum) {
+    add: TaskTarget,
+    edit: NoteTarget,
+};
+
 const KeyResult = union(enum) {
     none,
     quit,
-    add_note: transition.TaskId,
-    edit_note: struct {
-        task_id: transition.TaskId,
-        note: NoteTarget,
-    },
+    note_editor: NoteEditAction,
 };
 
 const query_timeout = std.Io.Duration.fromMilliseconds(250);
@@ -77,10 +79,7 @@ var signal_event_fd: std.atomic.Value(i32) = .init(-1);
 
 fn handleQuitSignal(_: std.posix.SIG) callconv(.c) void {
     const fd = signal_event_fd.load(.acquire);
-    if (fd >= 0) {
-        const one: u64 = 1;
-        _ = linux.write(fd, std.mem.asBytes(&one).ptr, @sizeOf(u64));
-    }
+    if (fd >= 0) writeEventFd(fd);
 }
 
 fn writeEventFd(fd: std.posix.fd_t) void {
@@ -154,6 +153,7 @@ const AppState = struct {
     list_arena: std.heap.ArenaAllocator,
     notes_arena: std.heap.ArenaAllocator,
     history_arena: std.heap.ArenaAllocator,
+    render_arena: std.heap.ArenaAllocator,
     last_data_version: i64 = 0,
     last_day_number: i64 = 0,
     title_buf: [task.max_title_bytes]u8 = undefined,
@@ -167,12 +167,14 @@ const AppState = struct {
     last_note_len: usize = 0,
     has_last_note: bool = false,
     todo: []store.TaskRow = &.{},
+    todo_truncated: bool = false,
     done_today: []store.TaskRow = &.{},
+    done_today_truncated: bool = false,
     selection: view.Selection = .{},
     mode: Mode = .main,
     edit_task: ?TaskTarget = null,
     confirm_delete: ?TaskTarget = null,
-    notes_task_id: ?transition.TaskId = null,
+    notes_task: ?TaskTarget = null,
     notes_title_buf: [task.max_title_bytes]u8 = undefined,
     notes_title_len: usize = 0,
     notes: []store.NoteRow = &.{},
@@ -182,6 +184,7 @@ const AppState = struct {
     confirm_delete_note: ?NoteTarget = null,
     history_rows: []store.TaskRow = &.{},
     history_groups: []view.HistoryGroup = &.{},
+    history_truncated: bool = false,
     history_index: usize = 0,
     history_scroll: usize = 0,
     render_rows: std.ArrayList(ListRow) = .empty,
@@ -214,6 +217,7 @@ const AppState = struct {
             .list_arena = std.heap.ArenaAllocator.init(allocator),
             .notes_arena = std.heap.ArenaAllocator.init(allocator),
             .history_arena = std.heap.ArenaAllocator.init(allocator),
+            .render_arena = std.heap.ArenaAllocator.init(allocator),
             .quotes_path = quotes_path,
             .quotes_display_path = quotes_display_path,
             .title_input = vaxis.widgets.TextInput.init(allocator),
@@ -239,6 +243,7 @@ const AppState = struct {
         self.list_arena.deinit();
         self.notes_arena.deinit();
         self.history_arena.deinit();
+        self.render_arena.deinit();
         self.render_rows.deinit(self.allocator);
         self.title_input.deinit();
         self.focus_input.deinit();
@@ -276,12 +281,13 @@ const AppState = struct {
         self.mode = .main;
         self.edit_task = null;
         self.confirm_delete = null;
-        self.notes_task_id = null;
+        self.notes_task = null;
         self.confirm_delete_note = null;
         self.notes = &.{};
         self.notes_truncated = false;
         self.history_rows = &.{};
         self.history_groups = &.{};
+        self.history_truncated = false;
 
         _ = ensurePrivateDataDir(self.io, self.dir_path) catch {
             self.setStaticMessage("Could not access data directory");
@@ -362,17 +368,21 @@ const AppState = struct {
         // Reset the list arena on every reload; clear slices if a query fails
         // so we never hold dangling pointers into reset memory.
         self.todo = &.{};
+        self.todo_truncated = false;
         self.done_today = &.{};
+        self.done_today_truncated = false;
         _ = self.list_arena.reset(.retain_capacity);
         const arena_alloc = self.list_arena.allocator();
 
-        const next_todo = try db.listTodo(arena_alloc, view.max_todo_items);
-        const next_done = try db.listCompletedBetween(
+        const raw_todo = try db.listTodo(arena_alloc, view.max_todo_items + 1);
+        const capped_todo = capSlice(store.TaskRow, raw_todo, view.max_todo_items, false);
+        const raw_done = try db.listCompletedBetween(
             arena_alloc,
             day_start,
             next_midnight,
-            view.max_done_today_items,
+            view.max_done_today_items + 1,
         );
+        const capped_done = capSlice(store.TaskRow, raw_done, view.max_done_today_items, false);
 
         self.title_buf = next_title_buf;
         self.loaded = next_loaded;
@@ -381,8 +391,10 @@ const AppState = struct {
         }
         self.last_note_len = next_note_len;
         self.has_last_note = next_has_note;
-        self.todo = next_todo;
-        self.done_today = next_done;
+        self.todo = capped_todo.items;
+        self.todo_truncated = capped_todo.truncated;
+        self.done_today = capped_done.items;
+        self.done_today_truncated = capped_done.truncated;
         self.last_data_version = version;
         self.last_day_number = day_num;
         _ = self.selected();
@@ -436,45 +448,44 @@ const AppState = struct {
 
         self.history_rows = &.{};
         self.history_groups = &.{};
+        self.history_truncated = false;
         _ = self.history_arena.reset(.retain_capacity);
         const arena_alloc = self.history_arena.allocator();
 
-        const rows = try db.listCompletedBetween(
+        const raw_rows = try db.listCompletedBetween(
             arena_alloc,
             0,
             day_start,
-            view.max_history_items,
+            view.max_history_items + 1,
         );
+        const capped = capSlice(store.TaskRow, raw_rows, view.max_history_items, false);
         const groups = try view.groupHistoryByDay(
             arena_alloc,
-            rows,
+            capped.items,
             localtime.LocalTime.system,
             today_year,
         );
 
-        self.history_rows = rows;
+        self.history_rows = capped.items;
         self.history_groups = groups;
+        self.history_truncated = capped.truncated;
         clampListCursor(self.history_rows.len, &self.history_index, &self.history_scroll);
     }
 
     fn reloadNotes(self: *AppState) !void {
         const db = self.activeDb() orelse return error.CantOpen;
-        const tid = self.notes_task_id orelse return;
+        const target = self.notes_task orelse return;
         self.notes = &.{};
         self.notes_truncated = false;
         _ = self.notes_arena.reset(.retain_capacity);
-        // Fetch one extra row to tell whether older notes exist beyond the cap.
-        const next_notes = try db.listNotes(
+        const raw_notes = try db.listNotes(
             self.notes_arena.allocator(),
-            tid,
+            target.id,
             view.max_notes_items + 1,
         );
-        if (next_notes.len > view.max_notes_items) {
-            self.notes_truncated = true;
-            self.notes = next_notes[next_notes.len - view.max_notes_items ..];
-        } else {
-            self.notes = next_notes;
-        }
+        const capped = capSlice(store.NoteRow, raw_notes, view.max_notes_items, true);
+        self.notes = capped.items;
+        self.notes_truncated = capped.truncated;
         clampListCursor(self.notes.len, &self.note_index, &self.note_scroll);
     }
 
@@ -612,7 +623,7 @@ const AppState = struct {
             },
             .open_notes => {
                 const sel = self.requireSelected() orelse return .none;
-                self.notes_task_id = sel.id;
+                self.notes_task = .{ .id = sel.id, .created_at_ms = sel.created_at_ms };
                 @memcpy(self.notes_title_buf[0..sel.title.len], sel.title);
                 self.notes_title_len = sel.title.len;
                 self.note_index = 0;
@@ -669,7 +680,7 @@ const AppState = struct {
 
     fn handleNotesKey(self: *AppState, key: vaxis.Key) KeyResult {
         if (key.mods.alt or key.mods.super or key.mods.ctrl) return .none;
-        const tid = self.notes_task_id orelse {
+        const target = self.notes_task orelse {
             self.mode = .main;
             return .none;
         };
@@ -677,7 +688,7 @@ const AppState = struct {
         switch (key.codepoint) {
             keymap.key_escape, 'q', 'Q' => {
                 self.mode = .main;
-                self.notes_task_id = null;
+                self.notes_task = null;
                 self.setStaticMessage(null);
                 self.reloadOrReport();
             },
@@ -693,7 +704,7 @@ const AppState = struct {
             },
             'a', 'A' => {
                 self.setStaticMessage(null);
-                return .{ .add_note = tid };
+                return .{ .note_editor = .{ .add = target } };
             },
             'e', 'E' => {
                 if (self.notes.len == 0) {
@@ -702,10 +713,10 @@ const AppState = struct {
                 }
                 self.setStaticMessage(null);
                 const note = self.notes[self.note_index];
-                return .{ .edit_note = .{
-                    .task_id = tid,
-                    .note = .{ .id = note.id, .updated_at_ms = note.updated_at_ms },
-                } };
+                return .{ .note_editor = .{ .edit = .{
+                    .id = note.id,
+                    .updated_at_ms = note.updated_at_ms,
+                } } };
             },
             'x', 'X' => {
                 if (self.notes.len == 0) {
@@ -968,6 +979,11 @@ pub fn run(
     };
     defer _ = linux.close(event_fd);
 
+    // Install before terminal setup so defer restores default handlers only
+    // after loop.stop, vx.deinit, and tty.deinit finish leaving raw mode.
+    installSignalHandlers(event_fd);
+    defer restoreSignalHandlers();
+
     var tty_buffer: [4096]u8 = undefined;
     var tty = try vaxis.Tty.init(io, &tty_buffer);
     defer tty.deinit();
@@ -982,9 +998,6 @@ pub fn run(
     try loop.start();
     defer loop.stop();
 
-    installSignalHandlers(event_fd);
-    defer restoreSignalHandlers();
-
     var helper_ctx: HelperContext = .{
         .loop = &loop,
         .event_fd = event_fd,
@@ -997,7 +1010,7 @@ pub fn run(
     }
 
     try vx.enterAltScreen(tty.writer());
-    try vx.setTitle(tty.writer(), "Kelou");
+    try vx.setTitle(tty.writer(), open.window_title);
     try vx.queryTerminal(tty.writer(), query_timeout);
 
     while (!helper_ctx.quit_requested.load(.acquire)) {
@@ -1013,7 +1026,7 @@ pub fn run(
                 switch (res) {
                     .quit => break,
                     .none => {},
-                    .add_note => |tid| try runNoteEditor(
+                    .note_editor => |action| try runNoteEditor(
                         io,
                         allocator,
                         env_map,
@@ -1021,19 +1034,7 @@ pub fn run(
                         &tty,
                         &loop,
                         &app,
-                        tid,
-                        null,
-                    ),
-                    .edit_note => |edit| try runNoteEditor(
-                        io,
-                        allocator,
-                        env_map,
-                        &vx,
-                        &tty,
-                        &loop,
-                        &app,
-                        edit.task_id,
-                        edit.note,
+                        action,
                     ),
                 }
                 try drawAndRender(&vx, &tty, &app);
@@ -1066,16 +1067,18 @@ fn runNoteEditor(
     tty: *vaxis.Tty,
     loop: *vaxis.Loop(Event),
     app: *AppState,
-    task_id: transition.TaskId,
-    edit_note: ?NoteTarget,
+    action: NoteEditAction,
 ) !void {
-    const initial: []const u8 = if (edit_note) |target| blk: {
-        for (app.notes) |n| {
-            if (n.id == target.id) break :blk n.body;
-        }
-        app.setStaticMessage("Note no longer exists");
-        return;
-    } else "";
+    const initial: []const u8 = switch (action) {
+        .add => "",
+        .edit => |target| blk: {
+            for (app.notes) |n| {
+                if (n.id == target.id) break :blk n.body;
+            }
+            app.setStaticMessage("Note no longer exists");
+            return;
+        },
+    };
 
     const env = editorEnv(env_map);
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1097,7 +1100,7 @@ fn runNoteEditor(
     // Always restore raw mode, alt screen, resize reporting, and event loop.
     _ = try vaxis.Tty.makeRaw(tty.fd.handle);
     try vx.enterAltScreen(tty.writer());
-    try vx.setTitle(tty.writer(), "Kelou");
+    try vx.setTitle(tty.writer(), open.window_title);
     // resetState turned off mode 2048 and Loop uninstalled SIGWINCH when in-band
     // resize was first detected, so re-enable mode 2048 (and detected keyboard/
     // unicode modes) so resizes keep arriving after the editor exits.
@@ -1149,9 +1152,15 @@ fn runNoteEditor(
                 return;
             };
             const clk = clock.Clock.system(&io);
-            const save_result: store.Error!void = if (edit_note) |target|
-                db.editNote(target.id, target.updated_at_ms, body, clk)
-            else if (db.addNote(task_id, body, clk)) |_| {} else |err| err;
+            const save_result: store.Error!void = switch (action) {
+                .edit => |target| db.editNote(target.id, target.updated_at_ms, body, clk),
+                .add => |target| if (db.addNote(
+                    target.id,
+                    target.created_at_ms,
+                    body,
+                    clk,
+                )) |_| {} else |err| err,
+            };
             save_result catch |err| {
                 app.setDynamicMessage(
                     "{s}; kept your text in {s}",
@@ -1167,6 +1176,7 @@ fn runNoteEditor(
 }
 
 fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
+    _ = app.render_arena.reset(.retain_capacity);
     const win = vx.window();
     win.clear();
     win.hideCursor();
@@ -1227,13 +1237,14 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
     // Optional Last note row under Current.
     var next_row: u16 = 2;
     if (model.last_note_first_line) |line| {
+        const display_line = view.expandTabs(app.render_arena.allocator(), line) catch line;
         printAt(win, next_row, layout_pad, "Last note", .{ .dim = true });
         printClipped(
             win,
             next_row,
             layout_value_col,
             win.width -| (layout_value_col + layout_pad),
-            line,
+            display_line,
             .{ .dim = true },
         );
         next_row += 1;
@@ -1408,8 +1419,9 @@ fn drawNotesView(win: vaxis.Window, app: *AppState) void {
             var lines = std.mem.splitScalar(u8, note.body, '\n');
             var first = true;
             while (lines.next()) |line| {
+                const display_line = view.expandTabs(app.render_arena.allocator(), line) catch line;
                 if (!app.pushRow(.{
-                    .text = line,
+                    .text = display_line,
                     .selectable = first,
                     .continuation = !first,
                 })) break :outer;
@@ -1443,10 +1455,9 @@ fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
     printAt(win, 1, layout_pad, "History", .{ .bold = true });
 
     const msg_row = win.height -| 3;
-    const at_limit = app.history_rows.len == view.max_history_items;
     const notice_row = msg_row -| 1;
     const list_start: u16 = 3;
-    const list_end = if (at_limit) notice_row -| 1 else msg_row -| 1;
+    const list_end = if (app.history_truncated) notice_row -| 1 else msg_row -| 1;
 
     if (app.history_rows.len == 0) {
         if (list_end > list_start) {
@@ -1477,7 +1488,7 @@ fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
         }, app.render_rows.items, app.history_index, &app.history_scroll);
     }
 
-    if (at_limit and notice_row > 2) {
+    if (app.history_truncated and notice_row > 2) {
         const notice = std.fmt.comptimePrint("Showing the latest {d}", .{view.max_history_items});
         printAt(win, notice_row, layout_pad, notice, .{ .dim = true });
     }
@@ -1499,23 +1510,27 @@ fn drawLists(
 
     var todo_cap: usize = 0;
     var done_cap: usize = 0;
+    const todo_rows = model.todo.len + @intFromBool(app.todo_truncated);
+    const done_rows = model.done_today.len + @intFromBool(app.done_today_truncated);
     if (model.todo.len > 0 and model.done_today.len > 0) {
         if (avail <= 2) {
             todo_cap = avail;
         } else {
-            const done_reserve = @min(model.done_today.len, @max(@as(usize, 1), avail / 3));
+            const done_reserve = @min(done_rows, @max(@as(usize, 1), avail / 3));
             todo_cap = avail -| (done_reserve + 1);
-            const todo_used = @min(model.todo.len, todo_cap);
-            done_cap = @min(model.done_today.len, avail -| (todo_used + 1));
+            const todo_used = @min(todo_rows, todo_cap);
+            done_cap = @min(done_rows, avail -| (todo_used + 1));
         }
     } else if (model.todo.len > 0) {
         todo_cap = avail;
     } else if (model.done_today.len > 0) {
-        done_cap = @min(model.done_today.len, avail);
+        done_cap = @min(done_rows, avail);
     }
 
     var row_y: u16 = start_row;
     if (todo_cap > 0) {
+        const todo_notice = app.todo_truncated and todo_cap >= 2;
+        const todo_list_cap = todo_cap - @intFromBool(todo_notice);
         printAt(win, row_y, layout_pad, "Todo", .{ .bold = true });
         app.render_rows.clearRetainingCapacity();
         for (model.todo) |item| {
@@ -1527,20 +1542,38 @@ fn drawLists(
         } else null;
         const drawn = drawScrollingList(win, .{
             .top = row_y,
-            .bottom = row_y + @as(u16, @intCast(todo_cap)),
+            .bottom = row_y + @as(u16, @intCast(todo_list_cap)),
             .cursor_col = layout_cursor_col,
             .text_col = layout_value_col,
             .right_pad = layout_pad,
         }, app.render_rows.items, sel_idx, &app.selection.scroll_offset);
-        row_y += drawn + 1;
+        row_y += drawn;
+        if (todo_notice and row_y < end_row) {
+            const notice = std.fmt.comptimePrint(
+                "Showing the oldest {d}",
+                .{view.max_todo_items},
+            );
+            printAt(win, row_y, layout_value_col, notice, .{ .dim = true });
+            row_y += 1;
+        }
+        row_y += 1;
     }
 
     if (done_cap > 0 and row_y < end_row) {
+        const done_notice = app.done_today_truncated and done_cap >= 2;
+        const done_item_cap = @min(model.done_today.len, done_cap - @intFromBool(done_notice));
         printAt(win, row_y, layout_pad, "Done today", .{ .dim = true });
-        for (model.done_today[0..done_cap]) |item| {
+        for (model.done_today[0..done_item_cap]) |item| {
             if (row_y >= end_row) break;
             printClipped(win, row_y, layout_value_col, text_width, item.title, .{ .dim = true });
             row_y += 1;
+        }
+        if (done_notice and row_y < end_row) {
+            const notice = std.fmt.comptimePrint(
+                "Showing the latest {d}",
+                .{view.max_done_today_items},
+            );
+            printAt(win, row_y, layout_value_col, notice, .{ .dim = true });
         }
     }
 }
@@ -1607,6 +1640,17 @@ fn drawModal(win: vaxis.Window, app: *AppState, row: u16) void {
     }
 }
 
+fn capSlice(comptime T: type, items: []T, limit: usize, keep_tail: bool) struct {
+    items: []T,
+    truncated: bool,
+} {
+    if (items.len <= limit) return .{ .items = items, .truncated = false };
+    return .{
+        .items = if (keep_tail) items[items.len - limit ..] else items[0..limit],
+        .truncated = true,
+    };
+}
+
 fn clampListCursor(len: usize, index: *usize, scroll: *usize) void {
     if (len == 0) {
         index.* = 0;
@@ -1642,6 +1686,7 @@ fn storeErrorMessage(err: ReloadError) []const u8 {
         => |title_err| titleErrorMessage(title_err),
         error.TaskChanged => "That task changed in another window",
         error.TaskNotFound => "That task no longer exists",
+        error.TaskCompleted => "That task is already done",
         error.NoteChanged => "That note changed in another window",
         error.Busy => "Database is busy; try again",
         error.SchemaTooNew => "This kelou is older than the database",
