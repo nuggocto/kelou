@@ -1,7 +1,7 @@
 ---
 tags: [zig, project, kelou, pomodoro, terminal, sqlite, linux, waybar, omarchy]
 created: 2026-11-20
-updated: 2026-11-28
+updated: 2026-11-29
 status: active
 license: Apache-2.0
 domain: kelou.org
@@ -22,8 +22,9 @@ The executable is `kelou`.
 **First build:** `0.0.1`. Start a timer, close the TUI, switch workspaces and
 watch the same timer count down beside the clock.
 
-**Release:** `0.1.0` on GitHub, with a README, tagged source, an Arch
-`PKGBUILD` and a Nix flake.
+**Release:** `0.1.0` on GitHub, with a README, tagged source, a prebuilt x86_64
+Linux binary, Arch packages on the AUR (`kelou` from source, `kelou-bin` from
+the binary) and a Nix flake.
 
 ## First useful day
 
@@ -409,7 +410,7 @@ After notes land in `0.0.2`, try this on a Linux desktop:
 | --- | --- | --- |
 | 1. Timer across workspaces (`0.0.1`) | Zig 0.17.1 package, hand-written SQLite bindings, versioned schema, libvaxis TUI, Current task, editable focus/break durations, pause/resume and a Waybar watcher. | Close the TUI, restart the bar midway through focus, then reopen the TUI. Both agree on the task and deadline. |
 | 2. Daily workflow (`0.0.2`) | Todo, task notes, Done today, History and daily quotes. | A `0.0.1` database opens with its Current task and timer intact. Reopen yesterday's completed task with its notes intact. Midnight changes the quote and today's list without disturbing a running timer. |
-| 3. Linux release (`0.1.0`) | GitHub release, `PKGBUILD`, flake package and both Waybar examples. | Install the release on Arch and through Nix from the README's instructions; on native Arch with Hyprland and on Omarchy, open the TUI from the bar and pause from another workspace. |
+| 3. Linux release (`0.1.0`) | GitHub release with an x86_64 binary tarball and checksum, `PKGBUILD`s for the AUR packages `kelou` and `kelou-bin`, flake package, and both Waybar examples. | On Arch, install `kelou` and `kelou-bin` from the AUR, and install through Nix, following the README. Run the release binary from its tarball. On native Arch with Hyprland and on Omarchy, open the TUI from the bar and pause from another workspace. |
 
 The first release is done when it can carry a real day's work without a
 second timer, a scratch file for the next step, or a terminal kept visible.
@@ -487,7 +488,30 @@ second timer, a scratch file for the next step, or a terminal kept visible.
 - Both builds must run offline. Fetch libvaxis and `uucode` at their pinned
   hashes before the build step: as `PKGBUILD` sources, and as a generated
   dependency lock in the flake.
-- Checking the Omarchy path needs an Omarchy install or VM.
+- **Release binary:** a GitHub Actions workflow runs only when a `v*` tag is
+  pushed. It builds `kelou` with `-Doptimize=safe` (stripped) on Ubuntu LTS, so
+  it links an older glibc and runs on current Arch and Ubuntu. It uploads
+  `kelou-<version>-x86_64-linux.tar.gz` (the binary, `LICENSE`, `README.md`)
+  and its `.sha256` to the GitHub release, with notes taken from that version's
+  CHANGELOG entry. The binary links system SQLite dynamically, so `sqlite`
+  (`libsqlite3`) must be installed. The PR workflow stays as it is.
+- **AUR packages:** the `PKGBUILD`s live in the repo under
+  `packaging/aur/kelou/` and `packaging/aur/kelou-bin/`, and the AUR
+  repositories are copies of those folders plus a `.SRCINFO` generated with
+  `makepkg --printsrcinfo`.
+  - `kelou` builds the tagged source tarball offline with the pinned Zig
+    toolchain and the pinned libvaxis and `uucode` sources.
+  - `kelou-bin` installs the release binary and checks its sha256.
+  - Both depend on `sqlite`, list `xdg-terminal-exec` as optional for
+    `kelou open`, provide and conflict with each other, and install the license
+    under `/usr/share/licenses/kelou`.
+  - Each release bumps `pkgver` and checksums in both, and pushes them to the
+    AUR after the GitHub release exists.
+- **Release order:** merge the release PR, tag `vX.Y.Z`, wait for the release
+  workflow to publish the binary, then update and push the AUR packages, then
+  check the flake builds from the tag.
+- **Omarchy:** check on a separate machine running Omarchy, using the README's
+  Omarchy Waybar example.
 
 ## Landing page: `kelou-site`
 
