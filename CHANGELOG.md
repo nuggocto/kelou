@@ -1,23 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.0.21 - 2026-11-29
 
+Fixes from a review: safer edits with two windows open, a private data folder,
+and more reliable reloads and resizing.
+
+- Safer edits across two open windows: task renames/deletes and note
+  edits/deletes check row timestamps so reused IDs or concurrent edits are
+  refused (keeping edited note text in its temp file), adding a task (`a`) is
+  atomic, and writes recheck the database schema version after locking.
 - Create Kelou's data directory with mode `0700` and tighten existing group or
   other permissions on TUI start.
 - Show the latest 100 notes (oldest first) in the notes view, with a notice
   when older notes exist.
-- Reopen and reload automatically in the TUI if `kelou.db` is replaced or
-  removed on disk (and keep edited note text in its temp file if replaced while
-  the editor is open).
+- Reopen and reload automatically in the TUI when `kelou.db` is replaced or
+  removed on disk, and keep edited note text in its temp file if replaced while
+  the editor is open.
 - Keep terminal resize working after returning from the external note editor on
   terminals with in-band resize (such as Ghostty).
-- Guard task renames/deletes and note edits/deletes against reused IDs and
-  concurrent changes from another window (keeping edited note text in its temp
-  file on conflict).
-- Make adding a task (`a`) atomic so two open windows cannot race on whether a
-  new task becomes Current or goes to Todo.
-- Recheck the database schema version after acquiring the write lock so an older
-  binary cannot write to an upgraded database.
 
 ## 0.0.2 - 2026-11-28
 
