@@ -111,9 +111,6 @@ fn refresh(
             return;
         };
         state.db_id = file_id;
-        // Clear any cache or data_version left behind after an earlier failed reopen.
-        state.last_data_version = null;
-        state.cached = null;
     }
 
     const version = state.db.?.dataVersion() catch |err| {

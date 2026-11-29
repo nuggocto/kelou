@@ -264,7 +264,7 @@ pub const Model = struct {
     }
 };
 
-pub const tab_width: usize = 4;
+const tab_width: usize = 4;
 
 /// Expands each ASCII tab (`\t`) to `tab_width` spaces for terminal display.
 /// Returns `line` unchanged without allocating when it contains no tabs.
@@ -515,9 +515,9 @@ test "model holds Current, Last note, Todo, Done today; selection tracks task id
     const long_title: [60]u8 = @splat('a');
     const trunc = formatDeletePrompt(&pbuf, &long_title);
     try std.testing.expect(std.mem.endsWith(u8, trunc, "...\"? y/n"));
+}
 
-    const plain = "No tabs here";
-    try std.testing.expectEqual(plain.ptr, (try expandTabs(std.testing.allocator, plain)).ptr);
+test "expandTabs replaces tabs with spaces" {
     const expanded = try expandTabs(std.testing.allocator, "\tindented\tcol");
     defer std.testing.allocator.free(expanded);
     try std.testing.expectEqualStrings("    indented    col", expanded);

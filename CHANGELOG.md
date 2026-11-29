@@ -2,15 +2,17 @@
 
 ## Unreleased
 
-- Keep terminal teardown protected from `SIGTERM`/`SIGHUP` until after raw mode
-  is restored.
-- Guard adding a note (`addNote`) against a reused task ID from another window.
-- Expand tab characters in notes and the **Last note** row so indentation stays
-  visible in the TUI without modifying stored text.
-- Show truncation notices only when extra rows actually exist across **Todo**,
-  **Done today**, **History**, and **Notes**.
-- Report `"That task is already done"` in the TUI and `kelou: failed to write
-  output: …` on stdout write errors in `kelou --version` and `kelou status`.
+- Closing the terminal while Kelou shuts down no longer leaves it in a broken
+  state.
+- A note saved after another window replaced its task is refused instead of
+  landing on the wrong task.
+- Tabs in notes now show as spaces, so indentation stays visible without
+  changing the saved text.
+- Todo, Done today, History, and Notes show a "Showing ..." notice only when
+  rows are actually hidden.
+- Picking a task another window just finished now says "That task is already
+  done", and output errors from `kelou --version` and `kelou status` print a
+  `kelou:` message.
 
 ## 0.0.21 - 2026-11-29
 
