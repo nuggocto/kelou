@@ -34,8 +34,14 @@ pub const Error = sqlite.Error || task.TextError || error{
     SchemaTooNew,
     CorruptState,
     TaskNotFound,
+    TaskChanged,
     TaskCompleted,
-    NoteNotFound,
+    NoteChanged,
+};
+
+pub const AddResult = struct {
+    id: TaskId,
+    became_current: bool,
 };
 
 /// Value snapshot returned by `Store.load`. Stores the title length rather than
@@ -45,6 +51,7 @@ pub const Loaded = struct {
     snapshot: Snapshot,
     durations: Durations,
     title_len: ?usize,
+    current_created_at_ms: ?i64 = null,
 
     pub fn currentTitle(self: Loaded, title_buf: *const [task.max_title_bytes]u8) ?[]const u8 {
         const len = self.title_len orelse return null;
@@ -185,7 +192,8 @@ const sql_load_state =
     \\    s.focus_minutes,
     \\    s.rest_minutes,
     \\    t.title,
-    \\    t.completed_at_ms
+    \\    t.completed_at_ms,
+    \\    t.created_at_ms
     \\FROM state s
     \\LEFT JOIN tasks t ON t.id = s.current_task_id
     \\WHERE s.id = 1;
@@ -206,12 +214,16 @@ const sql_update_snapshot =
 const sql_insert_task =
     "INSERT INTO tasks (title, created_at_ms) VALUES (?1, ?2) RETURNING id;";
 const sql_select_task_completed = "SELECT completed_at_ms FROM tasks WHERE id = ?1;";
-const sql_rename_task = "UPDATE tasks SET title = ?1 WHERE id = ?2 RETURNING id;";
+const sql_task_identity = "SELECT 1 FROM tasks WHERE id = ?1 AND created_at_ms = ?2;";
+const sql_rename_task =
+    "UPDATE tasks SET title = ?1 WHERE id = ?2 AND created_at_ms = ?3 RETURNING id;";
 const sql_mark_task_done =
     "UPDATE tasks SET completed_at_ms = ?1 WHERE id = ?2 RETURNING id;";
 const sql_reopen_task =
     "UPDATE tasks SET completed_at_ms = NULL WHERE id = ?1 RETURNING id;";
 const sql_delete_task = "DELETE FROM tasks WHERE id = ?1;";
+const sql_delete_task_checked =
+    "DELETE FROM tasks WHERE id = ?1 AND created_at_ms = ?2 RETURNING id;";
 const sql_update_durations =
     "UPDATE state SET focus_minutes = ?1, rest_minutes = ?2 WHERE id = 1;";
 
@@ -239,8 +251,10 @@ const sql_insert_note =
     "INSERT INTO notes (task_id, body, created_at_ms, updated_at_ms) " ++
     "VALUES (?1, ?2, ?3, ?3) RETURNING id;";
 const sql_edit_note =
-    "UPDATE notes SET body = ?1, updated_at_ms = ?2 WHERE id = ?3 RETURNING id;";
-const sql_delete_note = "DELETE FROM notes WHERE id = ?1 RETURNING id;";
+    "UPDATE notes SET body = ?1, updated_at_ms = ?2 " ++
+    "WHERE id = ?3 AND updated_at_ms = ?4 RETURNING id;";
+const sql_delete_note =
+    "DELETE FROM notes WHERE id = ?1 AND updated_at_ms = ?2 RETURNING id;";
 
 const sql_list_notes =
     \\SELECT id, task_id, body, created_at_ms, updated_at_ms
@@ -322,12 +336,14 @@ pub const Store = struct {
             current,
         );
 
+        var current_created_at_ms: ?i64 = null;
         const title_len: ?usize = if (current != null) blk: {
-            if (!stmt.columnIsNull(9)) return error.CorruptState;
+            if (!stmt.columnIsNull(9) or stmt.columnIsNull(10)) return error.CorruptState;
             const raw_title = stmt.columnText(8) orelse return error.CorruptState;
             const valid_title = task.validateTitle(raw_title) catch return error.CorruptState;
             if (valid_title.len != raw_title.len) return error.CorruptState;
             @memcpy(title_buf[0..raw_title.len], raw_title);
+            current_created_at_ms = stmt.columnInt64(10);
             break :blk raw_title.len;
         } else null;
 
@@ -338,6 +354,7 @@ pub const Store = struct {
             },
             .durations = durations,
             .title_len = title_len,
+            .current_created_at_ms = current_created_at_ms,
         };
     }
 
@@ -348,8 +365,32 @@ pub const Store = struct {
         action: transition.Action,
         time_source: clock.Clock,
     ) Error!transition.Outcome {
+        return self.applyInTx(action, null, time_source);
+    }
+
+    /// Deletes a task only if its `created_at_ms` still matches, preventing a
+    /// stale confirmation from deleting a different row that reused the ID.
+    pub fn deleteTask(
+        self: *Store,
+        task_id: TaskId,
+        expected_created_at_ms: i64,
+        time_source: clock.Clock,
+    ) Error!transition.Outcome {
+        return self.applyInTx(.{ .delete_task = task_id }, expected_created_at_ms, time_source);
+    }
+
+    fn applyInTx(
+        self: *Store,
+        action: transition.Action,
+        expected_created_at_ms: ?i64,
+        time_source: clock.Clock,
+    ) Error!transition.Outcome {
         var tx = try Transaction.begin(&self.db);
         defer tx.rollbackUnlessCommitted();
+
+        if (expected_created_at_ms) |created_ms| {
+            try ensureTaskIdentity(&self.db, action.delete_task, created_ms);
+        }
 
         var title_buf: [task.max_title_bytes]u8 = undefined;
         const loaded = try self.load(&title_buf);
@@ -375,7 +416,7 @@ pub const Store = struct {
 
                 if (change.task_effect) |effect| switch (effect) {
                     .mark_done => |id| try markTaskDoneRow(&self.db, id, now_ms),
-                    .delete => |id| try deleteTaskRow(&self.db, id),
+                    .delete => |id| try deleteTaskRow(&self.db, id, expected_created_at_ms),
                 };
 
                 try tx.commit();
@@ -384,59 +425,49 @@ pub const Store = struct {
         }
     }
 
-    /// Validates `raw_title`, inserts the task and selects it as Current inside
-    /// one BEGIN IMMEDIATE transaction. If `switch_task` is refused, the deferred
-    /// rollback undoes the insert so no orphan task is left behind.
-    pub fn createCurrentTask(
+    /// Validates `raw_title`, inserts the task, and selects it as Current only
+    /// if Current is empty, all inside one BEGIN IMMEDIATE transaction.
+    pub fn addTask(
         self: *Store,
         raw_title: []const u8,
         time_source: clock.Clock,
-    ) Error!transition.Outcome {
+    ) Error!AddResult {
         const title = try task.validateTitle(raw_title);
 
         var tx = try Transaction.begin(&self.db);
         defer tx.rollbackUnlessCommitted();
-
-        const now_ms = time_source.nowMs();
-        const task_id = try insertTaskRow(&self.db, title, now_ms);
 
         var title_buf: [task.max_title_bytes]u8 = undefined;
         const loaded = try self.load(&title_buf);
 
-        const outcome = transition.decide(
-            loaded.snapshot,
-            loaded.durations,
-            .{ .switch_task = task_id },
-            now_ms,
-        );
-
-        switch (outcome) {
-            .no_op, .refused => return outcome,
-            .changed => |change| {
-                try writeSnapshot(&self.db, change.snapshot);
-                try tx.commit();
-                return outcome;
-            },
-        }
-    }
-
-    pub fn createTask(
-        self: *Store,
-        raw_title: []const u8,
-        time_source: clock.Clock,
-    ) Error!TaskId {
-        const title = try task.validateTitle(raw_title);
-
-        var tx = try Transaction.begin(&self.db);
-        defer tx.rollbackUnlessCommitted();
-
         const now_ms = time_source.nowMs();
         const task_id = try insertTaskRow(&self.db, title, now_ms);
+
+        const became_current = loaded.snapshot.current == null;
+        if (became_current) {
+            const outcome = transition.decide(
+                loaded.snapshot,
+                loaded.durations,
+                .{ .switch_task = task_id },
+                now_ms,
+            );
+            switch (outcome) {
+                .changed => |change| try writeSnapshot(&self.db, change.snapshot),
+                // Focus always has a Current task, so switch_task cannot be refused here.
+                .no_op, .refused => unreachable,
+            }
+        }
+
         try tx.commit();
-        return task_id;
+        return .{ .id = task_id, .became_current = became_current };
     }
 
-    pub fn renameTask(self: *Store, task_id: TaskId, raw_title: []const u8) Error!void {
+    pub fn renameTask(
+        self: *Store,
+        task_id: TaskId,
+        expected_created_at_ms: i64,
+        raw_title: []const u8,
+    ) Error!void {
         const title = try task.validateTitle(raw_title);
 
         var tx = try Transaction.begin(&self.db);
@@ -448,9 +479,10 @@ pub const Store = struct {
 
             try stmt.bindText(1, title);
             try stmt.bindInt64(2, @backingInt(task_id));
+            try stmt.bindInt64(3, expected_created_at_ms);
             switch (try stmt.step()) {
                 .row => {},
-                .done => return error.TaskNotFound,
+                .done => return error.TaskChanged,
             }
         }
 
@@ -550,6 +582,7 @@ pub const Store = struct {
     pub fn editNote(
         self: *Store,
         note_id: NoteId,
+        expected_updated_at_ms: i64,
         raw_body: []const u8,
         time_source: clock.Clock,
     ) Error!void {
@@ -566,16 +599,17 @@ pub const Store = struct {
             try stmt.bindText(1, body);
             try stmt.bindInt64(2, now_ms);
             try stmt.bindInt64(3, @backingInt(note_id));
+            try stmt.bindInt64(4, expected_updated_at_ms);
             switch (try stmt.step()) {
                 .row => {},
-                .done => return error.NoteNotFound,
+                .done => return error.NoteChanged,
             }
         }
 
         try tx.commit();
     }
 
-    pub fn deleteNote(self: *Store, note_id: NoteId) Error!void {
+    pub fn deleteNote(self: *Store, note_id: NoteId, expected_updated_at_ms: i64) Error!void {
         var tx = try Transaction.begin(&self.db);
         defer tx.rollbackUnlessCommitted();
 
@@ -584,9 +618,10 @@ pub const Store = struct {
             defer stmt.finalize();
 
             try stmt.bindInt64(1, @backingInt(note_id));
+            try stmt.bindInt64(2, expected_updated_at_ms);
             switch (try stmt.step()) {
                 .row => {},
-                .done => return error.NoteNotFound,
+                .done => return error.NoteChanged,
             }
         }
 
@@ -690,7 +725,17 @@ const Transaction = struct {
     db: *sqlite.Db,
     committed: bool = false,
 
-    fn begin(db: *sqlite.Db) sqlite.Error!Transaction {
+    /// Begins an IMMEDIATE write transaction and rechecks `PRAGMA user_version`
+    /// while holding the write lock so an older binary cannot write to an
+    /// upgraded database.
+    fn begin(db: *sqlite.Db) Error!Transaction {
+        var tx = try beginMigration(db);
+        errdefer tx.rollbackUnlessCommitted();
+        try checkSchemaVersion(db);
+        return tx;
+    }
+
+    fn beginMigration(db: *sqlite.Db) sqlite.Error!Transaction {
         try db.exec("BEGIN IMMEDIATE;");
         return .{ .db = db };
     }
@@ -746,7 +791,7 @@ fn applyMigrationV2(db: *sqlite.Db, now_ms: i64) sqlite.Error!void {
 }
 
 fn migrate(db: *sqlite.Db, time_source: clock.Clock) Error!void {
-    var tx = try Transaction.begin(db);
+    var tx = try Transaction.beginMigration(db);
     defer tx.rollbackUnlessCommitted();
 
     var version = try readUserVersion(db);
@@ -916,6 +961,15 @@ fn writeSnapshot(db: *sqlite.Db, snapshot: Snapshot) sqlite.Error!void {
     if (try stmt.step() != .done) return error.SqliteFailed;
 }
 
+fn ensureTaskIdentity(db: *sqlite.Db, task_id: TaskId, expected_created_at_ms: i64) Error!void {
+    var stmt = try db.prepare(sql_task_identity);
+    defer stmt.finalize();
+
+    try stmt.bindInt64(1, @backingInt(task_id));
+    try stmt.bindInt64(2, expected_created_at_ms);
+    if (try stmt.step() != .row) return error.TaskChanged;
+}
+
 fn ensureTaskExists(db: *sqlite.Db, task_id: TaskId) Error!void {
     var stmt = try db.prepare(sql_task_exists);
     defer stmt.finalize();
@@ -953,7 +1007,21 @@ fn markTaskDoneRow(db: *sqlite.Db, task_id: TaskId, completed_at_ms: i64) Error!
     if (try stmt.step() != .row) return error.TaskNotFound;
 }
 
-fn deleteTaskRow(db: *sqlite.Db, task_id: TaskId) sqlite.Error!void {
+fn deleteTaskRow(
+    db: *sqlite.Db,
+    task_id: TaskId,
+    expected_created_at_ms: ?i64,
+) Error!void {
+    if (expected_created_at_ms) |created_ms| {
+        var stmt = try db.prepare(sql_delete_task_checked);
+        defer stmt.finalize();
+
+        try stmt.bindInt64(1, @backingInt(task_id));
+        try stmt.bindInt64(2, created_ms);
+        if (try stmt.step() != .row) return error.TaskChanged;
+        return;
+    }
+
     var stmt = try db.prepare(sql_delete_task);
     defer stmt.finalize();
 
@@ -1046,9 +1114,9 @@ test "round trip, mark_done, reopenTask, todo order, and read_only rejection" {
     defer r.close();
 
     const v0 = try r.dataVersion();
-    const newer_id = try w.createTask("Second", clock.Clock.fixed(&t1));
-    const older_id = try w.createTask("First", clock.Clock.fixed(&t0));
-    const cur_id = try w.createTask("  Fix nav  ", clock.Clock.fixed(&t2));
+    const newer_id = (try w.addTask("Second", clock.Clock.fixed(&t1))).id;
+    const older_id = (try w.addTask("First", clock.Clock.fixed(&t0))).id;
+    const cur_id = (try w.addTask("  Fix nav  ", clock.Clock.fixed(&t2))).id;
     _ = try w.apply(.{ .switch_task = cur_id }, clock.Clock.fixed(&t2));
     _ = try w.apply(.start_focus, clock.Clock.fixed(&t2));
     try std.testing.expect(try r.dataVersion() != v0);
@@ -1117,7 +1185,7 @@ test "notes add, edit, delete, latest, validation, and cascade on task delete" {
     var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&t0) });
     defer s.close();
 
-    const tid = try s.createTask("Write docs", clock.Clock.fixed(&t0));
+    const tid = (try s.addTask("Write docs", clock.Clock.fixed(&t0))).id;
     var nbuf: [task.max_note_bytes]u8 = undefined;
     try std.testing.expectEqual(@as(?[]const u8, null), try s.latestNote(tid, &nbuf));
 
@@ -1126,7 +1194,7 @@ test "notes add, edit, delete, latest, validation, and cascade on task delete" {
     try std.testing.expectEqualStrings("Second", (try s.latestNote(tid, &nbuf)).?);
 
     // Editing n1 makes it the latest by updated_at_ms while listNotes stays oldest-created first.
-    try s.editNote(n1, "First edited", clock.Clock.fixed(&t2));
+    try s.editNote(n1, t0, "First edited", clock.Clock.fixed(&t2));
     try std.testing.expectEqualStrings("First edited", (try s.latestNote(tid, &nbuf)).?);
     {
         const notes = try s.listNotes(std.testing.allocator, tid, 10);
@@ -1140,15 +1208,15 @@ test "notes add, edit, delete, latest, validation, and cascade on task delete" {
     try std.testing.expectError(error.Empty, s.addNote(tid, " \n ", clock.Clock.fixed(&t2)));
     try std.testing.expectError(
         error.ControlChar,
-        s.editNote(n1, "a\x00b", clock.Clock.fixed(&t2)),
+        s.editNote(n1, t2, "a\x00b", clock.Clock.fixed(&t2)),
     );
     try std.testing.expectError(
         error.TaskNotFound,
         s.addNote(@fromBackingInt(999), "Orphan", clock.Clock.fixed(&t2)),
     );
 
-    try s.deleteNote(n1);
-    try std.testing.expectError(error.NoteNotFound, s.deleteNote(n1));
+    try s.deleteNote(n1, t2);
+    try std.testing.expectError(error.NoteChanged, s.deleteNote(n1, t2));
     try std.testing.expectEqualStrings("Second", (try s.latestNote(tid, &nbuf)).?);
 
     // Deleting the task removes its remaining notes via ON DELETE CASCADE.
@@ -1176,7 +1244,7 @@ test "busy lock and clock read after acquiring BEGIN IMMEDIATE write lock" {
     try std.testing.expectError(error.Busy, b.apply(.start_break, clk));
     try a.db.exec("COMMIT;");
 
-    _ = try a.createCurrentTask("Lock clock", clk);
+    _ = try a.addTask("Lock clock", clk);
     const started = try a.apply(.start_focus, clk);
     const deadline = started.changed.snapshot.timer.running.deadline_ms;
 
@@ -1237,7 +1305,7 @@ test "load rejects corrupt state rows and completed Current task" {
     const t0: i64 = 1_700_000_000_000;
     var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&t0) });
     defer s.close();
-    const tid = try s.createTask("Check", clock.Clock.fixed(&t0));
+    const tid = (try s.addTask("Check", clock.Clock.fixed(&t0))).id;
     try s.db.exec("PRAGMA ignore_check_constraints = ON;");
 
     var buf: [task.max_title_bytes]u8 = undefined;
@@ -1256,33 +1324,105 @@ test "load rejects corrupt state rows and completed Current task" {
     try std.testing.expectError(error.CorruptState, s.load(&buf));
 }
 
-test "createCurrentTask rolls back on refusal and renameTask checks missing id" {
+test "addTask sets Current when empty and appends to Todo otherwise" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const path = try test_support.dbPath(std.testing.allocator, &tmp, "atomic.db");
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "add.db");
     defer std.testing.allocator.free(path);
 
     const t0: i64 = 1_700_000_000_000;
-    const clk = clock.Clock.fixed(&t0);
-    var s = try Store.open(path, .create, .{ .clock = clk });
+    const t1 = t0 + 1_000;
+    var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&t0) });
     defer s.close();
 
-    const created = try s.createCurrentTask("  First  ", clk);
-    const tid = created.changed.snapshot.current.?;
-    try s.renameTask(tid, "  Renamed  ");
+    const first = try s.addTask("  First  ", clock.Clock.fixed(&t0));
+    try std.testing.expect(first.became_current);
     var buf: [task.max_title_bytes]u8 = undefined;
-    try std.testing.expectEqualStrings("Renamed", (try s.load(&buf)).currentTitle(&buf).?);
+    const loaded = try s.load(&buf);
+    try std.testing.expectEqual(@as(?TaskId, first.id), loaded.snapshot.current);
+    try std.testing.expectEqualStrings("First", loaded.currentTitle(&buf).?);
+    try std.testing.expectEqual(@as(?i64, t0), loaded.current_created_at_ms);
 
-    _ = try s.apply(.start_focus, clk);
-    try std.testing.expectEqual(
-        transition.Outcome{ .refused = .stop_focus_first },
-        try s.createCurrentTask("Blocked", clk),
+    _ = try s.apply(.start_focus, clock.Clock.fixed(&t0));
+    const second = try s.addTask("Second", clock.Clock.fixed(&t1));
+    try std.testing.expect(!second.became_current);
+    try std.testing.expectEqual(@as(?TaskId, first.id), (try s.load(&buf)).snapshot.current);
+
+    const todo = try s.listTodo(std.testing.allocator, 10);
+    defer freeTaskRows(std.testing.allocator, todo);
+    try std.testing.expectEqual(@as(usize, 1), todo.len);
+    try std.testing.expectEqual(second.id, todo[0].id);
+    try std.testing.expectEqualStrings("Second", todo[0].title);
+}
+
+test "task and note timestamp checks guard against reused IDs and concurrent edits" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "identity.db");
+    defer std.testing.allocator.free(path);
+
+    const t0: i64 = 1_700_000_000_000;
+    const t1 = t0 + 5_000;
+    const t2 = t1 + 5_000;
+    var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&t0) });
+    defer s.close();
+
+    const old_task = try s.addTask("Original", clock.Clock.fixed(&t0));
+    _ = try s.addNote(old_task.id, "Original note", clock.Clock.fixed(&t0));
+    _ = try s.deleteTask(old_task.id, t0, clock.Clock.fixed(&t0));
+
+    // SQLite reuses the deleted row's ID when inserting the replacement task.
+    const new_task = try s.addTask("Replacement", clock.Clock.fixed(&t1));
+    try std.testing.expectEqual(old_task.id, new_task.id);
+
+    try std.testing.expectError(error.TaskChanged, s.renameTask(old_task.id, t0, "Hijack"));
+    try std.testing.expectError(
+        error.TaskChanged,
+        s.deleteTask(old_task.id, t0, clock.Clock.fixed(&t2)),
     );
-    var stmt = try s.db.prepare("SELECT COUNT(*) FROM tasks;");
-    defer stmt.finalize();
-    try std.testing.expectEqual(sqlite.StepResult.row, try stmt.step());
-    try std.testing.expectEqual(@as(i64, 1), stmt.columnInt64(0));
+    var buf: [task.max_title_bytes]u8 = undefined;
+    try std.testing.expectEqualStrings("Replacement", (try s.load(&buf)).currentTitle(&buf).?);
 
-    try std.testing.expectError(error.TaskNotFound, s.renameTask(@fromBackingInt(999), "Ghost"));
-    try std.testing.expectError(error.Empty, s.renameTask(tid, "   "));
+    // Note edit and delete reject a stale updated_at_ms after another edit.
+    const nid = try s.addNote(new_task.id, "Draft", clock.Clock.fixed(&t1));
+    try s.editNote(nid, t1, "Edited by other window", clock.Clock.fixed(&t2));
+    try std.testing.expectError(
+        error.NoteChanged,
+        s.editNote(nid, t1, "Stale overwrite", clock.Clock.fixed(&t2)),
+    );
+    try std.testing.expectError(error.NoteChanged, s.deleteNote(nid, t1));
+
+    var nbuf: [task.max_note_bytes]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "Edited by other window",
+        (try s.latestNote(new_task.id, &nbuf)).?,
+    );
+}
+
+test "writes recheck schema version after acquiring BEGIN IMMEDIATE" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "write_ver.db");
+    defer std.testing.allocator.free(path);
+
+    const t0: i64 = 1_700_000_000_000;
+    var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&t0) });
+    defer s.close();
+    const added = try s.addTask("Keep me", clock.Clock.fixed(&t0));
+
+    var other = try sqlite.Db.open(path, .read_write);
+    defer other.close();
+    try other.exec("PRAGMA user_version = 99;");
+
+    try std.testing.expectError(error.SchemaTooNew, s.renameTask(added.id, t0, "Changed"));
+    try std.testing.expectError(
+        error.SchemaTooNew,
+        s.setDurations(try Durations.initMinutes(50, 10)),
+    );
+
+    try other.exec("PRAGMA user_version = 2;");
+    var buf: [task.max_title_bytes]u8 = undefined;
+    const loaded = try s.load(&buf);
+    try std.testing.expectEqualStrings("Keep me", loaded.currentTitle(&buf).?);
+    try std.testing.expectEqual(Durations.defaults, loaded.durations);
 }

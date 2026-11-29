@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Guard task renames/deletes and note edits/deletes against reused IDs and
+  concurrent changes from another window (keeping edited note text in its temp
+  file on conflict).
+- Make adding a task (`a`) atomic so two open windows cannot race on whether a
+  new task becomes Current or goes to Todo.
+- Recheck the database schema version after acquiring the write lock so an older
+  binary cannot write to an upgraded database.
+
 ## 0.0.2 - 2026-11-28
 
 Daily workflow: a Todo list, notes, History, and a daily quote, plus native

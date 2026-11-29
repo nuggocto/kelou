@@ -82,10 +82,16 @@ transaction; in rollback mode, two deferred transactions that read and then
 upgrade to a write would collide with an immediate `SQLITE_BUSY` deadlock
 without invoking `busy_timeout`. Write paths take an injected `clock.Clock` and
 read the wall clock only after `BEGIN IMMEDIATE` acquires the write lock, so a
-busy wait cannot decide a transition from a stale timestamp. Adding and
-selecting a new Current task runs in one atomic `createCurrentTask` transaction
-that rolls back if focus is active, and `renameTask` uses `RETURNING id`
-to report `error.TaskNotFound` if the target row was deleted.
+busy wait cannot decide a transition from a stale timestamp. `Transaction.begin`
+rechecks `PRAGMA user_version` immediately after taking the write lock (while
+schema migration uses `Transaction.beginMigration`), so an older binary cannot
+write to a database upgraded by a newer release. Adding a task runs in one
+atomic `addTask` transaction that makes it Current only when Current is empty.
+Because SQLite reuses `INTEGER PRIMARY KEY` values after deletes, `renameTask`
+and `deleteTask` check the expected `created_at_ms` (returning
+`error.TaskChanged`), and `editNote` and `deleteNote` check the expected
+`updated_at_ms` (returning `error.NoteChanged`) so a reused ID or concurrent
+edit in another window cannot silently overwrite or delete the wrong row.
 
 `Store.load` writes the Current task title into the caller's buffer and returns
 a value-safe `Loaded` struct holding only `title_len`, avoiding dangling slices

@@ -44,13 +44,23 @@ const DurationField = enum {
     rest,
 };
 
+const TaskTarget = struct {
+    id: transition.TaskId,
+    created_at_ms: i64,
+};
+
+const NoteTarget = struct {
+    id: store.NoteId,
+    updated_at_ms: i64,
+};
+
 const KeyResult = union(enum) {
     none,
     quit,
     add_note: transition.TaskId,
     edit_note: struct {
         task_id: transition.TaskId,
-        note_id: store.NoteId,
+        note: NoteTarget,
     },
 };
 
@@ -150,15 +160,15 @@ const AppState = struct {
     done_today: []store.TaskRow = &.{},
     selection: view.Selection = .{},
     mode: Mode = .main,
-    edit_task_id: ?transition.TaskId = null,
-    confirm_delete_id: ?transition.TaskId = null,
+    edit_task: ?TaskTarget = null,
+    confirm_delete: ?TaskTarget = null,
     notes_task_id: ?transition.TaskId = null,
     notes_title_buf: [task.max_title_bytes]u8 = undefined,
     notes_title_len: usize = 0,
     notes: []store.NoteRow = &.{},
     note_index: usize = 0,
     note_scroll: usize = 0,
-    confirm_delete_note_id: ?store.NoteId = null,
+    confirm_delete_note: ?NoteTarget = null,
     history_rows: []store.TaskRow = &.{},
     history_groups: []view.HistoryGroup = &.{},
     history_index: usize = 0,
@@ -391,6 +401,7 @@ const AppState = struct {
         return self.selection.resolve(
             self.loaded.snapshot.current,
             self.currentTitle(),
+            self.loaded.current_created_at_ms,
             self.todo,
         );
     }
@@ -486,7 +497,7 @@ const AppState = struct {
                     self.setStaticMessage("Out of memory");
                     return .none;
                 };
-                self.edit_task_id = sel.id;
+                self.edit_task = .{ .id = sel.id, .created_at_ms = sel.created_at_ms };
                 self.setStaticMessage(null);
                 self.mode = .edit_title;
             },
@@ -498,7 +509,7 @@ const AppState = struct {
                 const sel = self.requireSelected() orelse return .none;
                 var pbuf: [view.max_delete_prompt_bytes]u8 = undefined;
                 self.setDynamicMessage("{s}", .{view.formatDeletePrompt(&pbuf, sel.title)});
-                self.confirm_delete_id = sel.id;
+                self.confirm_delete = .{ .id = sel.id, .created_at_ms = sel.created_at_ms };
                 self.mode = .confirm_delete;
             },
             .open_notes => {
@@ -535,13 +546,24 @@ const AppState = struct {
     }
 
     fn handleConfirmDeleteKey(self: *AppState, key: vaxis.Key) KeyResult {
-        const target_id = self.confirm_delete_id;
-        self.confirm_delete_id = null;
+        const target = self.confirm_delete;
+        self.confirm_delete = null;
         self.setStaticMessage(null);
         self.mode = .main;
 
         if (isConfirmYes(key)) {
-            if (target_id) |id| self.applyAction(.{ .delete_task = id });
+            if (target) |t| {
+                const outcome = self.db.deleteTask(
+                    t.id,
+                    t.created_at_ms,
+                    clock.Clock.system(&self.io),
+                ) catch |err| {
+                    if (err == error.TaskChanged) self.reloadOrReport();
+                    self.setStaticMessage(storeErrorMessage(err));
+                    return .none;
+                };
+                self.applyOutcome(outcome);
+            }
         }
         return .none;
     }
@@ -580,9 +602,10 @@ const AppState = struct {
                     return .none;
                 }
                 self.setStaticMessage(null);
+                const note = self.notes[self.note_index];
                 return .{ .edit_note = .{
                     .task_id = tid,
-                    .note_id = self.notes[self.note_index].id,
+                    .note = .{ .id = note.id, .updated_at_ms = note.updated_at_ms },
                 } };
             },
             'x', 'X' => {
@@ -590,7 +613,8 @@ const AppState = struct {
                     self.setStaticMessage("No note selected");
                     return .none;
                 }
-                self.confirm_delete_note_id = self.notes[self.note_index].id;
+                const note = self.notes[self.note_index];
+                self.confirm_delete_note = .{ .id = note.id, .updated_at_ms = note.updated_at_ms };
                 self.setStaticMessage("Delete note? y/n");
                 self.mode = .confirm_delete_note;
             },
@@ -600,14 +624,15 @@ const AppState = struct {
     }
 
     fn handleConfirmDeleteNoteKey(self: *AppState, key: vaxis.Key) KeyResult {
-        const target_id = self.confirm_delete_note_id;
-        self.confirm_delete_note_id = null;
+        const target = self.confirm_delete_note;
+        self.confirm_delete_note = null;
         self.setStaticMessage(null);
         self.mode = .notes;
 
         if (isConfirmYes(key)) {
-            if (target_id) |nid| {
-                self.db.deleteNote(nid) catch |err| {
+            if (target) |t| {
+                self.db.deleteNote(t.id, t.updated_at_ms) catch |err| {
+                    if (err == error.NoteChanged) self.reloadOrReport();
                     self.setStaticMessage(storeErrorMessage(err));
                     return .none;
                 };
@@ -673,7 +698,7 @@ const AppState = struct {
 
     fn handleTitleInputKey(self: *AppState, key: vaxis.Key) !KeyResult {
         if (key.matches(vaxis.Key.escape, .{})) {
-            self.edit_task_id = null;
+            self.edit_task = null;
             self.mode = .main;
             self.setStaticMessage(null);
             return .none;
@@ -691,36 +716,32 @@ const AppState = struct {
 
             if (self.mode == .new_task) {
                 const clk = clock.Clock.system(&self.io);
-                if (self.loaded.snapshot.current == null) {
-                    const outcome = self.db.createCurrentTask(valid, clk) catch |err| {
-                        self.setStaticMessage(storeErrorMessage(err));
-                        return .none;
-                    };
-                    self.mode = .main;
-                    self.applyOutcome(outcome);
-                } else {
-                    _ = self.db.createTask(valid, clk) catch |err| {
-                        self.setStaticMessage(storeErrorMessage(err));
-                        return .none;
-                    };
-                    self.mode = .main;
-                    self.setStaticMessage(null);
-                    try self.reload();
-                }
+                _ = self.db.addTask(valid, clk) catch |err| {
+                    self.setStaticMessage(storeErrorMessage(err));
+                    return .none;
+                };
+                self.mode = .main;
+                self.setStaticMessage(null);
+                self.reloadOrReport();
             } else {
-                const target_id = self.edit_task_id orelse {
+                const target = self.edit_task orelse {
                     self.mode = .main;
                     self.setStaticMessage("No task selected");
                     return .none;
                 };
-                self.db.renameTask(target_id, valid) catch |err| {
+                self.db.renameTask(target.id, target.created_at_ms, valid) catch |err| {
+                    if (err == error.TaskChanged) {
+                        self.edit_task = null;
+                        self.mode = .main;
+                        self.reloadOrReport();
+                    }
                     self.setStaticMessage(storeErrorMessage(err));
                     return .none;
                 };
-                self.edit_task_id = null;
+                self.edit_task = null;
                 self.mode = .main;
                 self.setStaticMessage(null);
-                try self.reload();
+                self.reloadOrReport();
             }
             return .none;
         }
@@ -868,7 +889,7 @@ pub fn run(
                         &loop,
                         &app,
                         edit.task_id,
-                        edit.note_id,
+                        edit.note,
                     ),
                 }
                 try drawAndRender(&vx, &tty, &app);
@@ -902,11 +923,11 @@ fn runNoteEditor(
     loop: *vaxis.Loop(Event),
     app: *AppState,
     task_id: transition.TaskId,
-    edit_note_id: ?store.NoteId,
+    edit_note: ?NoteTarget,
 ) !void {
-    const initial: []const u8 = if (edit_note_id) |nid| blk: {
+    const initial: []const u8 = if (edit_note) |target| blk: {
         for (app.notes) |n| {
-            if (n.id == nid) break :blk n.body;
+            if (n.id == target.id) break :blk n.body;
         }
         app.setStaticMessage("Note no longer exists");
         return;
@@ -962,8 +983,8 @@ fn runNoteEditor(
         },
         .ok => |body| {
             const clk = clock.Clock.system(&io);
-            const save_result: store.Error!void = if (edit_note_id) |nid|
-                app.db.editNote(nid, body, clk)
+            const save_result: store.Error!void = if (edit_note) |target|
+                app.db.editNote(target.id, target.updated_at_ms, body, clk)
             else if (app.db.addNote(task_id, body, clk)) |_| {} else |err| err;
             save_result catch |err| {
                 app.setDynamicMessage(
@@ -1443,8 +1464,9 @@ fn storeErrorMessage(err: ReloadError) []const u8 {
         error.ControlChar,
         error.InvalidUtf8,
         => |title_err| titleErrorMessage(title_err),
-        error.TaskNotFound => "That task changed; reopen the editor",
-        error.NoteNotFound => "That note no longer exists",
+        error.TaskChanged => "That task changed in another window",
+        error.TaskNotFound => "That task no longer exists",
+        error.NoteChanged => "That note changed in another window",
         error.Busy => "Database is busy; try again",
         error.SchemaTooNew => "This kelou is older than the database",
         error.Corrupt, error.CorruptState => "Database is damaged",

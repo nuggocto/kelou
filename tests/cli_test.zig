@@ -110,7 +110,7 @@ test "watcher emits idle, picks up running task, and exits 0 when pipe closes" {
         const clk = kelou.clock.Clock.fixed(&now_ms);
         var db = try Store.open(db_path, .create, .{ .clock = clk });
         defer db.close();
-        _ = try db.createCurrentTask("Watch from bar", clk);
+        _ = try db.addTask("Watch from bar", clk);
         _ = try db.apply(.start_focus, clk);
     }
 

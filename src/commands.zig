@@ -171,7 +171,7 @@ test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, 
     {
         var db = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&start_ms) });
         defer db.close();
-        _ = try db.createCurrentTask("Fix nav", clock.Clock.fixed(&start_ms));
+        _ = try db.addTask("Fix nav", clock.Clock.fixed(&start_ms));
         _ = try db.apply(.start_focus, clock.Clock.fixed(&start_ms));
     }
 
