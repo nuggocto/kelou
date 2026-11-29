@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Add terminal-theme colours to the TUI using the 16-colour ANSI palette for
+  timer state, the selected row, Done today titles, and footer messages, plus
+  italic styling for the daily quote. Respects `NO_COLOR`.
+- Show a progress bar under Current while a focus or break interval is running
+  or paused.
+- Document Waybar CSS state styling in the README.
+
 ## 0.0.24 - 2026-11-29
 
 Fixes from testing on a real machine: notes work without `$EDITOR`, the bar

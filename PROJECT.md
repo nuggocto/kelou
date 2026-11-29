@@ -154,6 +154,27 @@ Current.
 Letter shortcuts work in either case, so Shift and Caps Lock don't matter.
 Typing a title or note keeps the case you type.
 
+### Colours
+
+The TUI uses only the terminal's 16 ANSI palette indices (never RGB), so it
+follows the active terminal theme with no theme files or colour config. If
+`NO_COLOR` is set and non-empty, Kelou emits no colours and keeps only bold,
+dim, and italic.
+
+| Element | Style |
+| --- | --- |
+| State, top right | Focus running: red (1), bold. Break running: green (2), bold. Paused (either phase): yellow (3), bold. Time's up / Break over: magenta (5), bold. Idle: dim. |
+| Selection cursor `>` and selected row (main lists, Notes, History) | Blue (4), bold |
+| Footer message row | Yellow (3), bold for delete confirmations (`y/n`); red (1), bold for other messages |
+| Done today titles | Green (2), dim |
+| Daily quote | Dim italic (no colour) |
+
+While an interval is running or paused (not idle, not expired), a one-row
+progress bar sits directly under Current, spanning from the value column to the
+right margin. Elapsed cells draw `━` in the state colour (default foreground
+under `NO_COLOR`); remaining cells draw dim `─`. Fill uses the same remaining
+time as the countdown clock.
+
 ### Storage
 
 Use system SQLite through its C interface, with the `extern fn` declarations

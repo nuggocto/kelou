@@ -280,8 +280,15 @@ pub const Selection = struct {
     }
 };
 
+pub const Progress = struct {
+    elapsed_ms: i64,
+    interval_ms: i64,
+};
+
 /// Plain screen model rendered by the TUI from a `store.Loaded` snapshot and lists.
 pub const Model = struct {
+    state: timer.State,
+    progress: ?Progress,
     task_text: []const u8,
     has_task: bool,
     last_note_first_line: ?[]const u8,
@@ -302,6 +309,18 @@ pub const Model = struct {
         return self.durations_buf[0..self.durations_len];
     }
 };
+
+/// Computes how many of `width` cells are filled for `elapsed_ms` out of
+/// `interval_ms`, rounding to the nearest cell and clamping to `[0, width]`.
+pub fn progressFill(elapsed_ms: i64, interval_ms: i64, width: u16) u16 {
+    if (width == 0 or interval_ms <= 0 or elapsed_ms <= 0) return 0;
+    if (elapsed_ms >= interval_ms) return width;
+
+    const num: u128 = @as(u128, @intCast(elapsed_ms)) * @as(u128, width) +
+        @as(u128, @intCast(interval_ms)) / 2;
+    const filled: u128 = num / @as(u128, @intCast(interval_ms));
+    return @intCast(@min(filled, width));
+}
 
 const tab_width: usize = 4;
 
@@ -351,8 +370,21 @@ pub fn build(
 ) Model {
     const state = timer.stateAt(snapshot.timer, now_ms);
     const remaining_ms = timer.remainingMs(snapshot.timer, now_ms);
+    const progress: ?Progress = switch (state) {
+        .focus_running, .rest_running => .{
+            .elapsed_ms = snapshot.timer.running.interval_ms - remaining_ms,
+            .interval_ms = snapshot.timer.running.interval_ms,
+        },
+        .focus_paused, .rest_paused => .{
+            .elapsed_ms = snapshot.timer.paused.interval_ms - remaining_ms,
+            .interval_ms = snapshot.timer.paused.interval_ms,
+        },
+        .idle, .focus_expired, .rest_expired => null,
+    };
 
     var model: Model = .{
+        .state = state,
+        .progress = progress,
         .task_text = current_title orelse no_task_placeholder,
         .has_task = current_title != null,
         .last_note_first_line = firstLine(latest_note),
@@ -727,5 +759,23 @@ test "stepNoteCursor scrolls within a tall note before moving to adjacent notes"
         try std.testing.expectEqual(s.want_idx, idx);
         try std.testing.expectEqual(s.want_off, off);
         try std.testing.expectEqual(s.want_win, win);
+    }
+}
+
+test "progressFill computes 0%, 50%, 100%, narrow rounding, and width 0" {
+    const Case = struct { elapsed: i64, interval: i64, width: u16, want: u16 };
+    const cases = [_]Case{
+        .{ .elapsed = 0, .interval = 1_500_000, .width = 40, .want = 0 },
+        .{ .elapsed = 750_000, .interval = 1_500_000, .width = 40, .want = 20 },
+        .{ .elapsed = 1_500_000, .interval = 1_500_000, .width = 40, .want = 40 },
+        .{ .elapsed = 90, .interval = 1_000, .width = 5, .want = 0 },
+        .{ .elapsed = 100, .interval = 1_000, .width = 5, .want = 1 },
+        .{ .elapsed = 500, .interval = 1_000, .width = 5, .want = 3 },
+        .{ .elapsed = 890, .interval = 1_000, .width = 5, .want = 4 },
+        .{ .elapsed = 900, .interval = 1_000, .width = 5, .want = 5 },
+        .{ .elapsed = 500, .interval = 1_000, .width = 0, .want = 0 },
+    };
+    for (cases) |c| {
+        try std.testing.expectEqual(c.want, progressFill(c.elapsed, c.interval, c.width));
     }
 }

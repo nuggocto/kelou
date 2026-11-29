@@ -143,9 +143,55 @@ fn helperThreadMain(ctx: *HelperContext) void {
     }
 }
 
+const Palette = struct {
+    use_color: bool,
+
+    fn init(no_color_env: ?[]const u8) Palette {
+        // https://no-color.org: non-empty NO_COLOR disables ANSI colours.
+        const disabled = if (no_color_env) |v| v.len > 0 else false;
+        return .{ .use_color = !disabled };
+    }
+
+    fn fg(self: Palette, index: u8) vaxis.Color {
+        return if (self.use_color) .{ .index = index } else .default;
+    }
+
+    fn stateColor(self: Palette, state: timer.State) vaxis.Color {
+        return switch (state) {
+            .idle => .default,
+            .focus_running => self.fg(1),
+            .rest_running => self.fg(2),
+            .focus_paused, .rest_paused => self.fg(3),
+            .focus_expired, .rest_expired => self.fg(5),
+        };
+    }
+
+    fn stateStyle(self: Palette, state: timer.State) vaxis.Style {
+        if (state == .idle) return .{ .dim = true };
+        return .{ .fg = self.stateColor(state), .bold = true };
+    }
+
+    fn barFilledStyle(self: Palette, state: timer.State) vaxis.Style {
+        return .{ .fg = self.stateColor(state) };
+    }
+
+    fn selectedStyle(self: Palette) vaxis.Style {
+        return .{ .fg = self.fg(4), .bold = true };
+    }
+
+    fn messageStyle(self: Palette, is_confirm: bool) vaxis.Style {
+        return .{ .fg = self.fg(if (is_confirm) 3 else 1), .bold = true };
+    }
+
+    fn doneTitleStyle(self: Palette) vaxis.Style {
+        return .{ .fg = self.fg(2), .dim = true };
+    }
+};
+
 const AppState = struct {
     io: std.Io,
     allocator: std.mem.Allocator,
+    palette: Palette,
     dir_path: [:0]const u8,
     db_path: [:0]const u8,
     db: ?store.Store = null,
@@ -207,6 +253,7 @@ const AppState = struct {
     fn init(
         io: std.Io,
         allocator: std.mem.Allocator,
+        palette: Palette,
         dir_path: [:0]const u8,
         db_path: [:0]const u8,
         quotes_path: ?[]const u8,
@@ -215,6 +262,7 @@ const AppState = struct {
         var self: AppState = .{
             .io = io,
             .allocator = allocator,
+            .palette = palette,
             .dir_path = dir_path,
             .db_path = db_path,
             .list_arena = std.heap.ArenaAllocator.init(allocator),
@@ -358,6 +406,10 @@ const AppState = struct {
     fn activeMessage(self: *const AppState) ?[]const u8 {
         if (self.dyn_msg_len > 0) return self.dyn_msg_buf[0..self.dyn_msg_len];
         return self.message;
+    }
+
+    fn isDeleteConfirm(self: *const AppState) bool {
+        return self.mode == .confirm_delete or self.mode == .confirm_delete_note;
     }
 
     fn reload(self: *AppState) !void {
@@ -1004,6 +1056,7 @@ pub fn run(
     var app = try AppState.init(
         io,
         allocator,
+        Palette.init(env_map.get("NO_COLOR")),
         dir_path,
         db_path,
         quotes_path,
@@ -1256,7 +1309,7 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
     printAt(win, 1, layout_pad, "Current", .{ .bold = true });
 
     const cur_selected = if (model.selected) |s| s.is_current else false;
-    if (cur_selected) printAt(win, 1, layout_cursor_col, ">", .{ .bold = true });
+    if (cur_selected) printAt(win, 1, layout_cursor_col, ">", app.palette.selectedStyle());
 
     const status = model.statusText();
     const status_width = win.gwidth(status);
@@ -1268,7 +1321,7 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
     const task_style: vaxis.Style = if (!model.has_task)
         .{ .dim = true }
     else if (cur_selected)
-        .{ .bold = true }
+        app.palette.selectedStyle()
     else
         .{};
     printClipped(
@@ -1279,10 +1332,26 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
         model.task_text,
         task_style,
     );
-    printAt(win, 1, status_col, status, .{ .bold = true });
+    printAt(win, 1, status_col, status, app.palette.stateStyle(model.state));
+
+    var next_row: u16 = 2;
+    if (model.progress) |p| {
+        const bar_width = win.width -| (layout_value_col + layout_pad);
+        if (bar_width > 0) {
+            const filled = view.progressFill(p.elapsed_ms, p.interval_ms, bar_width);
+            drawProgressBar(
+                win,
+                next_row,
+                layout_value_col,
+                bar_width,
+                filled,
+                app.palette.barFilledStyle(model.state),
+            );
+            next_row += 1;
+        }
+    }
 
     // Optional Last note row under Current.
-    var next_row: u16 = 2;
     if (model.last_note_first_line) |line| {
         const display_line = view.expandTabs(app.render_arena.allocator(), line) catch line;
         printAt(win, next_row, layout_pad, "Last note", .{ .dim = true });
@@ -1321,10 +1390,10 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
             layout_pad,
             win.width -| (layout_pad * 2),
             app.quoteLine(),
-            .{ .dim = true },
+            .{ .dim = true, .italic = true },
         );
     }
-    drawFooter(win, if (model.message.len > 0) model.message else null, view.key_hints);
+    drawFooter(win, app, if (model.message.len > 0) model.message else null, view.key_hints);
 
     // Render while `model` is still on the stack: libvaxis cells borrow the
     // slices passed to `win.print` until `vx.render` flushes them.
@@ -1368,11 +1437,38 @@ fn printClipped(
     _ = child.print(&.{.{ .text = text, .style = style }}, .{ .wrap = .none });
 }
 
-fn drawFooter(win: vaxis.Window, message: ?[]const u8, hints: []const u8) void {
+fn drawProgressBar(
+    win: vaxis.Window,
+    row: u16,
+    col: u16,
+    width: u16,
+    filled: u16,
+    filled_style: vaxis.Style,
+) void {
+    const empty_style: vaxis.Style = .{ .dim = true };
+    var i: u16 = 0;
+    while (i < width) : (i += 1) {
+        const is_filled = i < filled;
+        win.writeCell(col + i, row, .{
+            .char = .{ .grapheme = if (is_filled) "━" else "─", .width = 1 },
+            .style = if (is_filled) filled_style else empty_style,
+        });
+    }
+}
+
+fn drawFooter(
+    win: vaxis.Window,
+    app: *const AppState,
+    message: ?[]const u8,
+    hints: []const u8,
+) void {
     const hint_row = win.height -| 2;
     const msg_row = win.height -| 3;
     if (message) |msg| {
-        if (msg.len > 0 and msg_row > 2) printAt(win, msg_row, layout_pad, msg, .{ .bold = true });
+        if (msg.len > 0 and msg_row > 2) {
+            const style = app.palette.messageStyle(app.isDeleteConfirm());
+            printAt(win, msg_row, layout_pad, msg, style);
+        }
     }
     if (win.height > 2) printAt(win, hint_row, layout_pad, hints, .{ .dim = true });
 }
@@ -1384,6 +1480,7 @@ fn drawScrollingList(
     selected_item: ?usize,
     scroll_offset: *usize,
     span_offset: usize,
+    selected_style: vaxis.Style,
 ) u16 {
     if (area.bottom <= area.top or rows.len == 0) {
         scroll_offset.* = 0;
@@ -1434,11 +1531,11 @@ fn drawScrollingList(
         const is_sel_first = if (sel_start) |s| r == s else false;
         const is_sel_any = if (sel_start) |s| r >= s and r <= sel_end else false;
 
-        if (is_sel_first) printAt(win, y, area.cursor_col, ">", .{ .bold = true });
+        if (is_sel_first) printAt(win, y, area.cursor_col, ">", selected_style);
         if (row.text.len == 0) continue;
 
         const col = row.col orelse area.text_col;
-        const style: vaxis.Style = if (is_sel_any) .{ .bold = true } else row.style;
+        const style: vaxis.Style = if (is_sel_any) selected_style else row.style;
         printClipped(win, y, col, win.width -| (col + area.right_pad), row.text, style);
     }
 
@@ -1485,13 +1582,21 @@ fn drawNotesView(win: vaxis.Window, app: *AppState) void {
                 first = false;
             }
         }
-        _ = drawScrollingList(win, .{
-            .top = list_start,
-            .bottom = list_end,
-            .cursor_col = layout_cursor_col,
-            .text_col = layout_value_col,
-            .right_pad = layout_pad,
-        }, app.render_rows.items, app.note_index, &app.note_scroll, app.note_line_offset);
+        _ = drawScrollingList(
+            win,
+            .{
+                .top = list_start,
+                .bottom = list_end,
+                .cursor_col = layout_cursor_col,
+                .text_col = layout_value_col,
+                .right_pad = layout_pad,
+            },
+            app.render_rows.items,
+            app.note_index,
+            &app.note_scroll,
+            app.note_line_offset,
+            app.palette.selectedStyle(),
+        );
     }
 
     if (app.notes_truncated and notice_row > 2) {
@@ -1502,7 +1607,7 @@ fn drawNotesView(win: vaxis.Window, app: *AppState) void {
         printAt(win, notice_row, layout_pad, notice, .{ .dim = true });
     }
 
-    drawFooter(win, app.activeMessage(), view.notes_key_hints);
+    drawFooter(win, app, app.activeMessage(), view.notes_key_hints);
 }
 
 fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
@@ -1536,13 +1641,21 @@ fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
                 if (!app.pushRow(.{ .text = row.title })) break :outer;
             }
         }
-        _ = drawScrollingList(win, .{
-            .top = list_start,
-            .bottom = list_end,
-            .cursor_col = cursor_col,
-            .text_col = title_col,
-            .right_pad = layout_pad,
-        }, app.render_rows.items, app.history_index, &app.history_scroll, 0);
+        _ = drawScrollingList(
+            win,
+            .{
+                .top = list_start,
+                .bottom = list_end,
+                .cursor_col = cursor_col,
+                .text_col = title_col,
+                .right_pad = layout_pad,
+            },
+            app.render_rows.items,
+            app.history_index,
+            &app.history_scroll,
+            0,
+            app.palette.selectedStyle(),
+        );
     }
 
     if (app.history_truncated and notice_row > 2) {
@@ -1550,7 +1663,7 @@ fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
         printAt(win, notice_row, layout_pad, notice, .{ .dim = true });
     }
 
-    drawFooter(win, app.activeMessage(), view.history_key_hints);
+    drawFooter(win, app, app.activeMessage(), view.history_key_hints);
 }
 
 fn drawLists(
@@ -1597,13 +1710,21 @@ fn drawLists(
             if (s.is_current) break :blk null;
             break :blk app.selection.last_index - @as(usize, @intFromBool(model.has_task));
         } else null;
-        const drawn = drawScrollingList(win, .{
-            .top = row_y,
-            .bottom = row_y + @as(u16, @intCast(todo_list_cap)),
-            .cursor_col = layout_cursor_col,
-            .text_col = layout_value_col,
-            .right_pad = layout_pad,
-        }, app.render_rows.items, sel_idx, &app.selection.scroll_offset, 0);
+        const drawn = drawScrollingList(
+            win,
+            .{
+                .top = row_y,
+                .bottom = row_y + @as(u16, @intCast(todo_list_cap)),
+                .cursor_col = layout_cursor_col,
+                .text_col = layout_value_col,
+                .right_pad = layout_pad,
+            },
+            app.render_rows.items,
+            sel_idx,
+            &app.selection.scroll_offset,
+            0,
+            app.palette.selectedStyle(),
+        );
         row_y += drawn;
         if (todo_notice and row_y < end_row) {
             const notice = std.fmt.comptimePrint(
@@ -1622,7 +1743,14 @@ fn drawLists(
         printAt(win, row_y, layout_pad, "Done today", .{ .dim = true });
         for (model.done_today[0..done_item_cap]) |item| {
             if (row_y >= end_row) break;
-            printClipped(win, row_y, layout_value_col, text_width, item.title, .{ .dim = true });
+            printClipped(
+                win,
+                row_y,
+                layout_value_col,
+                text_width,
+                item.title,
+                app.palette.doneTitleStyle(),
+            );
             row_y += 1;
         }
         if (done_notice and row_y < end_row) {
