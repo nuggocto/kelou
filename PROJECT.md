@@ -501,10 +501,10 @@ second timer, a scratch file for the next step, or a terminal kept visible.
   `makepkg --printsrcinfo`.
   - `kelou` builds the tagged source tarball offline with the pinned Zig
     toolchain and the pinned libvaxis and `uucode` sources.
-  - `kelou-bin` installs the release binary and checks its sha256.
+  - `kelou-bin` installs the release binary, checks its sha256, and sets
+    `provides=(kelou)` and `conflicts=(kelou)` (`kelou` needs neither).
   - Both depend on `sqlite`, list `xdg-terminal-exec` as optional for
-    `kelou open`, provide and conflict with each other, and install the license
-    under `/usr/share/licenses/kelou`.
+    `kelou open`, and set `license=('Apache-2.0')`.
   - Each release bumps `pkgver` and checksums in both, and pushes them to the
     AUR after the GitHub release exists.
 - **Release order:** merge the release PR, tag `vX.Y.Z`, wait for the release
