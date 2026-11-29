@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.0.25 - 2026-11-29
+
+Colour: the TUI now follows your terminal theme, with a progress bar for the
+running interval.
 
 - Add terminal-theme colours to the TUI using the 16-colour ANSI palette for
   timer state, the selected row, Done today titles, and footer messages, plus
