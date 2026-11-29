@@ -249,6 +249,13 @@ const AppState = struct {
         return if (self.db) |*db| db else null;
     }
 
+    fn requireDb(self: *AppState) ?*store.Store {
+        return self.activeDb() orelse {
+            self.setStaticMessage("Database unavailable");
+            return null;
+        };
+    }
+
     fn hasDatabaseChanged(self: *const AppState) bool {
         if (self.db == null) return true;
         const expected = self.db_id orelse return true;
@@ -537,10 +544,7 @@ const AppState = struct {
     }
 
     fn applyAction(self: *AppState, action: transition.Action) void {
-        const db = self.activeDb() orelse {
-            self.setStaticMessage("Database unavailable");
-            return;
-        };
+        const db = self.requireDb() orelse return;
         const outcome = db.apply(action, clock.Clock.system(&self.io)) catch |err| {
             self.setStaticMessage(storeErrorMessage(err));
             return;
@@ -647,10 +651,7 @@ const AppState = struct {
 
         if (isConfirmYes(key)) {
             if (target) |t| {
-                const db = self.activeDb() orelse {
-                    self.setStaticMessage("Database unavailable");
-                    return .none;
-                };
+                const db = self.requireDb() orelse return .none;
                 const outcome = db.deleteTask(
                     t.id,
                     t.created_at_ms,
@@ -729,10 +730,7 @@ const AppState = struct {
 
         if (isConfirmYes(key)) {
             if (target) |t| {
-                const db = self.activeDb() orelse {
-                    self.setStaticMessage("Database unavailable");
-                    return .none;
-                };
+                const db = self.requireDb() orelse return .none;
                 db.deleteNote(t.id, t.updated_at_ms) catch |err| {
                     if (err == error.NoteChanged) self.reloadOrReport();
                     self.setStaticMessage(storeErrorMessage(err));
@@ -767,10 +765,7 @@ const AppState = struct {
             },
             keymap.key_enter => {
                 if (self.history_rows.len == 0) return .none;
-                const db = self.activeDb() orelse {
-                    self.setStaticMessage("Database unavailable");
-                    return .none;
-                };
+                const db = self.requireDb() orelse return .none;
                 const target = self.history_rows[self.history_index];
                 db.reopenTask(target.id) catch |err| {
                     self.setStaticMessage(storeErrorMessage(err));
@@ -820,10 +815,7 @@ const AppState = struct {
                 return .none;
             };
 
-            const db = self.activeDb() orelse {
-                self.setStaticMessage("Database unavailable");
-                return .none;
-            };
+            const db = self.requireDb() orelse return .none;
             if (self.mode == .new_task) {
                 const clk = clock.Clock.system(&self.io);
                 _ = db.addTask(valid, clk) catch |err| {
@@ -881,10 +873,7 @@ const AppState = struct {
                 return .none;
             };
 
-            const db = self.activeDb() orelse {
-                self.setStaticMessage("Database unavailable");
-                return .none;
-            };
+            const db = self.requireDb() orelse return .none;
             db.setDurations(durations) catch |err| {
                 self.setStaticMessage(storeErrorMessage(err));
                 return .none;
