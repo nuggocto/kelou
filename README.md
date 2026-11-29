@@ -51,7 +51,8 @@ Letters work in either case. Titles keep the case you type.
 
 Notes open in `$VISUAL`, then `$EDITOR`, then the first of `nvim`, `vim`, `vi`,
 or `nano` on `$PATH`. Close the TUI anytime. A running timer keeps counting down
-across suspend and reboot.
+across suspend and reboot. Kelou uses your terminal's colours and honours
+`NO_COLOR`.
 
 ### Waybar
 
@@ -86,6 +87,17 @@ On Omarchy, set `"on-click": "omarchy-launch-or-focus-tui kelou"` instead.
 
 Restart Waybar after saving the config (`killall waybar && waybar &`, or your
 session's reload command).
+
+Kelou sets CSS classes on the Waybar module (`focus`, `break`, `running`,
+`paused`, `expired`, `idle`). Example rules for `style.css` (on Omarchy, you
+can swap the hex values for your theme's colour variables):
+
+```css
+#custom-kelou.focus.running { color: #e06c75; }
+#custom-kelou.break.running { color: #98c379; }
+#custom-kelou.paused        { color: #e5c07b; }
+#custom-kelou.expired       { color: #c678dd; font-weight: bold; }
+```
 
 ### Other bars and scripts
 
