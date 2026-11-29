@@ -1,7 +1,9 @@
 const std = @import("std");
+const paths = @import("paths.zig");
 
 pub const max_clients_json_bytes: usize = 1024 * 1024;
 pub const window_title = "Kelou";
+const focus_dispatch = "hl.dsp.focus({ window = 'title:^(" ++ window_title ++ ")$' })";
 pub const missing_launcher_error = "kelou: install xdg-terminal-exec or set TERMINAL\n";
 
 pub const Env = struct {
@@ -83,7 +85,7 @@ pub fn run(
     const path_env = environ_map.get("PATH");
 
     const lookups: Lookups = .{
-        .has_xdg_terminal_exec = isOnPath(io, path_env, "xdg-terminal-exec"),
+        .has_xdg_terminal_exec = paths.isOnPath(io, path_env, "xdg-terminal-exec"),
     };
 
     var clients_json: ?[]u8 = null;
@@ -96,7 +98,7 @@ pub fn run(
     switch (decision) {
         .focus => return replaceProcess(
             io,
-            &.{ "hyprctl", "dispatch", "focuswindow", "title:^(Kelou)$" },
+            &.{ "hyprctl", "dispatch", focus_dispatch },
             stderr,
         ),
         .launch_xdg => {
@@ -120,23 +122,6 @@ pub fn run(
 fn isNonEmpty(value: ?[]const u8) bool {
     const slice = value orelse return false;
     return slice.len > 0;
-}
-
-fn isOnPath(io: std.Io, path_env: ?[]const u8, name: []const u8) bool {
-    const path = path_env orelse return false;
-    if (path.len == 0) return false;
-
-    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    var iter = std.mem.splitScalar(u8, path, ':');
-    while (iter.next()) |dir| {
-        if (dir.len == 0) continue;
-        const candidate = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, name }) catch continue;
-        const stat = std.Io.Dir.cwd().statFile(io, candidate, .{}) catch continue;
-        if (stat.kind != .file) continue;
-        std.Io.Dir.cwd().access(io, candidate, .{ .execute = true }) catch continue;
-        return true;
-    }
-    return false;
 }
 
 fn readHyprlandClients(io: std.Io, allocator: std.mem.Allocator) ?[]u8 {

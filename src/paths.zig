@@ -63,6 +63,24 @@ pub fn shortenHome(buf: []u8, path: []const u8, home: ?[]const u8) []const u8 {
     return buf[0 .. 1 + rest.len];
 }
 
+/// Reports whether an executable regular file named `name` exists in `path_env`.
+pub fn isOnPath(io: std.Io, path_env: ?[]const u8, name: []const u8) bool {
+    const path = path_env orelse return false;
+    if (path.len == 0) return false;
+
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var iter = std.mem.splitScalar(u8, path, ':');
+    while (iter.next()) |dir| {
+        if (dir.len == 0) continue;
+        const candidate = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, name }) catch continue;
+        const stat = std.Io.Dir.cwd().statFile(io, candidate, .{}) catch continue;
+        if (stat.kind != .file) continue;
+        std.Io.Dir.cwd().access(io, candidate, .{ .execute = true }) catch continue;
+        return true;
+    }
+    return false;
+}
+
 fn usableAbsolute(value: ?[]const u8) ?[]const u8 {
     const slice = value orelse return null;
     if (slice.len == 0) return null;

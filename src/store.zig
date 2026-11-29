@@ -36,6 +36,7 @@ pub const Error = sqlite.Error || task.TextError || error{
     TaskNotFound,
     TaskChanged,
     TaskCompleted,
+    DuplicateTitle,
     NoteChanged,
 };
 
@@ -210,6 +211,11 @@ const sql_insert_task =
     "INSERT INTO tasks (title, created_at_ms) VALUES (?1, ?2) RETURNING id;";
 const sql_select_task_completed = "SELECT completed_at_ms FROM tasks WHERE id = ?1;";
 const sql_task_identity = "SELECT 1 FROM tasks WHERE id = ?1 AND created_at_ms = ?2;";
+const sql_has_unfinished_title =
+    "SELECT 1 FROM tasks WHERE completed_at_ms IS NULL AND title = ?1 COLLATE NOCASE LIMIT 1;";
+const sql_has_other_unfinished_title =
+    "SELECT 1 FROM tasks " ++
+    "WHERE completed_at_ms IS NULL AND id != ?2 AND title = ?1 COLLATE NOCASE LIMIT 1;";
 const sql_rename_task =
     "UPDATE tasks SET title = ?1 " ++
     "WHERE id = ?2 AND created_at_ms = ?3 AND title = ?4 RETURNING id;";
@@ -434,6 +440,8 @@ pub const Store = struct {
         var tx = try Transaction.begin(&self.db);
         defer tx.rollbackUnlessCommitted();
 
+        try ensureTitleUnique(&self.db, title, null);
+
         var title_buf: [task.max_title_bytes]u8 = undefined;
         const loaded = try self.load(&title_buf);
 
@@ -493,6 +501,8 @@ pub const Store = struct {
                 .done => return error.TaskChanged,
             }
         }
+
+        try ensureTitleUnique(&self.db, title, task_id);
 
         try tx.commit();
     }
@@ -979,6 +989,18 @@ fn ensureTaskIdentity(db: *sqlite.Db, task_id: TaskId, expected_created_at_ms: i
     if (try stmt.step() != .row) return error.TaskChanged;
 }
 
+fn ensureTitleUnique(db: *sqlite.Db, title: []const u8, exclude_id: ?TaskId) Error!void {
+    var stmt = try db.prepare(if (exclude_id != null)
+        sql_has_other_unfinished_title
+    else
+        sql_has_unfinished_title);
+    defer stmt.finalize();
+
+    try stmt.bindText(1, title);
+    if (exclude_id) |id| try stmt.bindInt64(2, @backingInt(id));
+    if (try stmt.step() == .row) return error.DuplicateTitle;
+}
+
 fn ensureTaskUnfinished(db: *sqlite.Db, task_id: TaskId) Error!void {
     var stmt = try db.prepare(sql_select_task_completed);
     defer stmt.finalize();
@@ -1457,4 +1479,42 @@ test "listNotes returns the latest max_rows notes oldest first" {
     try std.testing.expectEqualStrings("Second", latest[0].body);
     try std.testing.expectEqual(n3, latest[1].id);
     try std.testing.expectEqualStrings("Third", latest[1].body);
+}
+
+test "duplicate unfinished titles are refused on add and rename, finished titles can be reused" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "dupes.db");
+    defer std.testing.allocator.free(path);
+
+    const t0: i64 = 1_700_000_000_000;
+    const t1 = t0 + 1_000;
+    const t2 = t1 + 1_000;
+    var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&t0) });
+    defer s.close();
+
+    const first = try s.addTask("Write docs", clock.Clock.fixed(&t0));
+    const second = try s.addTask("Review PR", clock.Clock.fixed(&t1));
+
+    try std.testing.expectError(
+        error.DuplicateTitle,
+        s.addTask("write docs", clock.Clock.fixed(&t2)),
+    );
+    try std.testing.expectError(
+        error.DuplicateTitle,
+        s.addTask("REVIEW PR", clock.Clock.fixed(&t2)),
+    );
+
+    try std.testing.expectError(
+        error.DuplicateTitle,
+        s.renameTask(second, t1, "Review PR", "WRITE DOCS"),
+    );
+    // Changing case on the same task is allowed.
+    try s.renameTask(second, t1, "Review PR", "review pr");
+
+    // Once finished, the title can be added again, and History reopen stays allowed.
+    _ = try s.apply(.{ .mark_done = first }, clock.Clock.fixed(&t2));
+    const reused = try s.addTask("Write docs", clock.Clock.fixed(&t2));
+    try std.testing.expect(reused != first);
+    try s.reopenTask(first);
 }
