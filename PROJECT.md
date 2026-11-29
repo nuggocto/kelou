@@ -23,8 +23,7 @@ The executable is `kelou`.
 watch the same timer count down beside the clock.
 
 **Release:** `0.1.0` on GitHub, with a README, tagged source, a prebuilt x86_64
-Linux binary, Arch packages on the AUR (`kelou` from source, `kelou-bin` from
-the binary) and a Nix flake.
+Linux binary, the AUR package `kelou-bin` and a Nix flake.
 
 ## First useful day
 
@@ -410,7 +409,7 @@ After notes land in `0.0.2`, try this on a Linux desktop:
 | --- | --- | --- |
 | 1. Timer across workspaces (`0.0.1`) | Zig 0.17.1 package, hand-written SQLite bindings, versioned schema, libvaxis TUI, Current task, editable focus/break durations, pause/resume and a Waybar watcher. | Close the TUI, restart the bar midway through focus, then reopen the TUI. Both agree on the task and deadline. |
 | 2. Daily workflow (`0.0.2`) | Todo, task notes, Done today, History and daily quotes. | A `0.0.1` database opens with its Current task and timer intact. Reopen yesterday's completed task with its notes intact. Midnight changes the quote and today's list without disturbing a running timer. |
-| 3. Linux release (`0.1.0`) | GitHub release with an x86_64 binary tarball and checksum, `PKGBUILD`s for the AUR packages `kelou` and `kelou-bin`, flake package, and both Waybar examples. | On Arch, install `kelou` and `kelou-bin` from the AUR, and install through Nix, following the README. Run the release binary from its tarball. On native Arch with Hyprland and on Omarchy, open the TUI from the bar and pause from another workspace. |
+| 3. Linux release (`0.1.0`) | GitHub release with an x86_64 binary tarball and checksum, `PKGBUILD` for the AUR package `kelou-bin`, flake package, and both Waybar examples. | On Arch, install `kelou-bin` from the AUR, and install through Nix, following the README. Run the release binary from its tarball. On native Arch with Hyprland and on Omarchy, open the TUI from the bar and pause from another workspace. |
 
 The first release is done when it can carry a real day's work without a
 second timer, a scratch file for the next step, or a terminal kept visible.
@@ -481,13 +480,10 @@ second timer, a scratch file for the next step, or a terminal kept visible.
 
 ## Packaging
 
-- Zig is not backward compatible. If Arch's `zig` package moves past 0.17
-  before release, a `PKGBUILD` with `makedepends=(zig)` breaks. Download the
-  0.17.1 toolchain tarball in `source=()` instead. Pin it in the flake too,
-  through a pinned nixpkgs or zig-overlay.
-- Both builds must run offline. Fetch libvaxis and `uucode` at their pinned
-  hashes before the build step: as `PKGBUILD` sources, and as a generated
-  dependency lock in the flake.
+- Zig is not backward compatible, so the flake pins Zig 0.17.1 through a pinned
+  nixpkgs or zig-overlay.
+- Only the flake builds from source, so it builds offline by fetching libvaxis
+  and `uucode` at their pinned hashes through a generated dependency lock.
 - **Release binary:** a GitHub Actions workflow runs only when a `v*` tag is
   pushed. It builds `kelou` with `-Doptimize=safe` (stripped) on Ubuntu LTS, so
   it links an older glibc and runs on current Arch and Ubuntu. It uploads
@@ -495,21 +491,17 @@ second timer, a scratch file for the next step, or a terminal kept visible.
   and its `.sha256` to the GitHub release, with notes taken from that version's
   CHANGELOG entry. The binary links system SQLite dynamically, so `sqlite`
   (`libsqlite3`) must be installed. The PR workflow stays as it is.
-- **AUR packages:** the `PKGBUILD`s live in the repo under
-  `packaging/aur/kelou/` and `packaging/aur/kelou-bin/`, and the AUR
-  repositories are copies of those folders plus a `.SRCINFO` generated with
-  `makepkg --printsrcinfo`.
-  - `kelou` builds the tagged source tarball offline with the pinned Zig
-    toolchain and the pinned libvaxis and `uucode` sources.
-  - `kelou-bin` installs the release binary, checks its sha256, and sets
-    `provides=(kelou)` and `conflicts=(kelou)` (`kelou` needs neither).
-  - Both depend on `sqlite`, list `xdg-terminal-exec` as optional for
-    `kelou open`, and set `license=('Apache-2.0')`.
-  - Each release bumps `pkgver` and checksums in both, and pushes them to the
-    AUR after the GitHub release exists.
+- **AUR package:** the `PKGBUILD` lives in the repo under
+  `packaging/aur/kelou-bin/`, and the AUR repository is a copy of that folder
+  plus a `.SRCINFO` generated with `makepkg --printsrcinfo`. `kelou-bin`
+  installs the release binary, checks its sha256, sets `provides=(kelou)` and
+  `conflicts=(kelou)`, depends on `sqlite`, lists `xdg-terminal-exec` as
+  optional for `kelou open`, and sets `license=('Apache-2.0')`.
 - **Release order:** merge the release PR, tag `vX.Y.Z`, wait for the release
-  workflow to publish the binary, then update and push the AUR packages, then
-  check the flake builds from the tag.
+  workflow to publish the binary, update `pkgver` and the sha256 in
+  `packaging/aur/kelou-bin/`, push it to the AUR, commit and push the updated
+  `PKGBUILD` and `.SRCINFO` back to this repo so it matches what is published,
+  then check the flake builds from the tag.
 - **Omarchy:** check on a separate machine running Omarchy, using the README's
   Omarchy Waybar example.
 
