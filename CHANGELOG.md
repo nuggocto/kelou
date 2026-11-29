@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.0.23 - 2026-11-29
+
+Fixes from a fourth review: notes and renames stay safe with two windows open,
+and long notes scroll.
 
 - An open notes view now returns to the main screen with "That task no longer
   exists" if another window replaces its task.
