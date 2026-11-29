@@ -99,6 +99,7 @@ pub const DurationInputError = error{
 pub const SelectedTask = struct {
     id: transition.TaskId,
     title: []const u8,
+    created_at_ms: i64,
     is_current: bool,
 };
 
@@ -160,9 +161,11 @@ pub const Selection = struct {
         self: *Selection,
         current_id: ?transition.TaskId,
         current_title: ?[]const u8,
+        current_created_at_ms: ?i64,
         todo: []const store.TaskRow,
     ) ?SelectedTask {
         const has_current = current_id != null and current_title != null;
+        const cur_created = current_created_at_ms orelse 0;
         const total: usize = @as(usize, @intFromBool(has_current)) + todo.len;
         if (total == 0) {
             self.task_id = null;
@@ -174,12 +177,22 @@ pub const Selection = struct {
         if (self.task_id) |wanted| {
             if (has_current and current_id.? == wanted) {
                 self.last_index = 0;
-                return .{ .id = wanted, .title = current_title.?, .is_current = true };
+                return .{
+                    .id = wanted,
+                    .title = current_title.?,
+                    .created_at_ms = cur_created,
+                    .is_current = true,
+                };
             }
             for (todo, 0..) |row, i| {
                 if (row.id == wanted) {
                     self.last_index = @as(usize, @intFromBool(has_current)) + i;
-                    return .{ .id = row.id, .title = row.title, .is_current = false };
+                    return .{
+                        .id = row.id,
+                        .title = row.title,
+                        .created_at_ms = row.created_at_ms,
+                        .is_current = false,
+                    };
                 }
             }
         }
@@ -188,11 +201,21 @@ pub const Selection = struct {
         self.last_index = idx;
         if (has_current and idx == 0) {
             self.task_id = current_id.?;
-            return .{ .id = current_id.?, .title = current_title.?, .is_current = true };
+            return .{
+                .id = current_id.?,
+                .title = current_title.?,
+                .created_at_ms = cur_created,
+                .is_current = true,
+            };
         }
         const row = todo[idx - @as(usize, @intFromBool(has_current))];
         self.task_id = row.id;
-        return .{ .id = row.id, .title = row.title, .is_current = false };
+        return .{
+            .id = row.id,
+            .title = row.title,
+            .created_at_ms = row.created_at_ms,
+            .is_current = false,
+        };
     }
 
     pub fn move(
@@ -202,7 +225,7 @@ pub const Selection = struct {
         current_title: ?[]const u8,
         todo: []const store.TaskRow,
     ) void {
-        _ = self.resolve(current_id, current_title, todo) orelse return;
+        _ = self.resolve(current_id, current_title, null, todo) orelse return;
         const has_current = current_id != null and current_title != null;
         const total: usize = @as(usize, @intFromBool(has_current)) + todo.len;
         const next_idx: usize = if (delta > 0)
@@ -273,7 +296,7 @@ pub fn build(
         .last_note_first_line = firstLine(latest_note),
         .todo = todo,
         .done_today = done_today,
-        .selected = selection.resolve(snapshot.current, current_title, todo),
+        .selected = selection.resolve(snapshot.current, current_title, null, todo),
         .message = message orelse "",
         .state = state,
     };

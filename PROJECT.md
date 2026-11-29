@@ -172,7 +172,10 @@ that each read and then write can collide: SQLite fails one with
 deadlock. A TUI action and a right-click `kelou toggle` at the same moment
 would hit exactly that. Inside the transaction, read the current task and
 timer, decide the transition, write it and commit. Never decide from the
-TUI's cached copy.
+TUI's cached copy. Every write transaction rechecks `PRAGMA user_version`
+after acquiring the lock, and task/note edits and deletes check the row's
+timestamp (`created_at_ms` for tasks, `updated_at_ms` for notes) so a reused
+row ID or concurrent edit is refused.
 
 Track the schema with `PRAGMA user_version`, starting at 1 in `0.0.1`. Keep
 schema version 1 minimal (Current task, duration preferences, and timer state)

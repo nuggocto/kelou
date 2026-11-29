@@ -306,7 +306,7 @@ const SimPlatform = struct {
 fn createRunningDb(db_path: [:0]const u8, title: []const u8, start_ms: i64) !void {
     var db = try store.Store.open(db_path, .create, .{ .clock = clock.Clock.fixed(&start_ms) });
     defer db.close();
-    _ = try db.createCurrentTask(title, clock.Clock.fixed(&start_ms));
+    _ = try db.addTask(title, clock.Clock.fixed(&start_ms));
     _ = try db.apply(.start_focus, clock.Clock.fixed(&start_ms));
 }
 
