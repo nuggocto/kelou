@@ -111,8 +111,6 @@ fn refresh(
             return;
         };
         state.db_id = file_id;
-        state.last_data_version = null;
-        state.cached = null;
     }
 
     const version = state.db.?.dataVersion() catch |err| {

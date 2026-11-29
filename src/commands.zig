@@ -56,7 +56,11 @@ pub fn status(
 
     if (display.text.len == 0) return 0;
 
-    writeLine(stdout, display.text) catch return 1;
+    writeLine(stdout, display.text) catch |err| {
+        stderr.print("kelou: failed to write output: {s}\n", .{@errorName(err)}) catch {};
+        stderr.flush() catch {};
+        return 1;
+    };
     return 0;
 }
 

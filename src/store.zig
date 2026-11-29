@@ -39,11 +39,6 @@ pub const Error = sqlite.Error || task.TextError || error{
     NoteChanged,
 };
 
-pub const AddResult = struct {
-    id: TaskId,
-    became_current: bool,
-};
-
 /// Value snapshot returned by `Store.load`. Stores the title length rather than
 /// a slice into the caller's buffer so copying `Loaded` cannot leave a dangling
 /// pointer; callers obtain the slice with `currentTitle(&title_buf)`.
@@ -222,8 +217,6 @@ const sql_mark_task_done =
 const sql_reopen_task =
     "UPDATE tasks SET completed_at_ms = NULL WHERE id = ?1 RETURNING id;";
 const sql_delete_task = "DELETE FROM tasks WHERE id = ?1;";
-const sql_delete_task_checked =
-    "DELETE FROM tasks WHERE id = ?1 AND created_at_ms = ?2 RETURNING id;";
 const sql_update_durations =
     "UPDATE state SET focus_minutes = ?1, rest_minutes = ?2 WHERE id = 1;";
 
@@ -246,7 +239,6 @@ const sql_list_completed_between =
     \\LIMIT ?3;
 ;
 
-const sql_task_exists = "SELECT 1 FROM tasks WHERE id = ?1;";
 const sql_insert_note =
     "INSERT INTO notes (task_id, body, created_at_ms, updated_at_ms) " ++
     "VALUES (?1, ?2, ?3, ?3) RETURNING id;";
@@ -420,7 +412,7 @@ pub const Store = struct {
 
                 if (change.task_effect) |effect| switch (effect) {
                     .mark_done => |id| try markTaskDoneRow(&self.db, id, now_ms),
-                    .delete => |id| try deleteTaskRow(&self.db, id, expected_created_at_ms),
+                    .delete => |id| try deleteTaskRow(&self.db, id),
                 };
 
                 try tx.commit();
@@ -435,7 +427,7 @@ pub const Store = struct {
         self: *Store,
         raw_title: []const u8,
         time_source: clock.Clock,
-    ) Error!AddResult {
+    ) Error!TaskId {
         const title = try task.validateTitle(raw_title);
 
         var tx = try Transaction.begin(&self.db);
@@ -447,8 +439,7 @@ pub const Store = struct {
         const now_ms = time_source.nowMs();
         const task_id = try insertTaskRow(&self.db, title, now_ms);
 
-        const became_current = loaded.snapshot.current == null;
-        if (became_current) {
+        if (loaded.snapshot.current == null) {
             const outcome = transition.decide(
                 loaded.snapshot,
                 loaded.durations,
@@ -463,7 +454,7 @@ pub const Store = struct {
         }
 
         try tx.commit();
-        return .{ .id = task_id, .became_current = became_current };
+        return task_id;
     }
 
     pub fn renameTask(
@@ -557,6 +548,7 @@ pub const Store = struct {
     pub fn addNote(
         self: *Store,
         task_id: TaskId,
+        expected_created_at_ms: i64,
         raw_body: []const u8,
         time_source: clock.Clock,
     ) Error!NoteId {
@@ -565,7 +557,7 @@ pub const Store = struct {
         var tx = try Transaction.begin(&self.db);
         defer tx.rollbackUnlessCommitted();
 
-        try ensureTaskExists(&self.db, task_id);
+        try ensureTaskIdentity(&self.db, task_id, expected_created_at_ms);
 
         const now_ms = time_source.nowMs();
         const note_id = blk: {
@@ -974,14 +966,6 @@ fn ensureTaskIdentity(db: *sqlite.Db, task_id: TaskId, expected_created_at_ms: i
     if (try stmt.step() != .row) return error.TaskChanged;
 }
 
-fn ensureTaskExists(db: *sqlite.Db, task_id: TaskId) Error!void {
-    var stmt = try db.prepare(sql_task_exists);
-    defer stmt.finalize();
-
-    try stmt.bindInt64(1, @backingInt(task_id));
-    if (try stmt.step() != .row) return error.TaskNotFound;
-}
-
 fn ensureTaskUnfinished(db: *sqlite.Db, task_id: TaskId) Error!void {
     var stmt = try db.prepare(sql_select_task_completed);
     defer stmt.finalize();
@@ -1011,21 +995,7 @@ fn markTaskDoneRow(db: *sqlite.Db, task_id: TaskId, completed_at_ms: i64) Error!
     if (try stmt.step() != .row) return error.TaskNotFound;
 }
 
-fn deleteTaskRow(
-    db: *sqlite.Db,
-    task_id: TaskId,
-    expected_created_at_ms: ?i64,
-) Error!void {
-    if (expected_created_at_ms) |created_ms| {
-        var stmt = try db.prepare(sql_delete_task_checked);
-        defer stmt.finalize();
-
-        try stmt.bindInt64(1, @backingInt(task_id));
-        try stmt.bindInt64(2, created_ms);
-        if (try stmt.step() != .row) return error.TaskChanged;
-        return;
-    }
-
+fn deleteTaskRow(db: *sqlite.Db, task_id: TaskId) sqlite.Error!void {
     var stmt = try db.prepare(sql_delete_task);
     defer stmt.finalize();
 
@@ -1118,9 +1088,9 @@ test "round trip, mark_done, reopenTask, todo order, and read_only rejection" {
     defer r.close();
 
     const v0 = try r.dataVersion();
-    const newer_id = (try w.addTask("Second", clock.Clock.fixed(&t1))).id;
-    const older_id = (try w.addTask("First", clock.Clock.fixed(&t0))).id;
-    const cur_id = (try w.addTask("  Fix nav  ", clock.Clock.fixed(&t2))).id;
+    const newer_id = try w.addTask("Second", clock.Clock.fixed(&t1));
+    const older_id = try w.addTask("First", clock.Clock.fixed(&t0));
+    const cur_id = try w.addTask("  Fix nav  ", clock.Clock.fixed(&t2));
     _ = try w.apply(.{ .switch_task = cur_id }, clock.Clock.fixed(&t2));
     _ = try w.apply(.start_focus, clock.Clock.fixed(&t2));
     try std.testing.expect(try r.dataVersion() != v0);
@@ -1189,12 +1159,12 @@ test "notes add, edit, delete, latest, validation, and cascade on task delete" {
     var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&t0) });
     defer s.close();
 
-    const tid = (try s.addTask("Write docs", clock.Clock.fixed(&t0))).id;
+    const tid = try s.addTask("Write docs", clock.Clock.fixed(&t0));
     var nbuf: [task.max_note_bytes]u8 = undefined;
     try std.testing.expectEqual(@as(?[]const u8, null), try s.latestNote(tid, &nbuf));
 
-    const n1 = try s.addNote(tid, "First\n\tindented", clock.Clock.fixed(&t0));
-    const n2 = try s.addNote(tid, "Second", clock.Clock.fixed(&t1));
+    const n1 = try s.addNote(tid, t0, "First\n\tindented", clock.Clock.fixed(&t0));
+    const n2 = try s.addNote(tid, t0, "Second", clock.Clock.fixed(&t1));
     try std.testing.expectEqualStrings("Second", (try s.latestNote(tid, &nbuf)).?);
 
     // Editing n1 makes it the latest by updated_at_ms while listNotes stays oldest-created first.
@@ -1209,14 +1179,14 @@ test "notes add, edit, delete, latest, validation, and cascade on task delete" {
         try std.testing.expectEqualStrings("First edited", notes[0].body);
     }
 
-    try std.testing.expectError(error.Empty, s.addNote(tid, " \n ", clock.Clock.fixed(&t2)));
+    try std.testing.expectError(error.Empty, s.addNote(tid, t0, " \n ", clock.Clock.fixed(&t2)));
     try std.testing.expectError(
         error.ControlChar,
         s.editNote(n1, t2, "a\x00b", clock.Clock.fixed(&t2)),
     );
     try std.testing.expectError(
-        error.TaskNotFound,
-        s.addNote(@fromBackingInt(999), "Orphan", clock.Clock.fixed(&t2)),
+        error.TaskChanged,
+        s.addNote(@fromBackingInt(999), t0, "Orphan", clock.Clock.fixed(&t2)),
     );
 
     try s.deleteNote(n1, t2);
@@ -1309,7 +1279,7 @@ test "load rejects corrupt state rows and completed Current task" {
     const t0: i64 = 1_700_000_000_000;
     var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&t0) });
     defer s.close();
-    const tid = (try s.addTask("Check", clock.Clock.fixed(&t0))).id;
+    const tid = try s.addTask("Check", clock.Clock.fixed(&t0));
     try s.db.exec("PRAGMA ignore_check_constraints = ON;");
 
     var buf: [task.max_title_bytes]u8 = undefined;
@@ -1340,22 +1310,20 @@ test "addTask sets Current when empty and appends to Todo otherwise" {
     defer s.close();
 
     const first = try s.addTask("  First  ", clock.Clock.fixed(&t0));
-    try std.testing.expect(first.became_current);
     var buf: [task.max_title_bytes]u8 = undefined;
     const loaded = try s.load(&buf);
-    try std.testing.expectEqual(@as(?TaskId, first.id), loaded.snapshot.current);
+    try std.testing.expectEqual(@as(?TaskId, first), loaded.snapshot.current);
     try std.testing.expectEqualStrings("First", loaded.currentTitle(&buf).?);
     try std.testing.expectEqual(@as(?i64, t0), loaded.current_created_at_ms);
 
     _ = try s.apply(.start_focus, clock.Clock.fixed(&t0));
     const second = try s.addTask("Second", clock.Clock.fixed(&t1));
-    try std.testing.expect(!second.became_current);
-    try std.testing.expectEqual(@as(?TaskId, first.id), (try s.load(&buf)).snapshot.current);
+    try std.testing.expectEqual(@as(?TaskId, first), (try s.load(&buf)).snapshot.current);
 
     const todo = try s.listTodo(std.testing.allocator, 10);
     defer freeTaskRows(std.testing.allocator, todo);
     try std.testing.expectEqual(@as(usize, 1), todo.len);
-    try std.testing.expectEqual(second.id, todo[0].id);
+    try std.testing.expectEqual(second, todo[0].id);
     try std.testing.expectEqualStrings("Second", todo[0].title);
 }
 
@@ -1371,24 +1339,30 @@ test "task and note timestamp checks guard against reused IDs and concurrent edi
     var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&t0) });
     defer s.close();
 
-    const old_task = try s.addTask("Original", clock.Clock.fixed(&t0));
-    _ = try s.addNote(old_task.id, "Original note", clock.Clock.fixed(&t0));
-    _ = try s.deleteTask(old_task.id, t0, clock.Clock.fixed(&t0));
+    const old_id = try s.addTask("Original", clock.Clock.fixed(&t0));
+    _ = try s.addNote(old_id, t0, "Original note", clock.Clock.fixed(&t0));
+    _ = try s.deleteTask(old_id, t0, clock.Clock.fixed(&t0));
 
     // SQLite reuses the deleted row's ID when inserting the replacement task.
-    const new_task = try s.addTask("Replacement", clock.Clock.fixed(&t1));
-    try std.testing.expectEqual(old_task.id, new_task.id);
+    const new_id = try s.addTask("Replacement", clock.Clock.fixed(&t1));
+    try std.testing.expectEqual(old_id, new_id);
 
-    try std.testing.expectError(error.TaskChanged, s.renameTask(old_task.id, t0, "Hijack"));
+    try std.testing.expectError(error.TaskChanged, s.renameTask(old_id, t0, "Hijack"));
     try std.testing.expectError(
         error.TaskChanged,
-        s.deleteTask(old_task.id, t0, clock.Clock.fixed(&t2)),
+        s.deleteTask(old_id, t0, clock.Clock.fixed(&t2)),
+    );
+    try std.testing.expectError(
+        error.TaskChanged,
+        s.addNote(old_id, t0, "Wrong task note", clock.Clock.fixed(&t2)),
     );
     var buf: [task.max_title_bytes]u8 = undefined;
     try std.testing.expectEqualStrings("Replacement", (try s.load(&buf)).currentTitle(&buf).?);
+    var nbuf: [task.max_note_bytes]u8 = undefined;
+    try std.testing.expectEqual(@as(?[]const u8, null), try s.latestNote(new_id, &nbuf));
 
     // Note edit and delete reject a stale updated_at_ms after another edit.
-    const nid = try s.addNote(new_task.id, "Draft", clock.Clock.fixed(&t1));
+    const nid = try s.addNote(new_id, t1, "Draft", clock.Clock.fixed(&t1));
     try s.editNote(nid, t1, "Edited by other window", clock.Clock.fixed(&t2));
     try std.testing.expectError(
         error.NoteChanged,
@@ -1396,10 +1370,9 @@ test "task and note timestamp checks guard against reused IDs and concurrent edi
     );
     try std.testing.expectError(error.NoteChanged, s.deleteNote(nid, t1));
 
-    var nbuf: [task.max_note_bytes]u8 = undefined;
     try std.testing.expectEqualStrings(
         "Edited by other window",
-        (try s.latestNote(new_task.id, &nbuf)).?,
+        (try s.latestNote(new_id, &nbuf)).?,
     );
 }
 
@@ -1418,7 +1391,7 @@ test "writes recheck schema version after acquiring BEGIN IMMEDIATE" {
     defer other.close();
     try other.exec("PRAGMA user_version = 99;");
 
-    try std.testing.expectError(error.SchemaTooNew, s.renameTask(added.id, t0, "Changed"));
+    try std.testing.expectError(error.SchemaTooNew, s.renameTask(added, t0, "Changed"));
     try std.testing.expectError(
         error.SchemaTooNew,
         s.setDurations(try Durations.initMinutes(50, 10)),
@@ -1443,10 +1416,10 @@ test "listNotes returns the latest max_rows notes oldest first" {
     var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&t0) });
     defer s.close();
 
-    const tid = (try s.addTask("Notes limit", clock.Clock.fixed(&t0))).id;
-    _ = try s.addNote(tid, "First", clock.Clock.fixed(&t0));
-    const n2 = try s.addNote(tid, "Second", clock.Clock.fixed(&t1));
-    const n3 = try s.addNote(tid, "Third", clock.Clock.fixed(&t2));
+    const tid = try s.addTask("Notes limit", clock.Clock.fixed(&t0));
+    _ = try s.addNote(tid, t0, "First", clock.Clock.fixed(&t0));
+    const n2 = try s.addNote(tid, t0, "Second", clock.Clock.fixed(&t1));
+    const n3 = try s.addNote(tid, t0, "Third", clock.Clock.fixed(&t2));
 
     const latest = try s.listNotes(std.testing.allocator, tid, 2);
     defer freeNoteRows(std.testing.allocator, latest);

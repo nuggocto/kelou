@@ -10,7 +10,6 @@ pub const Env = struct {
 };
 
 pub const Lookups = struct {
-    has_hyprctl: bool = false,
     has_xdg_terminal_exec: bool = false,
 };
 
@@ -53,7 +52,7 @@ pub fn plan(
     lookups: Lookups,
     clients_json: ?[]const u8,
 ) Plan {
-    if (isNonEmpty(env.hyprland_instance_signature) and lookups.has_hyprctl) {
+    if (isNonEmpty(env.hyprland_instance_signature)) {
         if (clients_json) |json| {
             if (hasKelouClient(allocator, json)) return .focus;
         }
@@ -84,14 +83,12 @@ pub fn run(
     const path_env = environ_map.get("PATH");
 
     const lookups: Lookups = .{
-        .has_hyprctl = isNonEmpty(env.hyprland_instance_signature) and
-            isOnPath(io, path_env, "hyprctl"),
         .has_xdg_terminal_exec = isOnPath(io, path_env, "xdg-terminal-exec"),
     };
 
     var clients_json: ?[]u8 = null;
     defer if (clients_json) |buf| allocator.free(buf);
-    if (lookups.has_hyprctl) {
+    if (isNonEmpty(env.hyprland_instance_signature)) {
         clients_json = readHyprlandClients(io, allocator);
     }
 
@@ -200,20 +197,20 @@ test "hasKelouClient handles exact, pretty, partial, empty, null, and malformed 
 
 test "plan covers Hyprland focus, xdg-terminal-exec, TERMINAL, failure, and hyprctl error" {
     const k_json = "[{\"title\":\"Kelou\"}]";
-    const both: Lookups = .{ .has_hyprctl = true, .has_xdg_terminal_exec = true };
-    const hypr: Lookups = .{ .has_hyprctl = true };
+    const xdg: Lookups = .{ .has_xdg_terminal_exec = true };
+    const none: Lookups = .{};
     const foot: Plan = .{ .launch_terminal = "foot" };
     const Case = struct { Env, Lookups, ?[]const u8, Plan };
     const cases = [_]Case{
-        .{ .{ .hyprland_instance_signature = "s", .terminal = "foot" }, both, k_json, .focus },
-        .{ .{ .hyprland_instance_signature = "s" }, both, "[]", .launch_xdg },
-        .{ .{ .hyprland_instance_signature = "s" }, both, null, .launch_xdg },
-        .{ .{ .hyprland_instance_signature = "s", .terminal = "foot" }, hypr, "bad", foot },
-        .{ .{}, both, k_json, .launch_xdg },
-        .{ .{ .hyprland_instance_signature = "", .terminal = "foot" }, hypr, k_json, foot },
-        .{ .{ .terminal = "kitty" }, .{}, null, .{ .launch_terminal = "kitty" } },
-        .{ .{}, .{}, null, .fail },
-        .{ .{ .terminal = "" }, .{}, null, .fail },
+        .{ .{ .hyprland_instance_signature = "s", .terminal = "foot" }, xdg, k_json, .focus },
+        .{ .{ .hyprland_instance_signature = "s" }, xdg, "[]", .launch_xdg },
+        .{ .{ .hyprland_instance_signature = "s" }, xdg, null, .launch_xdg },
+        .{ .{ .hyprland_instance_signature = "s", .terminal = "foot" }, none, "bad", foot },
+        .{ .{}, xdg, k_json, .launch_xdg },
+        .{ .{ .hyprland_instance_signature = "", .terminal = "foot" }, none, k_json, foot },
+        .{ .{ .terminal = "kitty" }, none, null, .{ .launch_terminal = "kitty" } },
+        .{ .{}, none, null, .fail },
+        .{ .{ .terminal = "" }, none, null, .fail },
     };
     for (cases) |c| {
         try std.testing.expectEqualDeep(c[3], plan(std.testing.allocator, c[0], c[1], c[2]));
