@@ -173,6 +173,8 @@ const AppState = struct {
     selection: view.Selection = .{},
     mode: Mode = .main,
     edit_task: ?TaskTarget = null,
+    edit_title_buf: [task.max_title_bytes]u8 = undefined,
+    edit_title_len: usize = 0,
     confirm_delete: ?TaskTarget = null,
     notes_task: ?TaskTarget = null,
     notes_title_buf: [task.max_title_bytes]u8 = undefined,
@@ -181,6 +183,7 @@ const AppState = struct {
     notes_truncated: bool = false,
     note_index: usize = 0,
     note_scroll: usize = 0,
+    note_line_offset: usize = 0,
     confirm_delete_note: ?NoteTarget = null,
     history_rows: []store.TaskRow = &.{},
     history_groups: []view.HistoryGroup = &.{},
@@ -285,6 +288,7 @@ const AppState = struct {
         self.confirm_delete_note = null;
         self.notes = &.{};
         self.notes_truncated = false;
+        self.note_line_offset = 0;
         self.history_rows = &.{};
         self.history_groups = &.{};
         self.history_truncated = false;
@@ -321,6 +325,20 @@ const AppState = struct {
 
     fn notesTitle(self: *const AppState) []const u8 {
         return self.notes_title_buf[0..self.notes_title_len];
+    }
+
+    fn editOriginalTitle(self: *const AppState) []const u8 {
+        return self.edit_title_buf[0..self.edit_title_len];
+    }
+
+    fn leaveNotesView(self: *AppState, msg: ?[]const u8) void {
+        self.mode = .main;
+        self.notes_task = null;
+        self.confirm_delete_note = null;
+        self.notes = &.{};
+        self.notes_truncated = false;
+        self.note_line_offset = 0;
+        self.setStaticMessage(msg);
     }
 
     fn setStaticMessage(self: *AppState, msg: ?[]const u8) void {
@@ -477,7 +495,14 @@ const AppState = struct {
         const target = self.notes_task orelse return;
         self.notes = &.{};
         self.notes_truncated = false;
+        self.note_line_offset = 0;
         _ = self.notes_arena.reset(.retain_capacity);
+
+        if (!try db.hasTask(target.id, target.created_at_ms)) {
+            self.leaveNotesView("That task no longer exists");
+            return;
+        }
+
         const raw_notes = try db.listNotes(
             self.notes_arena.allocator(),
             target.id,
@@ -563,7 +588,7 @@ const AppState = struct {
         self.applyOutcome(outcome);
     }
 
-    fn handleKey(self: *AppState, key: vaxis.Key) !KeyResult {
+    fn handleKey(self: *AppState, key: vaxis.Key, win_height: u16) !KeyResult {
         if (key.matches('c', .{ .ctrl = true })) return .quit;
 
         return switch (self.mode) {
@@ -571,7 +596,7 @@ const AppState = struct {
             .new_task, .edit_title => try self.handleTitleInputKey(key),
             .edit_durations => try self.handleDurationInputKey(key),
             .confirm_delete => self.handleConfirmDeleteKey(key),
-            .notes => self.handleNotesKey(key),
+            .notes => self.handleNotesKey(key, win_height),
             .confirm_delete_note => self.handleConfirmDeleteNoteKey(key),
             .history => self.handleHistoryKey(key),
         };
@@ -607,6 +632,8 @@ const AppState = struct {
                     return .none;
                 };
                 self.edit_task = .{ .id = sel.id, .created_at_ms = sel.created_at_ms };
+                @memcpy(self.edit_title_buf[0..sel.title.len], sel.title);
+                self.edit_title_len = sel.title.len;
                 self.setStaticMessage(null);
                 self.mode = .edit_title;
             },
@@ -628,11 +655,11 @@ const AppState = struct {
                 self.notes_title_len = sel.title.len;
                 self.note_index = 0;
                 self.note_scroll = 0;
+                self.note_line_offset = 0;
                 self.mode = .notes;
                 self.setStaticMessage(null);
                 self.reloadNotes() catch |err| {
-                    self.mode = .main;
-                    self.setStaticMessage(storeErrorMessage(err));
+                    self.leaveNotesView(storeErrorMessage(err));
                 };
             },
             .open_history => {
@@ -678,7 +705,7 @@ const AppState = struct {
         return .none;
     }
 
-    fn handleNotesKey(self: *AppState, key: vaxis.Key) KeyResult {
+    fn handleNotesKey(self: *AppState, key: vaxis.Key, win_height: u16) KeyResult {
         if (key.mods.alt or key.mods.super or key.mods.ctrl) return .none;
         const target = self.notes_task orelse {
             self.mode = .main;
@@ -687,19 +714,28 @@ const AppState = struct {
 
         switch (key.codepoint) {
             keymap.key_escape, 'q', 'Q' => {
-                self.mode = .main;
-                self.notes_task = null;
-                self.setStaticMessage(null);
+                self.leaveNotesView(null);
                 self.reloadOrReport();
             },
-            'j', 'J', keymap.key_down => {
-                if (self.notes.len > 0 and self.note_index + 1 < self.notes.len) {
-                    self.note_index += 1;
-                }
-                self.setStaticMessage(null);
-            },
-            'k', 'K', keymap.key_up => {
-                self.note_index -|= 1;
+            'j', 'J', keymap.key_down, 'k', 'K', keymap.key_up => {
+                const delta: i2 = switch (key.codepoint) {
+                    'j', 'J', keymap.key_down => 1,
+                    else => -1,
+                };
+                const visible_rows: usize = notesListEnd(win_height, self.notes_truncated) -|
+                    notes_list_start;
+                const selected_lines: usize = if (self.notes.len > 0)
+                    std.mem.count(u8, self.notes[self.note_index].body, "\n") + 1
+                else
+                    0;
+                view.stepNoteCursor(
+                    &self.note_index,
+                    &self.note_line_offset,
+                    self.notes.len,
+                    selected_lines,
+                    visible_rows,
+                    delta,
+                );
                 self.setStaticMessage(null);
             },
             'a', 'A' => {
@@ -842,7 +878,12 @@ const AppState = struct {
                     self.setStaticMessage("No task selected");
                     return .none;
                 };
-                db.renameTask(target.id, target.created_at_ms, valid) catch |err| {
+                db.renameTask(
+                    target.id,
+                    target.created_at_ms,
+                    self.editOriginalTitle(),
+                    valid,
+                ) catch |err| {
                     if (err == error.TaskChanged) {
                         self.edit_task = null;
                         self.mode = .main;
@@ -1022,7 +1063,7 @@ pub fn run(
         switch (event) {
             .quit => break,
             .key_press => |key| {
-                const res = try app.handleKey(key);
+                const res = try app.handleKey(key, vx.window().height);
                 switch (res) {
                     .quit => break,
                     .none => {},
@@ -1336,6 +1377,7 @@ fn drawScrollingList(
     rows: []const ListRow,
     selected_item: ?usize,
     scroll_offset: *usize,
+    span_offset: usize,
 ) u16 {
     if (area.bottom <= area.top or rows.len == 0) {
         scroll_offset.* = 0;
@@ -1377,6 +1419,7 @@ fn drawScrollingList(
         avail,
         focus_top,
         if (sel_start != null) sel_end else null,
+        span_offset,
     );
 
     for (rows[w.start..w.end], 0..) |row, offset| {
@@ -1396,6 +1439,14 @@ fn drawScrollingList(
     return @intCast(w.end - w.start);
 }
 
+const notes_list_start: u16 = 3;
+
+fn notesListEnd(win_height: u16, truncated: bool) u16 {
+    const msg_row = win_height -| 3;
+    const notice_row = msg_row -| 1;
+    return if (truncated) notice_row -| 1 else msg_row -| 1;
+}
+
 fn drawNotesView(win: vaxis.Window, app: *AppState) void {
     const text_width = win.width -| (layout_value_col + layout_pad);
     printAt(win, 1, layout_pad, "Notes", .{ .bold = true });
@@ -1403,8 +1454,8 @@ fn drawNotesView(win: vaxis.Window, app: *AppState) void {
 
     const msg_row = win.height -| 3;
     const notice_row = msg_row -| 1;
-    const list_start: u16 = 3;
-    const list_end = if (app.notes_truncated) notice_row -| 1 else msg_row -| 1;
+    const list_start = notes_list_start;
+    const list_end = notesListEnd(win.height, app.notes_truncated);
 
     if (app.notes.len == 0) {
         if (list_end > list_start) {
@@ -1434,7 +1485,7 @@ fn drawNotesView(win: vaxis.Window, app: *AppState) void {
             .cursor_col = layout_cursor_col,
             .text_col = layout_value_col,
             .right_pad = layout_pad,
-        }, app.render_rows.items, app.note_index, &app.note_scroll);
+        }, app.render_rows.items, app.note_index, &app.note_scroll, app.note_line_offset);
     }
 
     if (app.notes_truncated and notice_row > 2) {
@@ -1485,7 +1536,7 @@ fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
             .cursor_col = cursor_col,
             .text_col = title_col,
             .right_pad = layout_pad,
-        }, app.render_rows.items, app.history_index, &app.history_scroll);
+        }, app.render_rows.items, app.history_index, &app.history_scroll, 0);
     }
 
     if (app.history_truncated and notice_row > 2) {
@@ -1546,7 +1597,7 @@ fn drawLists(
             .cursor_col = layout_cursor_col,
             .text_col = layout_value_col,
             .right_pad = layout_pad,
-        }, app.render_rows.items, sel_idx, &app.selection.scroll_offset);
+        }, app.render_rows.items, sel_idx, &app.selection.scroll_offset, 0);
         row_y += drawn;
         if (todo_notice and row_y < end_row) {
             const notice = std.fmt.comptimePrint(

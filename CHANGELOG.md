@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- An open notes view now returns to the main screen with "That task no longer
+  exists" if another window replaces its task.
+- Saving a task rename after another window already renamed it is now refused
+  instead of overwriting the newer title.
+- Long notes taller than the screen now scroll line by line with `j`/`k` and
+  the arrow keys before moving to the next or previous note.
+
 ## 0.0.22 - 2026-11-29
 
 Fixes from a third review: safer shutdown, notes cannot land on a replaced

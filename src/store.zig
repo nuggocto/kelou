@@ -211,7 +211,8 @@ const sql_insert_task =
 const sql_select_task_completed = "SELECT completed_at_ms FROM tasks WHERE id = ?1;";
 const sql_task_identity = "SELECT 1 FROM tasks WHERE id = ?1 AND created_at_ms = ?2;";
 const sql_rename_task =
-    "UPDATE tasks SET title = ?1 WHERE id = ?2 AND created_at_ms = ?3 RETURNING id;";
+    "UPDATE tasks SET title = ?1 " ++
+    "WHERE id = ?2 AND created_at_ms = ?3 AND title = ?4 RETURNING id;";
 const sql_mark_task_done =
     "UPDATE tasks SET completed_at_ms = ?1 WHERE id = ?2 RETURNING id;";
 const sql_reopen_task =
@@ -457,10 +458,21 @@ pub const Store = struct {
         return task_id;
     }
 
+    /// Returns whether `task_id` still exists with `expected_created_at_ms`.
+    pub fn hasTask(self: *Store, task_id: TaskId, expected_created_at_ms: i64) Error!bool {
+        try checkSchemaVersion(&self.db);
+        ensureTaskIdentity(&self.db, task_id, expected_created_at_ms) catch |err| switch (err) {
+            error.TaskChanged => return false,
+            else => return err,
+        };
+        return true;
+    }
+
     pub fn renameTask(
         self: *Store,
         task_id: TaskId,
         expected_created_at_ms: i64,
+        expected_title: []const u8,
         raw_title: []const u8,
     ) Error!void {
         const title = try task.validateTitle(raw_title);
@@ -475,6 +487,7 @@ pub const Store = struct {
             try stmt.bindText(1, title);
             try stmt.bindInt64(2, @backingInt(task_id));
             try stmt.bindInt64(3, expected_created_at_ms);
+            try stmt.bindText(4, expected_title);
             switch (try stmt.step()) {
                 .row => {},
                 .done => return error.TaskChanged,
@@ -1347,7 +1360,12 @@ test "task and note timestamp checks guard against reused IDs and concurrent edi
     const new_id = try s.addTask("Replacement", clock.Clock.fixed(&t1));
     try std.testing.expectEqual(old_id, new_id);
 
-    try std.testing.expectError(error.TaskChanged, s.renameTask(old_id, t0, "Hijack"));
+    try std.testing.expect(!try s.hasTask(old_id, t0));
+    try std.testing.expect(try s.hasTask(new_id, t1));
+    try std.testing.expectError(
+        error.TaskChanged,
+        s.renameTask(old_id, t0, "Original", "Hijack"),
+    );
     try std.testing.expectError(
         error.TaskChanged,
         s.deleteTask(old_id, t0, clock.Clock.fixed(&t2)),
@@ -1360,6 +1378,14 @@ test "task and note timestamp checks guard against reused IDs and concurrent edi
     try std.testing.expectEqualStrings("Replacement", (try s.load(&buf)).currentTitle(&buf).?);
     var nbuf: [task.max_note_bytes]u8 = undefined;
     try std.testing.expectEqual(@as(?[]const u8, null), try s.latestNote(new_id, &nbuf));
+
+    // A stale rename against an outdated title is refused and keeps the first rename.
+    try s.renameTask(new_id, t1, "Replacement", "Renamed first");
+    try std.testing.expectError(
+        error.TaskChanged,
+        s.renameTask(new_id, t1, "Replacement", "Stale rename"),
+    );
+    try std.testing.expectEqualStrings("Renamed first", (try s.load(&buf)).currentTitle(&buf).?);
 
     // Note edit and delete reject a stale updated_at_ms after another edit.
     const nid = try s.addNote(new_id, t1, "Draft", clock.Clock.fixed(&t1));
@@ -1391,7 +1417,10 @@ test "writes recheck schema version after acquiring BEGIN IMMEDIATE" {
     defer other.close();
     try other.exec("PRAGMA user_version = 99;");
 
-    try std.testing.expectError(error.SchemaTooNew, s.renameTask(added, t0, "Changed"));
+    try std.testing.expectError(
+        error.SchemaTooNew,
+        s.renameTask(added, t0, "Keep me", "Changed"),
+    );
     try std.testing.expectError(
         error.SchemaTooNew,
         s.setDurations(try Durations.initMinutes(50, 10)),
