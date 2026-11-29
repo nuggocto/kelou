@@ -1,6 +1,6 @@
 .{
     .name = .kelou,
-    .version = "0.0.24",
+    .version = "0.0.25",
     .fingerprint = 0xa7ff76efbfce1d32, // Changing this has security and trust implications.
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
