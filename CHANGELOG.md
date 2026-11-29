@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.0.22 - 2026-11-29
+
+Fixes from a third review: safer shutdown, notes cannot land on a replaced
+task, visible tabs, and honest list notices.
 
 - Closing the terminal while Kelou shuts down no longer leaves it in a broken
   state.
