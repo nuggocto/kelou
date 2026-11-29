@@ -144,10 +144,12 @@ The watcher runs one 250 ms polling loop:
   retries on the next poll. On persistent errors (unsupported `user_version`,
   corrupt database, or permission failure), it closes the handle, emits
   `class: ["error"]`, and retries every 250 ms until the issue clears.
-- Renders at the current time and emits only when the JSON line changes, then
-  sleeps up to 250 ms by polling stdout (`events = 0`). The watcher ignores
-  `SIGPIPE` and treats `POLLERR`/`POLLHUP` on stdout as `error.BrokenPipe`,
-  exiting cleanly with status `0` as soon as Waybar closes the pipe.
+- Renders at the current time and writes the serialized JSON line directly to
+  stdout (handling partial writes without an intermediate copy buffer) only when
+  it changes, then sleeps up to 250 ms by polling stdout (`events = 0`). The
+  watcher ignores `SIGPIPE` and treats `EPIPE` and `POLLERR`/`POLLHUP` on stdout
+  as `error.BrokenPipe`, exiting cleanly with status `0` as soon as Waybar
+  closes the pipe.
 
 Waybar module example:
 
@@ -170,9 +172,11 @@ On Omarchy, `"on-click"` can use `"omarchy-launch-or-focus-tui kelou"` instead.
 Running `kelou` opens the terminal interface built on `libvaxis` (`src/tui.zig`,
 `src/keymap.zig`, and `src/view.zig`). The TUI is the only command that creates
 the data directory (`$XDG_DATA_HOME/kelou` or `~/.local/share/kelou`) and the
-SQLite database. After entering the alternate screen, it sets the terminal
-window title to `Kelou` via `setTitle` so compositor rules and `kelou open`
-can find and focus an open window.
+SQLite database. It creates the `kelou` directory with mode `0700` (and tightens
+any existing group/other bits on startup without touching parent directories) so
+the directory gates access to `kelou.db`. After entering the alternate screen,
+it sets the terminal window title to `Kelou` via `setTitle` so compositor rules
+and `kelou open` can find and focus an open window.
 
 Keys in the current build (letter shortcuts are case-insensitive; typing into
 an input keeps the case you type):
@@ -219,27 +223,36 @@ a dim path hint (`Add quotes to ~/.config/kelou/quotes.txt`); a file over
 64 KiB shows `quotes.txt is over 64 KiB`. Waybar and `kelou status` never show
 quotes.
 
-Adding or editing a note writes to a `0600` temp file in `$XDG_RUNTIME_DIR` (or
-`/tmp`), suspends `libvaxis` and restores cooked mode, runs `$VISUAL` (then
-`$EDITOR`, then `vi`) through `sh -c '$EDITOR_CMD "$1"'`, and re-enters raw mode
-and the alt screen on exit. Empty edits cancel; edits over 4 KiB or containing
-invalid bytes keep the previous note, leave the temp file intact, and display
+The notes view (`n`) fetches the latest 100 notes by `(created_at_ms, id)` and
+displays them oldest first, showing `Showing the latest 100 notes` when older
+notes exist. Adding or editing a note writes to a `0600` temp file in
+`$XDG_RUNTIME_DIR` (or `/tmp`), suspends `libvaxis` and restores cooked mode,
+runs `$VISUAL` (then `$EDITOR`, then `vi`) through `sh -c '$EDITOR_CMD "$1"'`,
+and re-enters raw mode and the alt screen on exit. Because `vx.resetState`
+disables mode 2048 (`in_band_resize`) after `libvaxis` uninstalled its
+`SIGWINCH` handler, the TUI re-enables detected terminal features and mode 2048
+when returning from the editor so subsequent resizes keep arriving. Empty edits
+cancel; edits over 4 KiB, invalid bytes, or a database replacement while the
+editor was open keep the previous note, leave the temp file intact, and display
 its path on the message line. The Waybar watcher also loads the Current task's
 latest note and appends it after a newline in the JSON `tooltip`.
 
 Because `libvaxis`'s event loop owns terminal reads, the TUI spawns one helper
 thread that polls an `eventfd` with a 250 ms timeout and posts `.tick` and
 `.quit` events into the `libvaxis` loop; shutdown wakes and joins it before
-exit. On each `.tick`, the main loop checks `PRAGMA data_version` and the local
-day number, reloading if another process wrote or local midnight passed, and
+exit. On each `.tick`, the main loop checks the database file's device and inode
+with `watch_linux.statDatabase` — reopening the store, cancelling any pending
+form or sub-view, and showing `Database changed on disk; reloaded` if the file
+was replaced or removed — then checks `PRAGMA data_version` and the local day
+number, reloading if another process wrote or local midnight passed, and
 redraws. Reloading reads `PRAGMA data_version` before calling `Store.load` and
 publishes both together, so a commit between the two calls triggers another
 reload on the next check. `drawAndRender` calls `vx.render` before returning
 because `libvaxis` cells borrow the slices printed by `win.print` until render
 flushes them. `Space` is sent as a `.space` action and resolved inside
 `transition.decide` under the write lock, and renaming captures the target task
-id when the editor opens so an external task change cannot overwrite a different
-row.
+id and `created_at_ms` when the editor opens so an external task change cannot
+overwrite a different row.
 
 `SIGHUP` and `SIGTERM` (sent when a compositor closes the terminal window) run
 an async-signal-safe handler that writes to the helper thread's `eventfd`. The

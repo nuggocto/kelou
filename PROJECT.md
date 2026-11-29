@@ -68,7 +68,8 @@ and Unicode line or paragraph separators (`U+2028`, `U+2029`). The TUI edits
 titles in place and refuses anything invalid or longer than 256 bytes.
 
 Notes belong to a task. Add, edit or delete individual notes; show the latest
-one beneath Current and the full list in the task view. Notes can span several
+one beneath Current and the latest 100 in the task view, with a notice when
+there are more. Notes can span several
 lines, so the TUI opens them in `$VISUAL`, then `$EDITOR`, then `vi`, and
 restores the screen when the editor exits. A note holds at most 4 KiB. If an
 edit comes back longer, the TUI keeps the previous text, shows an error, and

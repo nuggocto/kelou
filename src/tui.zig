@@ -13,6 +13,8 @@ const task = @import("task.zig");
 const timer = @import("timer.zig");
 const transition = @import("transition.zig");
 const view = @import("view.zig");
+const watch = @import("watch.zig");
+const watch_linux = @import("watch_linux.zig");
 
 comptime {
     std.debug.assert(keymap.key_enter == vaxis.Key.enter);
@@ -145,14 +147,22 @@ fn helperThreadMain(ctx: *HelperContext) void {
 const AppState = struct {
     io: std.Io,
     allocator: std.mem.Allocator,
-    db: *store.Store,
+    dir_path: [:0]const u8,
+    db_path: [:0]const u8,
+    db: ?store.Store = null,
+    db_id: ?watch.FileId = null,
     list_arena: std.heap.ArenaAllocator,
     notes_arena: std.heap.ArenaAllocator,
     history_arena: std.heap.ArenaAllocator,
     last_data_version: i64 = 0,
     last_day_number: i64 = 0,
     title_buf: [task.max_title_bytes]u8 = undefined,
-    loaded: store.Loaded = undefined,
+    loaded: store.Loaded = .{
+        .snapshot = .{ .timer = .idle, .current = null },
+        .durations = timer.Durations.defaults,
+        .title_len = null,
+        .current_created_at_ms = null,
+    },
     last_note_buf: [task.max_note_bytes]u8 = undefined,
     last_note_len: usize = 0,
     has_last_note: bool = false,
@@ -166,6 +176,7 @@ const AppState = struct {
     notes_title_buf: [task.max_title_bytes]u8 = undefined,
     notes_title_len: usize = 0,
     notes: []store.NoteRow = &.{},
+    notes_truncated: bool = false,
     note_index: usize = 0,
     note_scroll: usize = 0,
     confirm_delete_note: ?NoteTarget = null,
@@ -190,14 +201,16 @@ const AppState = struct {
     fn init(
         io: std.Io,
         allocator: std.mem.Allocator,
-        db: *store.Store,
+        dir_path: [:0]const u8,
+        db_path: [:0]const u8,
         quotes_path: ?[]const u8,
         quotes_display_path: []const u8,
     ) !AppState {
         var self: AppState = .{
             .io = io,
             .allocator = allocator,
-            .db = db,
+            .dir_path = dir_path,
+            .db_path = db_path,
             .list_arena = std.heap.ArenaAllocator.init(allocator),
             .notes_arena = std.heap.ArenaAllocator.init(allocator),
             .history_arena = std.heap.ArenaAllocator.init(allocator),
@@ -208,11 +221,21 @@ const AppState = struct {
             .rest_input = vaxis.widgets.TextInput.init(allocator),
         };
         errdefer self.deinit();
+        self.db = try store.Store.open(
+            db_path,
+            .create,
+            .{ .clock = clock.Clock.system(&self.io) },
+        );
+        self.db_id = statPresentId(db_path);
         try self.reload();
         return self;
     }
 
     fn deinit(self: *AppState) void {
+        if (self.db) |*db| {
+            db.close();
+            self.db = null;
+        }
         self.list_arena.deinit();
         self.notes_arena.deinit();
         self.history_arena.deinit();
@@ -220,6 +243,58 @@ const AppState = struct {
         self.title_input.deinit();
         self.focus_input.deinit();
         self.rest_input.deinit();
+    }
+
+    fn activeDb(self: *AppState) ?*store.Store {
+        return if (self.db) |*db| db else null;
+    }
+
+    fn hasDatabaseChanged(self: *const AppState) bool {
+        if (self.db == null) return true;
+        const expected = self.db_id orelse return true;
+        const st = watch_linux.statDatabase(self.db_path) catch return true;
+        return switch (st) {
+            .missing => true,
+            .present => |id| id.dev != expected.dev or id.ino != expected.ino,
+        };
+    }
+
+    fn reopenDatabase(self: *AppState) void {
+        if (self.db) |*db| {
+            db.close();
+            self.db = null;
+        }
+        self.db_id = null;
+
+        self.mode = .main;
+        self.edit_task = null;
+        self.confirm_delete = null;
+        self.notes_task_id = null;
+        self.confirm_delete_note = null;
+        self.notes = &.{};
+        self.notes_truncated = false;
+        self.history_rows = &.{};
+        self.history_groups = &.{};
+
+        _ = ensurePrivateDataDir(self.io, self.dir_path) catch {
+            self.setStaticMessage("Could not access data directory");
+            return;
+        };
+        const new_db = store.Store.open(
+            self.db_path,
+            .create,
+            .{ .clock = clock.Clock.system(&self.io) },
+        ) catch |err| {
+            self.setStaticMessage(storeErrorMessage(err));
+            return;
+        };
+        self.db = new_db;
+        self.db_id = statPresentId(self.db_path);
+        self.reload() catch |err| {
+            self.setStaticMessage(storeErrorMessage(err));
+            return;
+        };
+        self.setStaticMessage("Database changed on disk; reloaded");
     }
 
     fn currentTitle(self: *const AppState) ?[]const u8 {
@@ -255,17 +330,18 @@ const AppState = struct {
     }
 
     fn reload(self: *AppState) !void {
+        const db = self.activeDb() orelse return error.CantOpen;
         // Read data_version before loading so a commit in between leaves
         // last_data_version behind and triggers a reload on the next check.
-        const version = try self.db.dataVersion();
+        const version = try db.dataVersion();
         var next_title_buf: [task.max_title_bytes]u8 = undefined;
-        const next_loaded = try self.db.load(&next_title_buf);
+        const next_loaded = try db.load(&next_title_buf);
 
         var next_note_buf: [task.max_note_bytes]u8 = undefined;
         var next_note_len: usize = 0;
         var next_has_note = false;
         if (next_loaded.snapshot.current) |cur_id| {
-            if (try self.db.latestNote(cur_id, &next_note_buf)) |n| {
+            if (try db.latestNote(cur_id, &next_note_buf)) |n| {
                 next_note_len = n.len;
                 next_has_note = true;
             }
@@ -283,8 +359,8 @@ const AppState = struct {
         _ = self.list_arena.reset(.retain_capacity);
         const arena_alloc = self.list_arena.allocator();
 
-        const next_todo = try self.db.listTodo(arena_alloc, view.max_todo_items);
-        const next_done = try self.db.listCompletedBetween(
+        const next_todo = try db.listTodo(arena_alloc, view.max_todo_items);
+        const next_done = try db.listCompletedBetween(
             arena_alloc,
             day_start,
             next_midnight,
@@ -344,6 +420,7 @@ const AppState = struct {
     }
 
     fn reloadHistory(self: *AppState) !void {
+        const db = self.activeDb() orelse return error.CantOpen;
         const now_ms = clock.nowMs(self.io);
         const day_start = @max(@as(i64, 0), localtime.LocalTime.system.dayStartMs(now_ms));
         const today_year = localtime.civilFromDays(
@@ -355,7 +432,7 @@ const AppState = struct {
         _ = self.history_arena.reset(.retain_capacity);
         const arena_alloc = self.history_arena.allocator();
 
-        const rows = try self.db.listCompletedBetween(
+        const rows = try db.listCompletedBetween(
             arena_alloc,
             0,
             day_start,
@@ -374,15 +451,23 @@ const AppState = struct {
     }
 
     fn reloadNotes(self: *AppState) !void {
+        const db = self.activeDb() orelse return error.CantOpen;
         const tid = self.notes_task_id orelse return;
         self.notes = &.{};
+        self.notes_truncated = false;
         _ = self.notes_arena.reset(.retain_capacity);
-        const next_notes = try self.db.listNotes(
+        // Fetch one extra row to tell whether older notes exist beyond the cap.
+        const next_notes = try db.listNotes(
             self.notes_arena.allocator(),
             tid,
-            view.max_notes_items,
+            view.max_notes_items + 1,
         );
-        self.notes = next_notes;
+        if (next_notes.len > view.max_notes_items) {
+            self.notes_truncated = true;
+            self.notes = next_notes[next_notes.len - view.max_notes_items ..];
+        } else {
+            self.notes = next_notes;
+        }
         clampListCursor(self.notes.len, &self.note_index, &self.note_scroll);
     }
 
@@ -424,7 +509,12 @@ const AppState = struct {
     }
 
     fn syncOnTick(self: *AppState) void {
-        const version = self.db.dataVersion() catch return;
+        if (self.hasDatabaseChanged()) {
+            self.reopenDatabase();
+            return;
+        }
+        const db = self.activeDb() orelse return;
+        const version = db.dataVersion() catch return;
         const day_num = localtime.LocalTime.system.dayNumber(clock.nowMs(self.io));
         if (version == self.last_data_version and day_num == self.last_day_number) return;
         self.reloadOrReport();
@@ -447,7 +537,11 @@ const AppState = struct {
     }
 
     fn applyAction(self: *AppState, action: transition.Action) void {
-        const outcome = self.db.apply(action, clock.Clock.system(&self.io)) catch |err| {
+        const db = self.activeDb() orelse {
+            self.setStaticMessage("Database unavailable");
+            return;
+        };
+        const outcome = db.apply(action, clock.Clock.system(&self.io)) catch |err| {
             self.setStaticMessage(storeErrorMessage(err));
             return;
         };
@@ -553,7 +647,11 @@ const AppState = struct {
 
         if (isConfirmYes(key)) {
             if (target) |t| {
-                const outcome = self.db.deleteTask(
+                const db = self.activeDb() orelse {
+                    self.setStaticMessage("Database unavailable");
+                    return .none;
+                };
+                const outcome = db.deleteTask(
                     t.id,
                     t.created_at_ms,
                     clock.Clock.system(&self.io),
@@ -631,7 +729,11 @@ const AppState = struct {
 
         if (isConfirmYes(key)) {
             if (target) |t| {
-                self.db.deleteNote(t.id, t.updated_at_ms) catch |err| {
+                const db = self.activeDb() orelse {
+                    self.setStaticMessage("Database unavailable");
+                    return .none;
+                };
+                db.deleteNote(t.id, t.updated_at_ms) catch |err| {
                     if (err == error.NoteChanged) self.reloadOrReport();
                     self.setStaticMessage(storeErrorMessage(err));
                     return .none;
@@ -665,8 +767,12 @@ const AppState = struct {
             },
             keymap.key_enter => {
                 if (self.history_rows.len == 0) return .none;
+                const db = self.activeDb() orelse {
+                    self.setStaticMessage("Database unavailable");
+                    return .none;
+                };
                 const target = self.history_rows[self.history_index];
-                self.db.reopenTask(target.id) catch |err| {
+                db.reopenTask(target.id) catch |err| {
                     self.setStaticMessage(storeErrorMessage(err));
                     return .none;
                 };
@@ -714,9 +820,13 @@ const AppState = struct {
                 return .none;
             };
 
+            const db = self.activeDb() orelse {
+                self.setStaticMessage("Database unavailable");
+                return .none;
+            };
             if (self.mode == .new_task) {
                 const clk = clock.Clock.system(&self.io);
-                _ = self.db.addTask(valid, clk) catch |err| {
+                _ = db.addTask(valid, clk) catch |err| {
                     self.setStaticMessage(storeErrorMessage(err));
                     return .none;
                 };
@@ -729,7 +839,7 @@ const AppState = struct {
                     self.setStaticMessage("No task selected");
                     return .none;
                 };
-                self.db.renameTask(target.id, target.created_at_ms, valid) catch |err| {
+                db.renameTask(target.id, target.created_at_ms, valid) catch |err| {
                     if (err == error.TaskChanged) {
                         self.edit_task = null;
                         self.mode = .main;
@@ -771,13 +881,17 @@ const AppState = struct {
                 return .none;
             };
 
-            self.db.setDurations(durations) catch |err| {
+            const db = self.activeDb() orelse {
+                self.setStaticMessage("Database unavailable");
+                return .none;
+            };
+            db.setDurations(durations) catch |err| {
                 self.setStaticMessage(storeErrorMessage(err));
                 return .none;
             };
             self.mode = .main;
             self.setStaticMessage(null);
-            try self.reload();
+            self.reloadOrReport();
             return .none;
         }
 
@@ -790,6 +904,42 @@ const AppState = struct {
     }
 };
 
+fn ensurePrivateDataDir(io: std.Io, dir_path: [:0]const u8) !?[]const u8 {
+    if (std.fs.path.dirname(dir_path)) |parent| {
+        if (parent.len > 0) try std.Io.Dir.cwd().createDirPath(io, parent);
+    }
+
+    // Create Kelou's own directory as 0700. The 0700 directory gates access,
+    // so kelou.db inside it does not need its own chmod.
+    const mk_rc = linux.mkdirat(linux.AT.FDCWD, dir_path.ptr, 0o700);
+    switch (linux.errno(mk_rc)) {
+        .SUCCESS => return null,
+        .EXIST => {},
+        else => try std.Io.Dir.cwd().createDirPath(io, dir_path),
+    }
+
+    var st: linux.Statx = undefined;
+    const st_rc = linux.statx(linux.AT.FDCWD, dir_path.ptr, 0, .{ .MODE = true }, &st);
+    if (linux.errno(st_rc) != .SUCCESS) {
+        return "Could not check data directory permissions";
+    }
+    if (st.mode & 0o077 == 0) return null;
+
+    const ch_rc = linux.fchmodat(linux.AT.FDCWD, dir_path.ptr, 0o700);
+    if (linux.errno(ch_rc) != .SUCCESS) {
+        return "Could not set data directory permissions to 0700";
+    }
+    return null;
+}
+
+fn statPresentId(db_path: [:0]const u8) ?watch.FileId {
+    const st = watch_linux.statDatabase(db_path) catch return null;
+    return switch (st) {
+        .present => |id| id,
+        .missing => null,
+    };
+}
+
 pub fn run(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -797,10 +947,7 @@ pub fn run(
     dir_path: [:0]const u8,
     db_path: [:0]const u8,
 ) !void {
-    try std.Io.Dir.cwd().createDirPath(io, dir_path);
-
-    var db = try store.Store.open(db_path, .create, .{ .clock = clock.Clock.system(&io) });
-    defer db.close();
+    const dir_warn = try ensurePrivateDataDir(io, dir_path);
 
     var quotes_path_buf: [paths.max_path_bytes]u8 = undefined;
     var quotes_disp_buf: [paths.max_path_bytes]u8 = undefined;
@@ -814,8 +961,16 @@ pub fn run(
     else
         "~/.config/kelou/quotes.txt";
 
-    var app = try AppState.init(io, allocator, &db, quotes_path, quotes_display_path);
+    var app = try AppState.init(
+        io,
+        allocator,
+        dir_path,
+        db_path,
+        quotes_path,
+        quotes_display_path,
+    );
     defer app.deinit();
+    if (dir_warn) |warn| app.setStaticMessage(warn);
 
     const efd_rc = linux.eventfd(0, linux.EFD.NONBLOCK | linux.EFD.CLOEXEC);
     const event_fd: std.posix.fd_t = switch (linux.errno(efd_rc)) {
@@ -940,6 +1095,7 @@ fn runNoteEditor(
         return;
     };
 
+    const had_in_band_resize = vx.state.in_band_resize;
     // Hand the terminal back to cooked mode while the external editor runs.
     loop.stop();
     vx.resetState(tty.writer()) catch {};
@@ -949,10 +1105,19 @@ fn runNoteEditor(
     const cmd = editor.chooseCommand(env);
     const exited_ok = editor.runEditor(io, allocator, env_map, cmd, temp_path) catch false;
 
-    // Always restore raw mode, alt screen, and event loop before returning.
+    // Always restore raw mode, alt screen, resize reporting, and event loop.
     _ = try vaxis.Tty.makeRaw(tty.fd.handle);
     try vx.enterAltScreen(tty.writer());
     try vx.setTitle(tty.writer(), "Kelou");
+    // resetState turned off mode 2048 and Loop uninstalled SIGWINCH when in-band
+    // resize was first detected, so re-enable mode 2048 (and detected keyboard/
+    // unicode modes) so resizes keep arriving after the editor exits.
+    try vx.enableDetectedFeatures(tty.writer());
+    if (had_in_band_resize) {
+        try tty.writer().writeAll(vaxis.ctlseqs.in_band_resize_set);
+        try tty.writer().flush();
+        vx.state.in_band_resize = true;
+    }
     if (tty.getWinsize()) |ws| {
         vx.resize(allocator, tty.writer(), ws) catch {};
     } else |_| {}
@@ -982,10 +1147,22 @@ fn runNoteEditor(
             app.setDynamicMessage("Note has invalid text; kept your text in {s}", .{temp_path});
         },
         .ok => |body| {
+            if (app.hasDatabaseChanged()) {
+                app.reopenDatabase();
+                app.setDynamicMessage(
+                    "Database changed on disk; kept your text in {s}",
+                    .{temp_path},
+                );
+                return;
+            }
+            const db = app.activeDb() orelse {
+                app.setDynamicMessage("Database unavailable; kept your text in {s}", .{temp_path});
+                return;
+            };
             const clk = clock.Clock.system(&io);
             const save_result: store.Error!void = if (edit_note) |target|
-                app.db.editNote(target.id, target.updated_at_ms, body, clk)
-            else if (app.db.addNote(task_id, body, clk)) |_| {} else |err| err;
+                db.editNote(target.id, target.updated_at_ms, body, clk)
+            else if (db.addNote(task_id, body, clk)) |_| {} else |err| err;
             save_result catch |err| {
                 app.setDynamicMessage(
                     "{s}; kept your text in {s}",
@@ -1224,8 +1401,10 @@ fn drawNotesView(win: vaxis.Window, app: *AppState) void {
     printAt(win, 1, layout_pad, "Notes", .{ .bold = true });
     printClipped(win, 1, layout_value_col, text_width, app.notesTitle(), .{ .bold = true });
 
+    const msg_row = win.height -| 3;
+    const notice_row = msg_row -| 1;
     const list_start: u16 = 3;
-    const list_end = (win.height -| 3) -| 1;
+    const list_end = if (app.notes_truncated) notice_row -| 1 else msg_row -| 1;
 
     if (app.notes.len == 0) {
         if (list_end > list_start) {
@@ -1255,6 +1434,14 @@ fn drawNotesView(win: vaxis.Window, app: *AppState) void {
             .text_col = layout_value_col,
             .right_pad = layout_pad,
         }, app.render_rows.items, app.note_index, &app.note_scroll);
+    }
+
+    if (app.notes_truncated and notice_row > 2) {
+        const notice = std.fmt.comptimePrint(
+            "Showing the latest {d} notes",
+            .{view.max_notes_items},
+        );
+        printAt(win, notice_row, layout_pad, notice, .{ .dim = true });
     }
 
     drawFooter(win, app.activeMessage(), view.notes_key_hints);

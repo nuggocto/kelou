@@ -3,7 +3,6 @@ const linux = std.os.linux;
 const clock = @import("clock.zig");
 const store = @import("store.zig");
 const watch = @import("watch.zig");
-const waybar = @import("waybar.zig");
 
 const watch_linux = @This();
 
@@ -22,10 +21,9 @@ pub fn statDatabase(path: [:0]const u8) error{AccessFailed}!watch.DbStat {
 }
 
 /// Real Linux watcher platform backed by stat, POSIX poll on stdout, and stdout writes.
-/// All buffers live on the struct so the watcher allocates nothing per tick.
+/// Allocates nothing per tick and writes serialized JSON lines directly to stdout.
 pub const LinuxPlatform = struct {
     io: std.Io,
-    stdout_buf: [waybar.max_line_bytes]u8 = undefined,
 
     pub fn init(io: std.Io) LinuxPlatform {
         // Ignore SIGPIPE so a closed Waybar pipe surfaces as error.BrokenPipe
@@ -68,13 +66,21 @@ pub const LinuxPlatform = struct {
         if (fds[0].revents & closed != 0) return error.BrokenPipe;
     }
 
-    pub fn writeLine(self: *LinuxPlatform, bytes: []const u8) !void {
-        var writer: std.Io.File.Writer = .initStreaming(
-            .stdout(),
-            self.io,
-            &self.stdout_buf,
-        );
-        writer.interface.writeAll(bytes) catch return writer.err orelse error.WriteFailed;
-        writer.interface.flush() catch return writer.err orelse error.WriteFailed;
+    pub fn writeLine(_: *LinuxPlatform, bytes: []const u8) !void {
+        const fd = std.Io.File.stdout().handle;
+        var written: usize = 0;
+        while (written < bytes.len) {
+            const rest = bytes[written..];
+            const rc = linux.write(fd, rest.ptr, rest.len);
+            switch (linux.errno(rc)) {
+                .SUCCESS => {
+                    if (rc == 0) return error.WriteFailed;
+                    written += rc;
+                },
+                .INTR => continue,
+                .PIPE => return error.BrokenPipe,
+                else => return error.WriteFailed,
+            }
+        }
     }
 };
