@@ -12,7 +12,16 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
-      forAllSystems = nixpkgs.lib.genAttrs systems;
+      forAllSystems =
+        f:
+        nixpkgs.lib.genAttrs systems (
+          system:
+          let
+            pkgs = nixpkgs.legacyPackages.${system};
+            zig = pkgs.zig_0_17;
+          in
+          f { inherit system pkgs zig; }
+        );
       version = builtins.head (
         builtins.match ''.*\.version[[:space:]]*=[[:space:]]*"([^"]+)".*'' (
           builtins.readFile ./build.zig.zon
@@ -21,9 +30,8 @@
     in
     {
       packages = forAllSystems (
-        system:
+        { pkgs, zig, ... }:
         let
-          pkgs = nixpkgs.legacyPackages.${system};
           deps = pkgs.callPackage ./nix/deps.nix { };
         in
         {
@@ -33,7 +41,7 @@
             src = ./.;
 
             nativeBuildInputs = [
-              pkgs.zig
+              zig
               pkgs.pkg-config
             ];
             buildInputs = [ pkgs.sqlite ];
@@ -66,23 +74,23 @@
         }
       );
 
-      apps = forAllSystems (system: {
-        default = {
-          type = "app";
-          program = "${self.packages.${system}.default}/bin/kelou";
-          meta.description = "Local Pomodoro timer for the terminal with a Waybar module";
-        };
-      });
+      apps = forAllSystems (
+        { system, ... }:
+        {
+          default = {
+            type = "app";
+            program = "${self.packages.${system}.default}/bin/kelou";
+            meta.description = "Local Pomodoro timer for the terminal with a Waybar module";
+          };
+        }
+      );
 
       devShells = forAllSystems (
-        system:
-        let
-          pkgs = nixpkgs.legacyPackages.${system};
-        in
+        { pkgs, zig, ... }:
         {
           default = pkgs.mkShell {
             packages = [
-              pkgs.zig
+              zig
               pkgs.sqlite
               pkgs.pkg-config
             ];
