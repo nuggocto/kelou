@@ -1,0 +1,117 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # Build on Ubuntu 22.04 for an older glibc baseline (2.35) so the binary
+    # runs on current Arch, Ubuntu, and other Linux distributions.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install SQLite
+        run: |
+          set -euo pipefail
+          dpkg -s libsqlite3-dev >/dev/null 2>&1 || (
+            sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+          )
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          use-tool-cache: true
+
+      - name: Verify tag matches build.zig.zon
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          zon_version="$(sed -n 's/^[[:space:]]*\.version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' build.zig.zon)"
+          if [ -z "$zon_version" ]; then
+            echo "error: could not read .version from build.zig.zon" >&2
+            exit 1
+          fi
+          if [ "$tag" != "v${zon_version}" ]; then
+            echo "error: tag '${tag}' does not match build.zig.zon version '${zon_version}'" >&2
+            exit 1
+          fi
+          echo "TAG=${tag}" >> "$GITHUB_ENV"
+          echo "VERSION=${zon_version}" >> "$GITHUB_ENV"
+
+      - name: Build release binary
+        run: |
+          set -euo pipefail
+          # Use -Dcpu=baseline so the binary runs on any x86_64 CPU, not only
+          # the runner's microarchitecture. Release builds strip debug info by default.
+          zig build -Doptimize=safe -Dcpu=baseline
+          zig-out/bin/kelou --version
+
+      - name: Package tarball and checksum
+        run: |
+          set -euo pipefail
+          pkg_dir="kelou-${VERSION}-x86_64-linux"
+          tarball="${pkg_dir}.tar.gz"
+          stage_dir="dist"
+
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir/$pkg_dir"
+          install -m 755 zig-out/bin/kelou "$stage_dir/$pkg_dir/kelou"
+          install -m 644 LICENSE README.md "$stage_dir/$pkg_dir/"
+
+          tar -C "$stage_dir" -czf "$stage_dir/$tarball" "$pkg_dir"
+          (
+            cd "$stage_dir"
+            sha256sum "$tarball" > "${tarball}.sha256"
+          )
+
+          echo "TARBALL=${stage_dir}/${tarball}" >> "$GITHUB_ENV"
+          echo "SHA256=${stage_dir}/${tarball}.sha256" >> "$GITHUB_ENV"
+
+      - name: Extract release notes
+        run: |
+          set -euo pipefail
+          notes_file="dist/release-notes.md"
+          awk -v header="## ${VERSION} - " '
+            index($0, header) == 1 {
+              in_section = 1
+              found = 1
+              next
+            }
+            in_section && /^## / {
+              exit
+            }
+            in_section {
+              if ($0 == "") {
+                if (started) blanks++
+              } else {
+                for (i = 0; i < blanks; i++) print ""
+                blanks = 0
+                started = 1
+                print
+              }
+            }
+            END {
+              if (!found || !started) exit 1
+            }
+          ' CHANGELOG.md > "$notes_file" || {
+            echo "error: CHANGELOG.md has no non-empty section for version ${VERSION}" >&2
+            exit 1
+          }
+          echo "NOTES_FILE=${notes_file}" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" \
+            --title "kelou ${VERSION}" \
+            --notes-file "$NOTES_FILE" \
+            "$TARBALL" \
+            "$SHA256"
