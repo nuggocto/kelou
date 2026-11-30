@@ -24,6 +24,8 @@ pub fn build(b: *std.Build) void {
         .name = "kelou",
         .root_module = exe_mod,
     });
+    // Enable PIE for ASLR and Arch packaging expectations.
+    exe.pie = true;
     b.installArtifact(exe);
 
     const run_cmd = b.addRunArtifact(exe);
