@@ -17,7 +17,7 @@ remaining on whichever workspace you're using.
 a heron beside a brass water bowl, a single drop hanging from its beak.
 The executable is `kelou`.
 
-**Type:** personal daily tool, Linux first. Current build: `0.0.25`.
+**Type:** personal daily tool, Linux first. Current build: `0.1.0`.
 
 **First build:** `0.0.1`. Start a timer, close the TUI, switch workspaces and
 watch the same timer count down beside the clock.
