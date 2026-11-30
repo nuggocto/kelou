@@ -22,6 +22,19 @@ and the release build on every pull request and push to `shrek`;
 `mise` is for local work only, and `mise.toml` and `build.zig.zon` must name
 the same Zig version.
 
+Pushing a `v*` tag triggers `.github/workflows/release.yml`, which checks that
+the tag matches `build.zig.zon`, builds a stripped PIE binary on Ubuntu 22.04
+with `-Doptimize=safe -Dcpu=baseline` (for a glibc 2.35 baseline and any x86_64
+CPU), packages `kelou-<version>-x86_64-linux.tar.gz` and its `.sha256`, and
+publishes the GitHub release using that version's `CHANGELOG.md` entry as notes.
+`packaging/aur/kelou-bin/` mirrors the `kelou-bin` AUR repository, which wraps
+that release tarball. For reproducible source builds, `flake.nix` pins
+`pkgs.zig_0_17` and builds offline from `nix/deps.nix` (generated with
+`zon2nix`); the build dereferences the `linkFarm` directory with `cp -rL` into
+`$TMPDIR` so Zig's relative paths from `--system` stay valid when running
+`uucode_generate`. See `docs/decisions/0004-release-binary-and-aur-bin.md` for
+the tradeoffs behind shipping a prebuilt binary and `kelou-bin`.
+
 ## Timer core
 
 `src/timer.zig`, `src/transition.zig`, and `src/bar.zig` hold the timer state

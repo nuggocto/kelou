@@ -5,7 +5,46 @@
 A local Pomodoro timer. Pick a task in the terminal, note where to start, and
 close the window. Waybar shows the task and time left on every workspace.
 
-## Try it
+## Install
+
+### Arch (AUR)
+
+```sh
+yay -S kelou-bin   # or: paru -S kelou-bin
+```
+
+Or without an AUR helper:
+
+```sh
+git clone https://aur.archlinux.org/kelou-bin.git && cd kelou-bin && makepkg -si
+```
+
+Installs `/usr/bin/kelou` and pulls in `sqlite`.
+
+### Release binary (x86_64 Linux)
+
+Needs system SQLite (`libsqlite3`) and glibc 2.35 or newer.
+
+```sh
+VERSION=0.1.0
+URL="https://github.com/nuggocto/kelou/releases/download/v${VERSION}/kelou-${VERSION}-x86_64-linux.tar.gz"
+curl -fsSLO "$URL"
+curl -fsSLO "${URL}.sha256"
+sha256sum -c "kelou-${VERSION}-x86_64-linux.tar.gz.sha256"
+tar -xzf "kelou-${VERSION}-x86_64-linux.tar.gz"
+install -Dm755 "kelou-${VERSION}-x86_64-linux/kelou" ~/.local/bin/kelou
+```
+
+### Nix
+
+With flakes enabled:
+
+```sh
+nix run github:nuggocto/kelou             # try it
+nix profile install github:nuggocto/kelou # install it
+```
+
+### From source
 
 ```sh
 # Arch (system Zig 0.17.1)
@@ -22,11 +61,19 @@ mise install && mise run install
 kelou
 ```
 
-- `~/.local/bin` must be on `PATH`.
+- `~/.local/bin` must be on `PATH` (for source and tarball installs).
 - The first build downloads its Zig dependencies.
 - To update, run `git pull` and repeat the install command.
-- To uninstall, remove `~/.local/bin/kelou` (and the database below for a clean
-  slate).
+
+### Uninstall
+
+- AUR: `yay -R kelou-bin` (or `sudo pacman -R kelou-bin`)
+- Nix: `nix profile remove kelou`
+- Source or release binary: remove `~/.local/bin/kelou`
+
+Delete the database below for a clean slate.
+
+## Usage
 
 ### Keys
 
@@ -39,7 +86,7 @@ Letters work in either case. Titles keep the case you type.
 | `a` | Add a task to Todo (becomes Current if none is set) |
 | `e` | Rename the selected task |
 | `d` | Mark the selected task done |
-| `x` | Delete the selected task (asks `y/n`; only `y` deletes) |
+| `x` | Delete the selected task (asks `y/n`; `y` or `Y` deletes) |
 | `n` | Open notes for the selected task (`a` add, `e` edit, `x` delete, `Esc`/`q` back) |
 | `h` | Open History (`j`/`k` move, `Enter` reopen into Todo, `Esc`/`q` back) |
 | `Space` | Start focus when idle, expired, or on a break; pause or resume focus |
@@ -79,11 +126,10 @@ Define the module in your Waybar config:
 `kelou open` focuses an existing `Kelou` window on Hyprland. Otherwise it runs
 `kelou` with `xdg-terminal-exec`, or falls back to `$TERMINAL -e`.
 
-Waybar needs `kelou` on its `PATH`. If Waybar runs as a systemd user service
-(such as under `uwsm`), `~/.local/bin` may not be on `PATH`; use
+Waybar needs `kelou` on its `PATH`. AUR and Nix installs put `kelou` on the
+default `PATH`. For source and tarball installs, if Waybar runs as a systemd
+user service (such as under `uwsm`), `~/.local/bin` may not be on `PATH`; use
 `/home/<user>/.local/bin/kelou` in `exec`, `on-click`, and `on-click-right`.
-
-On Omarchy, set `"on-click": "omarchy-launch-or-focus-tui kelou"` instead.
 
 Restart Waybar after saving the config (`killall waybar && waybar &`, or your
 session's reload command).
@@ -97,6 +143,22 @@ can swap the hex values for your theme's colour variables):
 #custom-kelou.break.running { color: #98c379; }
 #custom-kelou.paused        { color: #e5c07b; }
 #custom-kelou.expired       { color: #c678dd; font-weight: bold; }
+```
+
+#### Omarchy
+
+On Omarchy, use its launch-or-focus helper for `on-click`:
+
+```jsonc
+"custom/kelou": {
+  "exec": "kelou status --waybar --watch",
+  "return-type": "json",
+  "escape": true,
+  "max-length": 48,
+  "restart-interval": 5,
+  "on-click": "omarchy-launch-or-focus-tui kelou",
+  "on-click-right": "kelou toggle"
+}
 ```
 
 ### Other bars and scripts
