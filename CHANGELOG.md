@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.0 - 2026-11-30
+
+First Linux release: install Kelou from the AUR, a prebuilt binary, or Nix.
+
+- Prebuilt x86_64 Linux binary tarball and `.sha256` checksum on each GitHub
+  release (requires system SQLite and glibc 2.35 or newer).
+- Arch Linux package `kelou-bin` on the AUR (`yay -S kelou-bin`).
+- Nix flake for `x86_64-linux` and `aarch64-linux` (`nix run github:nuggocto/kelou`
+  or `nix profile install github:nuggocto/kelou`).
+- `kelou` now builds as a position-independent executable (PIE).
+- Updated README with install, uninstall, and native plus Omarchy Waybar
+  instructions.
+
 ## 0.0.25 - 2026-11-29
 
 Colour: the TUI now follows your terminal theme, with a progress bar for the
