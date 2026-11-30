@@ -64,9 +64,14 @@ kelou
 - `~/.local/bin` must be on `PATH` (for source and tarball installs).
 - The first build downloads its Zig dependencies.
 - To update, run `git pull` and repeat the install command.
-- To uninstall: `yay -R kelou-bin` (or `sudo pacman -R kelou-bin`) for the AUR,
-  `nix profile remove kelou` for Nix, or remove `~/.local/bin/kelou` for source
-  and tarball installs (and the database below for a clean slate).
+
+### Uninstall
+
+- AUR: `yay -R kelou-bin` (or `sudo pacman -R kelou-bin`)
+- Nix: `nix profile remove kelou`
+- Source or release binary: remove `~/.local/bin/kelou`
+
+Delete the database below for a clean slate.
 
 ## Usage
 
@@ -121,22 +126,6 @@ Define the module in your Waybar config:
 `kelou open` focuses an existing `Kelou` window on Hyprland. Otherwise it runs
 `kelou` with `xdg-terminal-exec`, or falls back to `$TERMINAL -e`.
 
-#### Omarchy
-
-On Omarchy, use its launch-or-focus helper for `on-click`:
-
-```jsonc
-"custom/kelou": {
-  "exec": "kelou status --waybar --watch",
-  "return-type": "json",
-  "escape": true,
-  "max-length": 48,
-  "restart-interval": 5,
-  "on-click": "omarchy-launch-or-focus-tui kelou",
-  "on-click-right": "kelou toggle"
-}
-```
-
 Waybar needs `kelou` on its `PATH`. AUR and Nix installs put `kelou` on the
 default `PATH`. For source and tarball installs, if Waybar runs as a systemd
 user service (such as under `uwsm`), `~/.local/bin` may not be on `PATH`; use
@@ -154,6 +143,22 @@ can swap the hex values for your theme's colour variables):
 #custom-kelou.break.running { color: #98c379; }
 #custom-kelou.paused        { color: #e5c07b; }
 #custom-kelou.expired       { color: #c678dd; font-weight: bold; }
+```
+
+#### Omarchy
+
+On Omarchy, use its launch-or-focus helper for `on-click`:
+
+```jsonc
+"custom/kelou": {
+  "exec": "kelou status --waybar --watch",
+  "return-type": "json",
+  "escape": true,
+  "max-length": 48,
+  "restart-interval": 5,
+  "on-click": "omarchy-launch-or-focus-tui kelou",
+  "on-click-right": "kelou toggle"
+}
 ```
 
 ### Other bars and scripts
