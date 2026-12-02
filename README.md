@@ -101,7 +101,9 @@ or `nano` on `$PATH`. Close the TUI anytime. A running timer keeps counting down
 across suspend and reboot. Kelou uses your terminal's colours and honours
 `NO_COLOR`.
 
-### Waybar
+### Bar
+
+#### Waybar (Hyprland)
 
 Add `"custom/kelou"` next to `"clock"` in `modules-center`:
 
@@ -135,8 +137,7 @@ Restart Waybar after saving the config (`killall waybar && waybar &`, or your
 session's reload command).
 
 Kelou sets CSS classes on the Waybar module (`focus`, `break`, `running`,
-`paused`, `expired`, `idle`). Example rules for `style.css` (on Omarchy, you
-can swap the hex values for your theme's colour variables):
+`paused`, `expired`, `idle`). Example rules for `style.css`:
 
 ```css
 #custom-kelou.focus.running { color: #e06c75; }
@@ -145,21 +146,25 @@ can swap the hex values for your theme's colour variables):
 #custom-kelou.expired       { color: #c678dd; font-weight: bold; }
 ```
 
-#### Omarchy
+#### Omarchy Shell (Omarchy 4.5+)
 
-On Omarchy, use its launch-or-focus helper for `on-click`:
+Add this entry to `bar.layout.center` after `omarchy.clock` in
+`~/.config/omarchy/shell.json`. Omarchy Shell applies changes on save. The
+module stays empty when no timer is running.
 
-```jsonc
-"custom/kelou": {
-  "exec": "kelou status --waybar --watch",
-  "return-type": "json",
-  "escape": true,
-  "max-length": 48,
-  "restart-interval": 5,
-  "on-click": "omarchy-launch-or-focus-tui kelou",
-  "on-click-right": "kelou toggle"
+```json
+{
+  "id": "kelou",
+  "type": "command",
+  "exec": "kelou status",
+  "interval": 1,
+  "onClick": "kelou open",
+  "onRightClick": "kelou toggle"
 }
 ```
+
+Omarchy Shell shows the time and task as plain text; the note tooltip and state
+colours are Waybar-only.
 
 ### Other bars and scripts
 
