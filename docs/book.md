@@ -178,7 +178,9 @@ Waybar module example:
 }
 ```
 
-On Omarchy, `"on-click"` can use `"omarchy-launch-or-focus-tui kelou"` instead.
+On Omarchy 4.5+, Omarchy Shell runs a command on an interval instead of reading
+a stream, so its bar module polls plain `kelou status` every second with
+`kelou open` and `kelou toggle` for clicks.
 
 ## TUI
 

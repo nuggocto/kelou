@@ -384,9 +384,10 @@ systemd user service (for example under `uwsm`), `~/.local/bin` may be missing
 from its environment, so use the full path `/home/<user>/.local/bin/kelou` in
 `exec`, `on-click`, and `on-click-right`.
 
-On Omarchy, you can use its launch-or-focus helper instead:
-`"on-click": "omarchy-launch-or-focus-tui kelou"`, matching Omarchy's
-[stock Waybar config](https://github.com/basecamp/omarchy/blob/master/config/waybar/config.jsonc).
+Omarchy 4.5 uses Omarchy Shell instead of Waybar. Its command modules run a
+command on an interval rather than reading a stream, so the example polls plain
+`kelou status` every second with `kelou open` and `kelou toggle` for clicks,
+and never reads the `--watch` stream.
 
 Ship the snippet as an example; the package should not overwrite anyone's bar
 layout. The TUI works on its own without Waybar, Hyprland, or Omarchy.
@@ -409,7 +410,7 @@ After notes land in `0.0.2`, try this on a Linux desktop:
 | --- | --- | --- |
 | 1. Timer across workspaces (`0.0.1`) | Zig 0.17.1 package, hand-written SQLite bindings, versioned schema, libvaxis TUI, Current task, editable focus/break durations, pause/resume and a Waybar watcher. | Close the TUI, restart the bar midway through focus, then reopen the TUI. Both agree on the task and deadline. |
 | 2. Daily workflow (`0.0.2`) | Todo, task notes, Done today, History and daily quotes. | A `0.0.1` database opens with its Current task and timer intact. Reopen yesterday's completed task with its notes intact. Midnight changes the quote and today's list without disturbing a running timer. |
-| 3. Linux release (`0.1.0`) | GitHub release with an x86_64 binary tarball and checksum, `PKGBUILD` for the AUR package `kelou-bin`, flake package, and both Waybar examples. | On Arch, install `kelou-bin` from the AUR, and install through Nix, following the README. Run the release binary from its tarball. On native Arch with Hyprland and on Omarchy, open the TUI from the bar and pause from another workspace. |
+| 3. Linux release (`0.1.0`) | GitHub release with an x86_64 binary tarball and checksum, `PKGBUILD` for the AUR package `kelou-bin`, flake package, and a Waybar example and an Omarchy Shell example. | On Arch, install `kelou-bin` from the AUR, and install through Nix, following the README. Run the release binary from its tarball. On native Arch with Hyprland and on Omarchy, open the TUI from the bar and pause from another workspace. |
 
 The first release is done when it can carry a real day's work without a
 second timer, a scratch file for the next step, or a terminal kept visible.
@@ -503,7 +504,7 @@ second timer, a scratch file for the next step, or a terminal kept visible.
   `PKGBUILD` and `.SRCINFO` back to this repo so it matches what is published,
   then check the flake builds from the tag.
 - **Omarchy:** check on a separate machine running Omarchy, using the README's
-  Omarchy Waybar example.
+  Omarchy Shell example.
 
 ## Landing page: `kelou-site`
 
