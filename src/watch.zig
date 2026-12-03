@@ -86,7 +86,7 @@ fn refresh(
 ) !void {
     const stat = platform.statDatabase(db_path) catch {
         state.closeDb();
-        try emitError(Platform, state, platform, "cannot access database");
+        try emitError(Platform, state, platform, waybar.access_error_reason);
         return;
     };
 
@@ -160,12 +160,12 @@ fn handleDbError(
         error.CantOpen => {
             state.closeDb();
             const stat = platform.statDatabase(db_path) catch {
-                try emitError(Platform, state, platform, "cannot access database");
+                try emitError(Platform, state, platform, waybar.access_error_reason);
                 return;
             };
             switch (stat) {
                 .missing => try emitIdle(Platform, state, platform),
-                .present => try emitError(Platform, state, platform, "cannot open database"),
+                .present => try emitError(Platform, state, platform, waybar.errorReason(err)),
             }
         },
         error.SchemaMissing => {
@@ -173,21 +173,9 @@ fn handleDbError(
             state.closeDb();
             try emitIdle(Platform, state, platform);
         },
-        error.SchemaTooOld => {
-            state.closeDb();
-            try emitError(Platform, state, platform, "open kelou to upgrade the database");
-        },
-        error.SchemaTooNew => {
-            state.closeDb();
-            try emitError(Platform, state, platform, "binary is out of date");
-        },
-        error.Corrupt, error.CorruptState => {
-            state.closeDb();
-            try emitError(Platform, state, platform, "database is damaged");
-        },
         else => {
             state.closeDb();
-            try emitError(Platform, state, platform, "database error");
+            try emitError(Platform, state, platform, waybar.errorReason(err));
         },
     }
 }

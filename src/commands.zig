@@ -31,19 +31,26 @@ pub fn status(
     stderr: *std.Io.Writer,
 ) u8 {
     const presence = checkDatabaseExists(io, db_path) catch |err| {
-        return failStatus(stdout, stderr, db_path, err, format);
+        return failStatus(stdout, stderr, db_path, err, waybar.access_error_reason, format);
     };
     if (presence == .missing) return 0;
 
     var db = Store.open(db_path, .read_only, open_options) catch |err| switch (err) {
         error.SchemaMissing => return 0,
-        else => return failStatus(stdout, stderr, db_path, err, format),
+        else => return failStatus(
+            stdout,
+            stderr,
+            db_path,
+            err,
+            waybar.errorReason(err),
+            format,
+        ),
     };
     defer db.close();
 
     var title_buf: [task.max_title_bytes]u8 = undefined;
     const loaded = db.load(&title_buf) catch |err| {
-        return failStatus(stdout, stderr, db_path, err, format);
+        return failStatus(stdout, stderr, db_path, err, waybar.errorReason(err), format);
     };
 
     const state = timer_mod.stateAt(loaded.snapshot.timer, now_ms);
@@ -64,7 +71,14 @@ pub fn status(
             var note_buf: [task.max_note_bytes]u8 = undefined;
             const latest_note: ?[]const u8 = if (loaded.snapshot.current) |cur_id|
                 db.latestNote(cur_id, &note_buf) catch |err| {
-                    return failStatus(stdout, stderr, db_path, err, format);
+                    return failStatus(
+                        stdout,
+                        stderr,
+                        db_path,
+                        err,
+                        waybar.errorReason(err),
+                        format,
+                    );
                 }
             else
                 null;
@@ -139,27 +153,16 @@ fn failStatus(
     stderr: *std.Io.Writer,
     db_path: []const u8,
     err: CommandError,
+    waybar_reason: []const u8,
     format: StatusFormat,
 ) u8 {
     if (format == .waybar) {
         var line_buf: [waybar.max_line_bytes]u8 = undefined;
-        const line = waybar.formatError(&line_buf, waybarErrorReason(err)) catch unreachable;
+        const line = waybar.formatError(&line_buf, waybar_reason) catch unreachable;
         writeBytes(stdout, line) catch {};
     }
     writeDbError(stderr, db_path, err);
     return 1;
-}
-
-fn waybarErrorReason(err: CommandError) []const u8 {
-    return switch (err) {
-        error.SchemaTooOld => "open kelou to upgrade the database",
-        error.SchemaTooNew => "binary is out of date",
-        error.Busy, error.ReadOnlyRollback => "database is busy",
-        error.Corrupt, error.CorruptState => "database is damaged",
-        error.CantOpen => "cannot open database",
-        error.AccessDenied => "cannot access database",
-        else => "database error",
-    };
 }
 
 fn writeDbError(stderr: *std.Io.Writer, db_path: []const u8, err: CommandError) void {
