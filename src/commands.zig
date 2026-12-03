@@ -5,10 +5,16 @@ const store = @import("store.zig");
 const task = @import("task.zig");
 const test_support = @import("test_support.zig");
 const timer_mod = @import("timer.zig");
+const waybar = @import("waybar.zig");
 
 const OpenOptions = store.OpenOptions;
 const Store = store.Store;
 const CommandError = store.Error || std.Io.Dir.AccessError;
+
+pub const StatusFormat = enum {
+    plain,
+    waybar,
+};
 
 const FilePresence = enum {
     present,
@@ -20,47 +26,57 @@ pub fn status(
     db_path: [:0]const u8,
     now_ms: i64,
     open_options: OpenOptions,
+    format: StatusFormat,
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
 ) u8 {
     const presence = checkDatabaseExists(io, db_path) catch |err| {
-        writeDbError(stderr, db_path, err);
-        return 1;
+        return failStatus(stdout, stderr, db_path, err, format);
     };
     if (presence == .missing) return 0;
 
     var db = Store.open(db_path, .read_only, open_options) catch |err| switch (err) {
         error.SchemaMissing => return 0,
-        else => {
-            writeDbError(stderr, db_path, err);
-            return 1;
-        },
+        else => return failStatus(stdout, stderr, db_path, err, format),
     };
     defer db.close();
 
     var title_buf: [task.max_title_bytes]u8 = undefined;
     const loaded = db.load(&title_buf) catch |err| {
-        writeDbError(stderr, db_path, err);
-        return 1;
+        return failStatus(stdout, stderr, db_path, err, format);
     };
 
     const state = timer_mod.stateAt(loaded.snapshot.timer, now_ms);
     const remaining_ms = timer_mod.remainingMs(loaded.snapshot.timer, now_ms);
+    const title = loaded.currentTitle(&title_buf);
     var bar_buf: [bar.max_text_len]u8 = undefined;
-    const display = bar.render(
-        &bar_buf,
-        state,
-        remaining_ms,
-        loaded.currentTitle(&title_buf),
-    );
+    const display = bar.render(&bar_buf, state, remaining_ms, title);
 
     if (display.text.len == 0) return 0;
 
-    writeLine(stdout, display.text) catch |err| {
-        stderr.print("kelou: failed to write output: {s}\n", .{@errorName(err)}) catch {};
-        stderr.flush() catch {};
-        return 1;
-    };
+    switch (format) {
+        .plain => {
+            writeLine(stdout, display.text) catch |err| {
+                return failOutput(stderr, err);
+            };
+        },
+        .waybar => {
+            var note_buf: [task.max_note_bytes]u8 = undefined;
+            const latest_note: ?[]const u8 = if (loaded.snapshot.current) |cur_id|
+                db.latestNote(cur_id, &note_buf) catch |err| {
+                    return failStatus(stdout, stderr, db_path, err, format);
+                }
+            else
+                null;
+            var tip_buf: [waybar.max_tooltip_bytes]u8 = undefined;
+            const tooltip = waybar.formatTooltip(&tip_buf, title, latest_note);
+            var line_buf: [waybar.max_line_bytes]u8 = undefined;
+            const line = waybar.formatLine(&line_buf, display, tooltip) catch unreachable;
+            writeBytes(stdout, line) catch |err| {
+                return failOutput(stderr, err);
+            };
+        },
+    }
     return 0;
 }
 
@@ -101,10 +117,49 @@ fn checkDatabaseExists(io: std.Io, db_path: []const u8) std.Io.Dir.AccessError!F
     return .present;
 }
 
+fn writeBytes(writer: *std.Io.Writer, bytes: []const u8) std.Io.Writer.Error!void {
+    try writer.writeAll(bytes);
+    try writer.flush();
+}
+
 fn writeLine(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
     try writer.writeAll(text);
     try writer.writeByte('\n');
     try writer.flush();
+}
+
+fn failOutput(stderr: *std.Io.Writer, err: std.Io.Writer.Error) u8 {
+    stderr.print("kelou: failed to write output: {s}\n", .{@errorName(err)}) catch {};
+    stderr.flush() catch {};
+    return 1;
+}
+
+fn failStatus(
+    stdout: *std.Io.Writer,
+    stderr: *std.Io.Writer,
+    db_path: []const u8,
+    err: CommandError,
+    format: StatusFormat,
+) u8 {
+    if (format == .waybar) {
+        var line_buf: [waybar.max_line_bytes]u8 = undefined;
+        const line = waybar.formatError(&line_buf, waybarErrorReason(err)) catch unreachable;
+        writeBytes(stdout, line) catch {};
+    }
+    writeDbError(stderr, db_path, err);
+    return 1;
+}
+
+fn waybarErrorReason(err: CommandError) []const u8 {
+    return switch (err) {
+        error.SchemaTooOld => "open kelou to upgrade the database",
+        error.SchemaTooNew => "binary is out of date",
+        error.Busy, error.ReadOnlyRollback => "database is busy",
+        error.Corrupt, error.CorruptState => "database is damaged",
+        error.CantOpen => "cannot open database",
+        error.AccessDenied => "cannot access database",
+        else => "database error",
+    };
 }
 
 fn writeDbError(stderr: *std.Io.Writer, db_path: []const u8, err: CommandError) void {
@@ -143,7 +198,10 @@ test "status and toggle on missing or empty file exit 0 silently and create noth
     var out = std.Io.Writer.fixed(&ob);
     var err = std.Io.Writer.fixed(&eb);
 
-    try std.testing.expectEqual(@as(u8, 0), status(std.testing.io, path, now_ms, .{}, &out, &err));
+    try std.testing.expectEqual(
+        @as(u8, 0),
+        status(std.testing.io, path, now_ms, .{}, .plain, &out, &err),
+    );
     try std.testing.expectEqual(
         @as(u8, 0),
         toggle(std.testing.io, path, clock.Clock.fixed(&now_ms), .{}, &err),
@@ -155,7 +213,10 @@ test "status and toggle on missing or empty file exit 0 silently and create noth
     // Empty unmigrated file (user_version 0) is also treated as idle.
     const empty = try tmp.dir.createFile(std.testing.io, "kelou.db", .{});
     empty.close(std.testing.io);
-    try std.testing.expectEqual(@as(u8, 0), status(std.testing.io, path, now_ms, .{}, &out, &err));
+    try std.testing.expectEqual(
+        @as(u8, 0),
+        status(std.testing.io, path, now_ms, .{}, .plain, &out, &err),
+    );
     try std.testing.expectEqual(
         @as(u8, 0),
         toggle(std.testing.io, path, clock.Clock.fixed(&now_ms), .{}, &err),
@@ -188,7 +249,7 @@ test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, 
         var err = std.Io.Writer.fixed(&eb);
         try std.testing.expectEqual(
             @as(u8, 0),
-            status(std.testing.io, path, now_ms, .{}, &out, &err),
+            status(std.testing.io, path, now_ms, .{}, .plain, &out, &err),
         );
         try std.testing.expectEqualStrings("18:42 · Fix nav\n", out.buffered());
         try std.testing.expectEqual(
@@ -198,7 +259,7 @@ test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, 
         out = std.Io.Writer.fixed(&ob);
         try std.testing.expectEqual(
             @as(u8, 0),
-            status(std.testing.io, path, now_ms + 60_000, .{}, &out, &err),
+            status(std.testing.io, path, now_ms + 60_000, .{}, .plain, &out, &err),
         );
         try std.testing.expectEqualStrings("Paused · 18:42 · Fix nav\n", out.buffered());
         const resume_ms = now_ms + 60_000;
@@ -210,7 +271,7 @@ test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, 
         out = std.Io.Writer.fixed(&ob);
         try std.testing.expectEqual(
             @as(u8, 0),
-            status(std.testing.io, path, exp_ms, .{}, &out, &err),
+            status(std.testing.io, path, exp_ms, .{}, .plain, &out, &err),
         );
         try std.testing.expectEqualStrings("Time's up · Fix nav\n", out.buffered());
         try std.testing.expectEqual(
@@ -245,7 +306,22 @@ test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, 
     var out = std.Io.Writer.fixed(&ob);
     var err = std.Io.Writer.fixed(&eb);
     const want_new = "kelou: this kelou is older than the database; update kelou\n";
-    try std.testing.expectEqual(@as(u8, 1), status(std.testing.io, path, now_ms, .{}, &out, &err));
+    try std.testing.expectEqual(
+        @as(u8, 1),
+        status(std.testing.io, path, now_ms, .{}, .plain, &out, &err),
+    );
+    try std.testing.expectEqualStrings(want_new, err.buffered());
+    out = std.Io.Writer.fixed(&ob);
+    err = std.Io.Writer.fixed(&eb);
+    try std.testing.expectEqual(
+        @as(u8, 1),
+        status(std.testing.io, path, now_ms, .{}, .waybar, &out, &err),
+    );
+    try std.testing.expectEqualStrings(
+        "{\"text\":\"Kelou: binary is out of date\"," ++
+            "\"tooltip\":\"binary is out of date\",\"class\":[\"error\"]}\n",
+        out.buffered(),
+    );
     try std.testing.expectEqualStrings(want_new, err.buffered());
     err = std.Io.Writer.fixed(&eb);
     try std.testing.expectEqual(

@@ -62,7 +62,7 @@ test "status and toggle before a database exists exit 0 silently and create noth
     const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
     defer allocator.free(data_home);
 
-    for ([_][]const []const u8{ &.{"status"}, &.{"toggle"} }) |args| {
+    for ([_][]const []const u8{ &.{"status"}, &.{ "status", "--waybar" }, &.{"toggle"} }) |args| {
         const res = try runKelou(allocator, data_home, args);
         defer allocator.free(res.stdout);
         defer allocator.free(res.stderr);
@@ -71,6 +71,69 @@ test "status and toggle before a database exists exit 0 silently and create noth
         try std.testing.expectEqualStrings("", res.stderr);
     }
     try std.testing.expectEqual(@as(usize, 0), try test_support.countDirEntries(tmp.dir));
+}
+
+test "status --waybar prints nothing when idle and one JSON line when running" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(data_home);
+
+    try tmp.dir.createDir(std.testing.io, "kelou", .default_dir);
+    var path_buf: [kelou.paths.max_path_bytes]u8 = undefined;
+    const db_path = try kelou.paths.databasePath(&path_buf, .{ .xdg_data_home = data_home });
+
+    const now_ms = kelou.clock.nowMs(std.testing.io);
+    const clk = kelou.clock.Clock.fixed(&now_ms);
+    {
+        var db = try Store.open(db_path, .create, .{ .clock = clk });
+        defer db.close();
+        const task_id = try db.addTask("Focus task", clk);
+        _ = try db.addNote(task_id, now_ms, "Check Tab on an empty list.", clk);
+    }
+
+    // Idle with an existing task and note still prints nothing.
+    {
+        const res = try runKelou(allocator, data_home, &.{ "status", "--waybar" });
+        defer allocator.free(res.stdout);
+        defer allocator.free(res.stderr);
+        try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, res.term);
+        try std.testing.expectEqualStrings("", res.stdout);
+        try std.testing.expectEqualStrings("", res.stderr);
+    }
+
+    {
+        var db = try Store.open(db_path, .read_write, .{ .clock = clk });
+        defer db.close();
+        _ = try db.apply(.start_focus, clk);
+    }
+
+    const res = try runKelou(allocator, data_home, &.{ "status", "--waybar" });
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, res.term);
+    try std.testing.expectEqualStrings("", res.stderr);
+    try std.testing.expect(res.stdout.len > 0 and res.stdout[res.stdout.len - 1] == '\n');
+    const body = res.stdout[0 .. res.stdout.len - 1];
+    try std.testing.expectEqual(@as(?usize, null), std.mem.indexOfScalar(u8, body, '\n'));
+
+    const Payload = struct {
+        text: []const u8,
+        tooltip: []const u8,
+        class: []const []const u8,
+    };
+    const parsed = try std.json.parseFromSlice(Payload, allocator, body, .{});
+    defer parsed.deinit();
+    try std.testing.expect(std.mem.endsWith(u8, parsed.value.text, " · Focus task"));
+    try std.testing.expectEqualStrings(
+        "Focus task\nCheck Tab on an empty list.",
+        parsed.value.tooltip,
+    );
+    try std.testing.expectEqualDeep(
+        @as([]const []const u8, &.{ "focus", "running" }),
+        parsed.value.class,
+    );
 }
 
 test "watcher emits idle, picks up running task, and exits 0 when pipe closes" {

@@ -114,13 +114,18 @@ and `kelou status` never show quotes.
 | --- | --- |
 | `kelou` | Open the TUI to manage tasks, notes, durations and the timer. |
 | `kelou status` | Print the current task and timer once, for a shell or another bar. |
+| `kelou status --waybar` | Print one line of Waybar JSON once, with the note tooltip, or nothing when idle. |
 | `kelou status --waybar --watch` | Stream one line of Waybar JSON whenever the displayed state changes. |
 | `kelou toggle` | Pause or resume the active interval. Do nothing when idle or expired. |
 | `kelou open` | Focus the open Kelou window on Hyprland, or open Kelou in the default terminal. |
 
 `kelou status` prints the same text as the Waybar `text` field followed by a
-newline, and prints nothing when idle. It exits 0, or 1 with a message on
-stderr when it can't read the database. `kelou toggle` exits 0 when it
+newline, and prints nothing when idle. `kelou status --waybar` prints one
+Waybar JSON line (including the latest note in `tooltip`), or nothing when idle
+or before the database exists; on a database error it prints the `Kelou: <reason>`
+error JSON line on stdout along with the error message on stderr and exits 1.
+Both one-shot forms exit 0 on success or 1 with a message on stderr when they
+can't read the database. `kelou toggle` exits 0 when it
 changes the timer and also when it has nothing to do: idle, expired, or no
 database yet. It exits 1 with a message if the database stays busy past the
 timeout or has a schema it doesn't support. The watcher never exits because
@@ -313,7 +318,7 @@ checks that inside its transaction.
 - Only the user finishes a task or starts the next interval. Reaching the
   deadline changes what the views display; it does not change the task or
   start a break.
-- Both forms of `kelou status` are read-only. Before the first TUI launch,
+- All forms of `kelou status` are read-only. Before the first TUI launch,
   they show idle without creating a database. The watcher can then pick up
   the first session without a Waybar restart. A bar click that changes state
   runs a separate command, `kelou toggle`, which never creates the database
@@ -385,9 +390,11 @@ from its environment, so use the full path `/home/<user>/.local/bin/kelou` in
 `exec`, `on-click`, and `on-click-right`.
 
 Omarchy 4.5 uses Omarchy Shell instead of Waybar. Its command modules run a
-command on an interval rather than reading a stream, so the example polls plain
-`kelou status` every second with `kelou open` and `kelou toggle` for clicks,
-and never reads the `--watch` stream.
+command on an interval rather than reading a stream, so the example polls
+`kelou status --waybar` every second with `kelou open` and `kelou toggle` for
+clicks, and never reads the `--watch` stream. One-shot `--waybar` prints one
+JSON line per run and prints nothing when idle, because Omarchy Shell shows raw
+JSON when given an empty `text`.
 
 Ship the snippet as an example; the package should not overwrite anyone's bar
 layout. The TUI works on its own without Waybar, Hyprland, or Omarchy.

@@ -156,19 +156,21 @@ module stays empty when no timer is running.
 {
   "id": "kelou",
   "type": "command",
-  "exec": "kelou status",
+  "exec": "kelou status --waybar",
   "interval": 1,
   "onClick": "kelou open",
   "onRightClick": "kelou toggle"
 }
 ```
 
-Omarchy Shell shows the time and task as plain text; the note tooltip and state
+Omarchy Shell shows the time and task, with the latest note on hover; the state
 colours are Waybar-only.
 
 ### Other bars and scripts
 
 - `kelou status` prints the timer and task once, or nothing when idle.
+- `kelou status --waybar` prints one Waybar JSON line with the note tooltip, or
+  nothing when idle.
 - `kelou toggle` pauses or resumes the active interval, and does nothing when
   idle or expired.
 

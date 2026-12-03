@@ -61,7 +61,8 @@ pub fn main(init: std.process.Init) !u8 {
     return switch (command) {
         .tui => try runTui(init.io, allocator, init.environ_map, env),
         .version => printVersion(&out_w, &err_w.interface),
-        .status => runStatus(init.io, env, &out_w.interface, &err_w.interface),
+        .status => runStatus(init.io, env, .plain, &out_w.interface, &err_w.interface),
+        .status_waybar => runStatus(init.io, env, .waybar, &out_w.interface, &err_w.interface),
         .toggle => runToggle(init.io, env, &err_w.interface),
         .open => open.run(init.io, allocator, init.environ_map, &err_w.interface),
         .status_watch => runWatch(init.io, env, &err_w.interface),
@@ -85,12 +86,13 @@ fn runTui(
 fn runStatus(
     io: std.Io,
     env: paths.Env,
+    format: commands.StatusFormat,
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
 ) u8 {
     var db_buf: [paths.max_path_bytes]u8 = undefined;
     const db_path = paths.databasePath(&db_buf, env) catch |err| return failPath(io, err);
-    return commands.status(io, db_path, clock.nowMs(io), .{}, stdout, stderr);
+    return commands.status(io, db_path, clock.nowMs(io), .{}, format, stdout, stderr);
 }
 
 fn runToggle(io: std.Io, env: paths.Env, stderr: *std.Io.Writer) u8 {

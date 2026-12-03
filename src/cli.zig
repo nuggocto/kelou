@@ -4,6 +4,7 @@ pub const Command = union(enum) {
     tui,
     version,
     status,
+    status_waybar,
     status_watch,
     toggle,
     open,
@@ -21,7 +22,7 @@ pub const usage =
     \\Usage:
     \\  kelou
     \\  kelou --version
-    \\  kelou status [--waybar --watch]
+    \\  kelou status [--waybar [--watch]]
     \\  kelou toggle
     \\  kelou open
     \\
@@ -50,6 +51,7 @@ pub fn parse(args: []const []const u8) ParseError!Command {
 
     if (std.mem.eql(u8, head, "status")) {
         if (args.len == 1) return .status;
+        if (args.len == 2 and std.mem.eql(u8, args[1], "--waybar")) return .status_waybar;
         if (args.len == 3 and isWatchFlags(args[1], args[2])) return .status_watch;
         return error.InvalidArguments;
     }
@@ -78,7 +80,7 @@ test "parse handles every valid command and rejects unknown or extra args" {
         .{ .args = &.{"bogus"}, .want = error.UnknownCommand },
         .{ .args = &.{""}, .want = error.UnknownCommand },
         .{ .args = &.{"--help"}, .want = error.UnknownCommand },
-        .{ .args = &.{ "status", "--waybar" }, .want = error.InvalidArguments },
+        .{ .args = &.{ "status", "--waybar" }, .want = .status_waybar },
         .{ .args = &.{ "status", "--watch" }, .want = error.InvalidArguments },
         .{ .args = &.{ "status", "--waybar", "--waybar" }, .want = error.InvalidArguments },
         .{ .args = &.{ "status", "--waybar", "--bogus" }, .want = error.InvalidArguments },
