@@ -1,9 +1,12 @@
 const std = @import("std");
 const bar = @import("bar.zig");
+const store = @import("store.zig");
 const task = @import("task.zig");
 
 const error_prefix = "Kelou: ";
 const error_classes = [_][]const u8{"error"};
+
+pub const access_error_reason = "cannot access database";
 
 /// Fixed JSON overhead: keys, punctuation, newline, and the longest class list
 /// (`["focus","running"]` / `["focus","expired"]`).
@@ -64,6 +67,18 @@ pub fn formatLine(
     std.json.Stringify.value(payload, .{}, &writer) catch return error.BufferTooSmall;
     writer.writeByte('\n') catch return error.BufferTooSmall;
     return writer.buffered();
+}
+
+/// Maps a store error to the short reason shown in Waybar `["error"]` payloads.
+pub fn errorReason(err: store.Error) []const u8 {
+    return switch (err) {
+        error.SchemaTooOld => "open kelou to upgrade the database",
+        error.SchemaTooNew => "binary is out of date",
+        error.Busy, error.ReadOnlyRollback => "database is busy",
+        error.Corrupt, error.CorruptState => "database is damaged",
+        error.CantOpen => "cannot open database",
+        else => "database error",
+    };
 }
 
 /// Serializes the Waybar error payload: text `Kelou: <reason>`, tooltip with

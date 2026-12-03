@@ -126,6 +126,11 @@ relative. Only the TUI (`kelou`) creates the directory and database file.
   by a newline. Prints nothing and exits `0` when idle or before the database
   exists. Exits `1` with one error line on stderr if the database cannot be
   read, is damaged, or has an unsupported schema version.
+- `kelou status --waybar`: one-shot Waybar JSON mode. Prints one JSON line
+  (including the Current task's latest note in `tooltip`) and exits `0`, or
+  prints nothing when idle or before the database exists. On a database error
+  it writes the `Kelou: <reason>` error JSON line to stdout along with the
+  stderr message and exits `1`.
 - `kelou toggle`: pauses a running interval or resumes a paused one inside
   `BEGIN IMMEDIATE`. Does nothing and exits `0` when idle, expired, or before
   the database exists. Exits `1` with one error line on stderr on busy timeout,
@@ -179,7 +184,7 @@ Waybar module example:
 ```
 
 On Omarchy 4.5+, Omarchy Shell runs a command on an interval instead of reading
-a stream, so its bar module polls plain `kelou status` every second with
+a stream, so its bar module polls `kelou status --waybar` every second with
 `kelou open` and `kelou toggle` for clicks.
 
 ## TUI

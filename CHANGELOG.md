@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `kelou status --waybar` now prints a single Waybar JSON line (with the latest
+  note in the tooltip) and exits, printing nothing when idle, so polling bars
+  like Omarchy Shell can show hover tooltips.
+
 ## 0.1.0 - 2026-11-30
 
 First Linux release: install Kelou from the AUR, a prebuilt binary, or Nix.
