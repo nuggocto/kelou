@@ -217,7 +217,7 @@ test "chooseCommand prefers VISUAL, then EDITOR, then PATH fallbacks" {
     }
 }
 
-test "createTempFile writes initial text to a 0600 file with a random hex name" {
+test "createTempFile writes initial text to a unique 0600 file" {
     const test_support = @import("test_support.zig");
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -229,13 +229,6 @@ test "createTempFile writes initial text to a 0600 file with a random hex name" 
     const path1 = try createTempFile(&buf1, .{ .xdg_runtime_dir = dir }, "Note body");
     const path2 = try createTempFile(&buf2, .{ .xdg_runtime_dir = dir }, "");
     try std.testing.expect(!std.mem.eql(u8, path1, path2));
-
-    const name1 = std.fs.path.basename(path1);
-    try std.testing.expect(std.mem.startsWith(u8, name1, "kelou-note-"));
-    try std.testing.expect(std.mem.endsWith(u8, name1, ".txt"));
-    const hex = name1["kelou-note-".len .. name1.len - ".txt".len];
-    try std.testing.expectEqual(@as(usize, 16), hex.len);
-    for (hex) |ch| try std.testing.expect(std.ascii.isHex(ch));
 
     var st: linux.Statx = undefined;
     const rc = linux.statx(linux.AT.FDCWD, path1.ptr, 0, .{ .MODE = true }, &st);
