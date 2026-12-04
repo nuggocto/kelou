@@ -59,7 +59,7 @@ pub fn main(init: std.process.Init) !u8 {
     const env = pathsEnv(init.environ_map);
 
     return switch (command) {
-        .tui => try runTui(init.io, allocator, init.environ_map, env),
+        .tui => runTui(init.io, allocator, init.environ_map, env, &err_w.interface),
         .version => printVersion(&out_w, &err_w.interface),
         .status => runStatus(init.io, env, .plain, &out_w.interface, &err_w.interface),
         .status_waybar => runStatus(init.io, env, .waybar, &out_w.interface, &err_w.interface),
@@ -74,13 +74,34 @@ fn runTui(
     allocator: std.mem.Allocator,
     environ_map: *std.process.Environ.Map,
     env: paths.Env,
-) !u8 {
+    stderr: *std.Io.Writer,
+) u8 {
     var dir_buf: [paths.max_path_bytes]u8 = undefined;
     var db_buf: [paths.max_path_bytes]u8 = undefined;
     const dir_path = paths.dataDir(&dir_buf, env) catch |err| return failPath(io, err);
     const db_path = paths.databasePath(&db_buf, env) catch |err| return failPath(io, err);
-    try tui.run(io, allocator, environ_map, dir_path, db_path);
+    tui.run(io, allocator, environ_map, dir_path, db_path) catch |err| {
+        writeTuiError(stderr, db_path, err);
+        return 1;
+    };
     return 0;
+}
+
+fn writeTuiError(stderr: *std.Io.Writer, db_path: []const u8, err: anyerror) void {
+    if (isStoreError(err)) {
+        const store_err: store.Error = @errorCast(err);
+        commands.writeDbError(stderr, db_path, store_err);
+        return;
+    }
+    stderr.print("kelou: cannot start: {s}\n", .{@errorName(err)}) catch {};
+    stderr.flush() catch {};
+}
+
+fn isStoreError(err: anyerror) bool {
+    inline for (@typeInfo(store.Error).error_set.error_names.?) |name| {
+        if (err == @field(store.Error, name)) return true;
+    }
+    return false;
 }
 
 fn runStatus(
@@ -150,6 +171,23 @@ fn writeStderr(io: std.Io, message: []const u8) void {
     var writer: std.Io.File.Writer = .initStreaming(.stderr(), io, &buf);
     writer.interface.writeAll(message) catch return;
     writer.interface.flush() catch {};
+}
+
+test "writeTuiError routes store errors to writeDbError and others to cannot start" {
+    const Case = struct { anyerror, []const u8 };
+    const cases = [_]Case{
+        .{ error.SchemaTooNew, "kelou: this kelou is older than the database; update kelou\n" },
+        .{ error.Busy, "kelou: the database is busy; try again\n" },
+        .{ error.CorruptState, "kelou: the database at /tmp/kelou.db is damaged\n" },
+        .{ error.CantOpen, "kelou: cannot read the database at /tmp/kelou.db: CantOpen\n" },
+        .{ error.AccessDenied, "kelou: cannot start: AccessDenied\n" },
+    };
+    var buf: [256]u8 = undefined;
+    for (cases) |c| {
+        var writer = std.Io.Writer.fixed(&buf);
+        writeTuiError(&writer, "/tmp/kelou.db", c[0]);
+        try std.testing.expectEqualStrings(c[1], writer.buffered());
+    }
 }
 
 test {

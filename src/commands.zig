@@ -165,7 +165,7 @@ fn failStatus(
     return 1;
 }
 
-fn writeDbError(stderr: *std.Io.Writer, db_path: []const u8, err: CommandError) void {
+pub fn writeDbError(stderr: *std.Io.Writer, db_path: []const u8, err: CommandError) void {
     const write_res = switch (err) {
         error.SchemaTooOld => stderr.writeAll(
             "kelou: open kelou to upgrade the database\n",
