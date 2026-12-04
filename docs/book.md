@@ -62,7 +62,7 @@ spring-forward and 25-hour fall-back DST days land on the real midnight.
 
 ## Storage
 
-`src/sqlite.zig` holds hand-written `extern "c"` declarations for the 17
+`src/sqlite.zig` holds hand-written `extern "c"` declarations for the 15
 SQLite functions Kelou calls, linked against the system `libsqlite3`. Keeping
 the declarations in one file avoids fetching `translate-c` for offline Arch and
 Nix builds, and the adapter tests call every declared function to catch ABI

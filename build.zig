@@ -77,6 +77,7 @@ fn createRootModule(
         .target = target,
         .optimize = optimize,
         .strip = strip,
+        .unwind_tables = if (strip) .none else null,
         .link_libc = true,
         .imports = &.{
             .{ .name = "vaxis", .module = vaxis_dep.module("vaxis") },

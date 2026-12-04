@@ -25,8 +25,6 @@ pub const ReadResult = union(enum) {
     invalid: task.TextError,
 };
 
-var temp_seq: std.atomic.Value(u64) = .init(0);
-
 /// Checks `$PATH` for fallback terminal editors.
 pub fn lookupFallbacks(io: std.Io, path_env: ?[]const u8) Lookups {
     return .{
@@ -71,15 +69,16 @@ pub fn createTempFile(
     initial: []const u8,
 ) ![:0]const u8 {
     const dir = tempDir(env);
-    const pid = linux.getpid();
 
     var attempt: usize = 0;
     while (attempt < 32) : (attempt += 1) {
-        const seq = temp_seq.fetchAdd(1, .monotonic);
+        var rand_bytes: [8]u8 = undefined;
+        try fillRandom(&rand_bytes);
+        const hex = std.fmt.bytesToHex(rand_bytes, .lower);
         const slice = std.fmt.bufPrint(
             path_buf[0 .. path_buf.len - 1],
-            "{s}/kelou-note-{d}-{d}.txt",
-            .{ dir, pid, seq },
+            "{s}/kelou-note-{s}.txt",
+            .{ dir, hex },
         ) catch return error.PathTooLong;
         path_buf[slice.len] = 0;
         const path: [:0]const u8 = path_buf[0..slice.len :0];
@@ -166,6 +165,21 @@ pub fn readEditedFile(
     return .{ .ok = valid };
 }
 
+fn fillRandom(buf: []u8) !void {
+    var filled: usize = 0;
+    while (filled < buf.len) {
+        const rc = linux.getrandom(buf[filled..].ptr, buf.len - filled, 0);
+        switch (linux.errno(rc)) {
+            .SUCCESS => {
+                if (rc == 0) return error.CreateTempFailed;
+                filled += rc;
+            },
+            .INTR => continue,
+            else => return error.CreateTempFailed,
+        }
+    }
+}
+
 fn writeAll(fd: std.posix.fd_t, bytes: []const u8) !void {
     var written: usize = 0;
     while (written < bytes.len) {
@@ -201,4 +215,34 @@ test "chooseCommand prefers VISUAL, then EDITOR, then PATH fallbacks" {
     for (cases) |c| {
         try std.testing.expectEqualDeep(c[2], chooseCommand(c[0], c[1]));
     }
+}
+
+test "createTempFile writes initial text to a 0600 file with a random hex name" {
+    const test_support = @import("test_support.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try test_support.tempDirAbsPath(std.testing.allocator, &tmp);
+    defer std.testing.allocator.free(dir);
+
+    var buf1: [std.fs.max_path_bytes]u8 = undefined;
+    var buf2: [std.fs.max_path_bytes]u8 = undefined;
+    const path1 = try createTempFile(&buf1, .{ .xdg_runtime_dir = dir }, "Note body");
+    const path2 = try createTempFile(&buf2, .{ .xdg_runtime_dir = dir }, "");
+    try std.testing.expect(!std.mem.eql(u8, path1, path2));
+
+    const name1 = std.fs.path.basename(path1);
+    try std.testing.expect(std.mem.startsWith(u8, name1, "kelou-note-"));
+    try std.testing.expect(std.mem.endsWith(u8, name1, ".txt"));
+    const hex = name1["kelou-note-".len .. name1.len - ".txt".len];
+    try std.testing.expectEqual(@as(usize, 16), hex.len);
+    for (hex) |ch| try std.testing.expect(std.ascii.isHex(ch));
+
+    var st: linux.Statx = undefined;
+    const rc = linux.statx(linux.AT.FDCWD, path1.ptr, 0, .{ .MODE = true }, &st);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(rc));
+    try std.testing.expectEqual(@as(u16, 0o600), st.mode & 0o777);
+
+    var read_buf: [max_read_bytes]u8 = undefined;
+    const res = try readEditedFile(std.testing.io, path1, &read_buf);
+    try std.testing.expectEqualStrings("Note body", res.ok);
 }

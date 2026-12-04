@@ -65,7 +65,6 @@ pub const TaskRow = struct {
 
 pub const NoteRow = struct {
     id: NoteId,
-    task_id: TaskId,
     body: []u8,
     created_at_ms: i64,
     updated_at_ms: i64,
@@ -258,9 +257,9 @@ const sql_delete_note =
     "DELETE FROM notes WHERE id = ?1 AND updated_at_ms = ?2 RETURNING id;";
 
 const sql_list_notes =
-    \\SELECT id, task_id, body, created_at_ms, updated_at_ms
+    \\SELECT id, body, created_at_ms, updated_at_ms
     \\FROM (
-    \\    SELECT id, task_id, body, created_at_ms, updated_at_ms
+    \\    SELECT id, body, created_at_ms, updated_at_ms
     \\    FROM notes
     \\    WHERE task_id = ?1
     \\    ORDER BY created_at_ms DESC, id DESC
@@ -681,17 +680,16 @@ pub const Store = struct {
         }
 
         while (list.items.len < max_rows and try stmt.step() == .row) {
-            const raw_body = stmt.columnText(2) orelse return error.CorruptState;
+            const raw_body = stmt.columnText(1) orelse return error.CorruptState;
             _ = task.validateNoteBody(raw_body) catch return error.CorruptState;
             const body_copy = try allocator.dupe(u8, raw_body);
             errdefer allocator.free(body_copy);
 
             try list.append(allocator, .{
                 .id = @fromBackingInt(@intCast(stmt.columnInt64(0))),
-                .task_id = @fromBackingInt(@intCast(stmt.columnInt64(1))),
                 .body = body_copy,
-                .created_at_ms = stmt.columnInt64(3),
-                .updated_at_ms = stmt.columnInt64(4),
+                .created_at_ms = stmt.columnInt64(2),
+                .updated_at_ms = stmt.columnInt64(3),
             });
         }
 
