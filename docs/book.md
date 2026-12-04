@@ -252,10 +252,12 @@ and re-enters raw mode and the alt screen on exit. Because `vx.resetState`
 disables mode 2048 (`in_band_resize`) after `libvaxis` uninstalled its
 `SIGWINCH` handler, the TUI re-enables detected terminal features and mode 2048
 when returning from the editor so subsequent resizes keep arriving. Empty edits
-cancel; edits over 4 KiB, invalid bytes, or a database replacement while the
-editor was open keep the previous note, leave the temp file intact, and display
-its path on the message line. The Waybar watcher also loads the Current task's
-latest note and appends it after a newline in the JSON `tooltip`.
+cancel, and unchanged edits return without writing so viewing an older note does
+not bump its `updated_at_ms`; edits over 4 KiB, invalid bytes, or a database
+replacement while the editor was open keep the previous note, leave the temp
+file intact, and display its path on the message line. The Waybar watcher also
+loads the Current task's latest note and appends it after a newline in the JSON
+`tooltip`.
 
 Because `libvaxis`'s event loop owns terminal reads, the TUI spawns one helper
 thread that polls an `eventfd` with a 250 ms timeout and posts `.tick` and

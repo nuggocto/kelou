@@ -1239,6 +1239,12 @@ fn runNoteEditor(
             app.setDynamicMessage("Note has invalid text; kept your text in {s}", .{temp_path});
         },
         .ok => |body| {
+            // Skip writing unchanged edits so viewing a note does not bump updated_at_ms.
+            if (action == .edit and std.mem.eql(u8, body, initial)) {
+                std.Io.Dir.cwd().deleteFile(io, temp_path) catch {};
+                app.setStaticMessage(null);
+                return;
+            }
             if (app.hasDatabaseChanged()) {
                 app.reopenDatabase();
                 app.setDynamicMessage(
