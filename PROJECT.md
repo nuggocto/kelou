@@ -67,8 +67,9 @@ whitespace. Kelou rejects empty titles, ASCII control bytes (`< 0x20`, `0x7f`),
 and Unicode line or paragraph separators (`U+2028`, `U+2029`). The TUI edits
 titles in place and refuses anything invalid or longer than 256 bytes. Adding
 or renaming a task refuses a title that matches an unfinished task
-case-insensitively; finished titles can be reused, and reopening from History
-stays allowed.
+case-insensitively (ASCII, Latin-1, Latin Extended-A, Greek, and Cyrillic
+letters; accents still count); finished titles can be reused, and reopening from
+History stays allowed.
 
 Notes belong to a task. Add, edit or delete individual notes; show the latest
 one beneath Current and the latest 100 in the task view, with a notice when

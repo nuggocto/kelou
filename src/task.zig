@@ -52,6 +52,40 @@ fn isDisallowedTitleCodepoint(cp: u21) bool {
     return cp < 0x20 or cp == 0x7f or cp == 0x2028 or cp == 0x2029;
 }
 
+/// Compares two titles case-insensitively without allocating.
+/// Falls back to byte equality on invalid UTF-8 so a damaged database row cannot crash.
+pub fn titlesEqualFold(a: []const u8, b: []const u8) bool {
+    const view_a = std.unicode.Utf8View.init(a) catch return std.mem.eql(u8, a, b);
+    const view_b = std.unicode.Utf8View.init(b) catch return std.mem.eql(u8, a, b);
+    var it_a = view_a.iterator();
+    var it_b = view_b.iterator();
+    while (true) {
+        const cp_a = it_a.nextCodepoint();
+        const cp_b = it_b.nextCodepoint();
+        if (cp_a == null and cp_b == null) return true;
+        if (cp_a == null or cp_b == null) return false;
+        if (foldCodepoint(cp_a.?) != foldCodepoint(cp_b.?)) return false;
+    }
+}
+
+// Covers the common Latin, Greek, and Cyrillic one-to-one case folds without a
+// full Unicode CaseFolding table.
+fn foldCodepoint(cp: u21) u21 {
+    return switch (cp) {
+        'A'...'Z' => cp + 0x20,
+        0x00C0...0x00D6, 0x00D8...0x00DE => cp + 0x20,
+        0x0100...0x012F, 0x0132...0x0137, 0x014A...0x0177 => cp | 1,
+        0x0139...0x0148, 0x0179...0x017E => if (cp & 1 == 1) cp + 1 else cp,
+        0x0178 => 0x00FF,
+        0x017F => 's',
+        0x0391...0x03A1, 0x03A3...0x03A9 => cp + 0x20,
+        0x03C2 => 0x03C3,
+        0x0400...0x040F => cp + 0x50,
+        0x0410...0x042F => cp + 0x20,
+        else => cp,
+    };
+}
+
 test "validateTitle covers bounds, whitespace, UTF-8, and control characters" {
     const exact_256: [max_title_bytes]u8 = @splat('a');
     const too_long_257: [max_title_bytes + 1]u8 = @splat('a');
@@ -113,5 +147,37 @@ test "validateNoteBody covers bounds, newlines, tabs, UTF-8, and control bytes" 
         } else |want_err| {
             try std.testing.expectError(want_err, validateNoteBody(c[0]));
         }
+    }
+}
+
+test "titlesEqualFold folds ASCII, Latin, Greek, and Cyrillic while keeping accents distinct" {
+    const equal_pairs = [_][2][]const u8{
+        .{ "Écrire", "ÉCRIRE" },
+        .{ "Écrire", "écrire" },
+        .{ "Привет", "ПРИВЕТ" },
+        .{ "Ёлка", "ёлка" },
+        .{ "ΣΟΦΙΑ", "σοφια" },
+        .{ "ΟΣ", "ος" },
+        .{ "Łódź", "ŁÓDŹ" },
+        .{ "ŸES", "ÿes" },
+        .{ "ſ", "S" },
+        .{ "abc", "ABC" },
+        .{ "\xffabc", "\xffabc" },
+    };
+    for (equal_pairs) |pair| {
+        try std.testing.expect(titlesEqualFold(pair[0], pair[1]));
+        try std.testing.expect(titlesEqualFold(pair[1], pair[0]));
+    }
+
+    const unequal_pairs = [_][2][]const u8{
+        .{ "e", "é" },
+        .{ "ß", "ss" },
+        .{ "abc", "abcd" },
+        .{ "×", "÷" },
+        .{ "\xffa", "\xffA" },
+    };
+    for (unequal_pairs) |pair| {
+        try std.testing.expect(!titlesEqualFold(pair[0], pair[1]));
+        try std.testing.expect(!titlesEqualFold(pair[1], pair[0]));
     }
 }

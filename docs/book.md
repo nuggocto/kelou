@@ -100,13 +100,16 @@ rechecks `PRAGMA user_version` immediately after taking the write lock (while
 schema migration uses `Transaction.beginMigration`), so an older binary cannot
 write to a database upgraded by a newer release. Adding a task runs in one
 atomic `addTask` transaction that makes it Current only when Current is empty.
-Because SQLite reuses `INTEGER PRIMARY KEY` values after deletes, `renameTask`,
-`applyToTask` (for switch, mark done, and delete), and `reopenTask` check the
-expected `created_at_ms` (returning `error.TaskChanged`; mark done and reopen
-also require the expected completion state), and `editNote` and `deleteNote`
-check the expected `updated_at_ms` (returning `error.NoteChanged`) so a reused
-ID or concurrent edit in another window cannot silently overwrite or delete the
-wrong row.
+Adding and renaming refuse duplicate unfinished titles by comparing unfinished
+rows in Zig with `task.titlesEqualFold` (ASCII, Latin-1, Latin Extended-A,
+Greek, and Cyrillic case folds; accents stay distinct) instead of SQLite's
+ASCII-only `COLLATE NOCASE`. Because SQLite reuses `INTEGER PRIMARY KEY` values
+after deletes, `renameTask`, `applyToTask` (for switch, mark done, and delete),
+and `reopenTask` check the expected `created_at_ms` (returning
+`error.TaskChanged`; mark done and reopen also require the expected completion
+state), and `editNote` and `deleteNote` check the expected `updated_at_ms`
+(returning `error.NoteChanged`) so a reused ID or concurrent edit in another
+window cannot silently overwrite or delete the wrong row.
 
 `Store.load` writes the Current task title into the caller's buffer and returns
 a value-safe `Loaded` struct holding only `title_len`, avoiding dangling slices
