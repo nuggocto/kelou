@@ -89,7 +89,8 @@ fn runTui(
 
 fn writeTuiError(stderr: *std.Io.Writer, db_path: []const u8, err: anyerror) void {
     if (isStoreError(err)) {
-        commands.writeDbError(stderr, db_path, err);
+        const store_err: store.Error = @errorCast(err);
+        commands.writeDbError(stderr, db_path, store_err);
         return;
     }
     stderr.print("kelou: cannot start: {s}\n", .{@errorName(err)}) catch {};
