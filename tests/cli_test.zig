@@ -467,3 +467,77 @@ test "kelou open passes absolute executable path to xdg-terminal-exec" {
     defer allocator.free(log);
     try std.testing.expectEqualStrings(expected, log);
 }
+
+test "TUI leaves a note unchanged when the editor makes no edits" {
+    const linux = std.os.linux;
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(data_home);
+
+    try tmp.dir.createDir(std.testing.io, "kelou", .default_dir);
+    var path_buf: [kelou.paths.max_path_bytes]u8 = undefined;
+    const db_path = try kelou.paths.databasePath(&path_buf, .{ .xdg_data_home = data_home });
+
+    const t_a: i64 = 1_700_000_000_000;
+    const t_b: i64 = 1_700_000_060_000;
+    const clk_a = kelou.clock.Clock.fixed(&t_a);
+    const clk_b = kelou.clock.Clock.fixed(&t_b);
+    var task_id: kelou.transition.TaskId = undefined;
+    var note_a_id: kelou.store.NoteId = undefined;
+    var note_b_id: kelou.store.NoteId = undefined;
+    {
+        var db = try Store.open(db_path, .create, .{ .clock = clk_a });
+        defer db.close();
+        task_id = try db.addTask("Note-Order", clk_a);
+        note_a_id = try db.addNote(task_id, t_a, "Old-note-A", clk_a);
+        note_b_id = try db.addNote(task_id, t_a, "Newer-note-B", clk_b);
+    }
+
+    {
+        var pty = try PtyChild.spawn(allocator, data_home, "true");
+        defer pty.deinit();
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+
+        try waitForPtyText(allocator, pty.master_fd, &out, "Note-Order", 2_000);
+
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "n");
+        try waitForPtyText(allocator, pty.master_fd, &out, "Old-note-A", 2_000);
+
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "e");
+        // runNoteEditor restores the window title and refreshes the notes view on exit.
+        try waitForPtyText(allocator, pty.master_fd, &out, "\x1b]2;Kelou\x1b\\", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "Old-note-A", 2_000);
+
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "q");
+        try waitForPtyText(allocator, pty.master_fd, &out, "Last", 2_000);
+
+        try writeAllFd(pty.master_fd, "Q");
+        const st = try waitChildExit(pty.pid, 2_000);
+        pty.pid = 0;
+        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+    }
+
+    // Only the `kelou` data directory should remain; no temp note file left behind.
+    try std.testing.expectEqual(@as(usize, 1), try test_support.countDirEntries(tmp.dir));
+
+    var db = try Store.open(db_path, .read_only, .{});
+    defer db.close();
+
+    const notes = try db.listNotes(allocator, task_id, 10);
+    defer kelou.store.freeNoteRows(allocator, notes);
+    try std.testing.expectEqual(@as(usize, 2), notes.len);
+    try std.testing.expectEqual(note_a_id, notes[0].id);
+    try std.testing.expectEqual(t_a, notes[0].updated_at_ms);
+    try std.testing.expectEqual(note_b_id, notes[1].id);
+    try std.testing.expectEqual(t_b, notes[1].updated_at_ms);
+
+    var nbuf: [kelou.task.max_note_bytes]u8 = undefined;
+    const latest = try db.latestNote(task_id, &nbuf);
+    try std.testing.expectEqualStrings("Newer-note-B", latest.?);
+}
