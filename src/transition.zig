@@ -23,6 +23,13 @@ pub const Action = union(enum) {
     start_break,
     stop,
     delete_task: TaskId,
+
+    pub fn targetTask(self: Action) ?TaskId {
+        return switch (self) {
+            .switch_task, .mark_done, .delete_task => |id| id,
+            .toggle, .space, .start_focus, .start_break, .stop => null,
+        };
+    }
 };
 
 /// Resolves Space into a core timer action: starts focus when idle, expired,
