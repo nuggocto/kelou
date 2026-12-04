@@ -28,7 +28,6 @@ extern "c" fn sqlite3_prepare_v2(
     pz_tail: ?*?[*]const u8,
 ) c_int;
 extern "c" fn sqlite3_step(stmt: *SqliteStmt) c_int;
-extern "c" fn sqlite3_reset(stmt: *SqliteStmt) c_int;
 extern "c" fn sqlite3_finalize(stmt: *SqliteStmt) c_int;
 extern "c" fn sqlite3_bind_int64(stmt: *SqliteStmt, index: c_int, value: i64) c_int;
 // Destructor is passed as isize because SQLITE_TRANSIENT is ((void(*)(void*))-1),
@@ -52,7 +51,6 @@ extern "c" fn sqlite3_exec(
     arg: ?*anyopaque,
     errmsg: ?*?[*:0]u8,
 ) c_int;
-extern "c" fn sqlite3_errmsg(db: *SqliteDb) [*:0]const u8;
 extern "c" fn sqlite3_busy_timeout(db: *SqliteDb, ms: c_int) c_int;
 
 // Result codes from sqlite3.h.
@@ -161,12 +159,6 @@ pub const Db = struct {
 
         return .{ .handle = stmt.? };
     }
-
-    /// Returns the most recent SQLite error message for this connection.
-    /// The slice is owned by SQLite and invalidated by the next API call on `self`.
-    pub fn errorMessage(self: *Db) []const u8 {
-        return std.mem.span(sqlite3_errmsg(self.handle));
-    }
 };
 
 pub const Statement = struct {
@@ -175,11 +167,6 @@ pub const Statement = struct {
     pub fn finalize(self: *Statement) void {
         _ = sqlite3_finalize(self.handle);
         self.* = undefined;
-    }
-
-    pub fn reset(self: *Statement) Error!void {
-        const rc = sqlite3_reset(self.handle);
-        if (rc != sqlite_ok) return mapError(rc);
     }
 
     pub fn bindInt64(self: *Statement, index: c_int, value: i64) Error!void {
@@ -234,7 +221,7 @@ pub const Statement = struct {
     }
 
     /// Returns a text column slice, or `null` when the column is SQL NULL.
-    /// The slice is valid only until the next `step`, `reset`, or `finalize`;
+    /// The slice is valid only until the next `step` or `finalize`;
     /// callers must copy it if they need it past that point.
     pub fn columnText(self: *Statement, col: c_int) ?[]const u8 {
         std.debug.assert(col >= 0);
@@ -270,14 +257,12 @@ test "mapError distinguishes extended ReadOnlyRollback and primary codes" {
     try std.testing.expectEqual(Error.Corrupt, mapError(sqlite_notadb));
     try std.testing.expectEqual(Error.SqliteFailed, mapError(1));
 
-    // Exercise the three externs not called directly by store.zig (ADR 0001).
+    // Exercise libVersion (not called by store.zig) along with open, step, and exec (ADR 0001).
     try std.testing.expect(std.mem.startsWith(u8, libVersion(), "3."));
     var db = try Db.open(":memory:", .create);
     defer db.close();
     var stmt = try db.prepare("SELECT 1;");
     defer stmt.finalize();
     try std.testing.expectEqual(StepResult.row, try stmt.step());
-    try stmt.reset();
     try std.testing.expectError(error.SqliteFailed, db.exec("NOT SQL;"));
-    try std.testing.expect(db.errorMessage().len > 0);
 }

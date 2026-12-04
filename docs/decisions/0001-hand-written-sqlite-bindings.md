@@ -8,9 +8,8 @@ Kelou stores everything in system SQLite. Zig 0.17.1 removed `@cImport`, so
 generated bindings now come from the official `translate-c` package, fetched
 as a build dependency.
 
-Kelou needs about 15 SQLite functions: open, close, prepare, step, reset,
-finalize, a few binds and column reads, `exec`, `errmsg` and
-`busy_timeout`.
+Kelou needs about 15 SQLite functions: open, close, prepare, step,
+finalize, a few binds and column reads, `exec` and `busy_timeout`.
 
 ## Decision
 
