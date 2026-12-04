@@ -210,11 +210,10 @@ const sql_insert_task =
     "INSERT INTO tasks (title, created_at_ms) VALUES (?1, ?2) RETURNING id;";
 const sql_select_task_completed = "SELECT completed_at_ms FROM tasks WHERE id = ?1;";
 const sql_task_identity = "SELECT 1 FROM tasks WHERE id = ?1 AND created_at_ms = ?2;";
-const sql_has_unfinished_title =
-    "SELECT 1 FROM tasks WHERE completed_at_ms IS NULL AND title = ?1 COLLATE NOCASE LIMIT 1;";
-const sql_has_other_unfinished_title =
-    "SELECT 1 FROM tasks " ++
-    "WHERE completed_at_ms IS NULL AND id != ?2 AND title = ?1 COLLATE NOCASE LIMIT 1;";
+const sql_unfinished_titles =
+    "SELECT title FROM tasks WHERE completed_at_ms IS NULL;";
+const sql_other_unfinished_titles =
+    "SELECT title FROM tasks WHERE completed_at_ms IS NULL AND id != ?1;";
 const sql_rename_task =
     "UPDATE tasks SET title = ?1 " ++
     "WHERE id = ?2 AND created_at_ms = ?3 AND title = ?4 RETURNING id;";
@@ -999,14 +998,16 @@ fn ensureTaskIdentity(db: *sqlite.Db, task_id: TaskId, expected_created_at_ms: i
 
 fn ensureTitleUnique(db: *sqlite.Db, title: []const u8, exclude_id: ?TaskId) Error!void {
     var stmt = try db.prepare(if (exclude_id != null)
-        sql_has_other_unfinished_title
+        sql_other_unfinished_titles
     else
-        sql_has_unfinished_title);
+        sql_unfinished_titles);
     defer stmt.finalize();
 
-    try stmt.bindText(1, title);
-    if (exclude_id) |id| try stmt.bindInt64(2, @backingInt(id));
-    if (try stmt.step() == .row) return error.DuplicateTitle;
+    if (exclude_id) |id| try stmt.bindInt64(1, @backingInt(id));
+    while (try stmt.step() == .row) {
+        const existing = stmt.columnText(0) orelse return error.CorruptState;
+        if (task.titlesEqualFold(existing, title)) return error.DuplicateTitle;
+    }
 }
 
 fn ensureTaskUnfinished(db: *sqlite.Db, task_id: TaskId) Error!void {
@@ -1557,4 +1558,43 @@ test "duplicate unfinished titles are refused on add and rename, finished titles
     _ = try s.apply(.{ .mark_done = first }, clock.Clock.fixed(&t2));
     _ = try s.addTask("Write docs", clock.Clock.fixed(&t2));
     try s.reopenTask(first, t0);
+}
+
+test "duplicate unfinished titles fold case beyond ASCII while keeping accents distinct" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "unicode_dupes.db");
+    defer std.testing.allocator.free(path);
+
+    const t0: i64 = 1_700_000_000_000;
+    const t1 = t0 + 1_000;
+    const t2 = t1 + 1_000;
+    var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&t0) });
+    defer s.close();
+
+    const ecrire = try s.addTask("Écrire", clock.Clock.fixed(&t0));
+    try std.testing.expectError(
+        error.DuplicateTitle,
+        s.addTask("ÉCRIRE", clock.Clock.fixed(&t1)),
+    );
+    try std.testing.expectError(
+        error.DuplicateTitle,
+        s.addTask("écrire", clock.Clock.fixed(&t1)),
+    );
+
+    // Accents still distinguish titles.
+    _ = try s.addTask("Ecrire", clock.Clock.fixed(&t1));
+
+    const other = try s.addTask("Autre", clock.Clock.fixed(&t1));
+    try std.testing.expectError(
+        error.DuplicateTitle,
+        s.renameTask(other, t1, "Autre", "écrire"),
+    );
+
+    // Renaming the task itself to another case is allowed.
+    try s.renameTask(ecrire, t0, "Écrire", "ÉCRIRE");
+
+    // Once finished, the title can be added again.
+    _ = try s.applyToTask(.{ .mark_done = ecrire }, t0, clock.Clock.fixed(&t2));
+    _ = try s.addTask("ÉCRIRE", clock.Clock.fixed(&t2));
 }
