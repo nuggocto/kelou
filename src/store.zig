@@ -220,9 +220,11 @@ const sql_rename_task =
     "UPDATE tasks SET title = ?1 " ++
     "WHERE id = ?2 AND created_at_ms = ?3 AND title = ?4 RETURNING id;";
 const sql_mark_task_done =
-    "UPDATE tasks SET completed_at_ms = ?1 WHERE id = ?2 RETURNING id;";
+    "UPDATE tasks SET completed_at_ms = ?1 " ++
+    "WHERE id = ?2 AND completed_at_ms IS NULL RETURNING id;";
 const sql_reopen_task =
-    "UPDATE tasks SET completed_at_ms = NULL WHERE id = ?1 RETURNING id;";
+    "UPDATE tasks SET completed_at_ms = NULL " ++
+    "WHERE id = ?1 AND created_at_ms = ?2 AND completed_at_ms IS NOT NULL RETURNING id;";
 const sql_delete_task = "DELETE FROM tasks WHERE id = ?1;";
 const sql_update_durations =
     "UPDATE state SET focus_minutes = ?1, rest_minutes = ?2 WHERE id = 1;";
@@ -371,15 +373,17 @@ pub const Store = struct {
         return self.applyInTx(action, null, time_source);
     }
 
-    /// Deletes a task only if its `created_at_ms` still matches, preventing a
-    /// stale confirmation from deleting a different row that reused the ID.
-    pub fn deleteTask(
+    /// Runs a task-targeted transition only if the target task's `created_at_ms`
+    /// still matches, preventing a stale view from acting on a different row that
+    /// reused the ID.
+    pub fn applyToTask(
         self: *Store,
-        task_id: TaskId,
+        action: transition.Action,
         expected_created_at_ms: i64,
         time_source: clock.Clock,
     ) Error!transition.Outcome {
-        return self.applyInTx(.{ .delete_task = task_id }, expected_created_at_ms, time_source);
+        std.debug.assert(action.targetTask() != null);
+        return self.applyInTx(action, expected_created_at_ms, time_source);
     }
 
     fn applyInTx(
@@ -392,7 +396,7 @@ pub const Store = struct {
         defer tx.rollbackUnlessCommitted();
 
         if (expected_created_at_ms) |created_ms| {
-            try ensureTaskIdentity(&self.db, action.delete_task, created_ms);
+            try ensureTaskIdentity(&self.db, action.targetTask().?, created_ms);
         }
 
         var title_buf: [task.max_title_bytes]u8 = undefined;
@@ -507,8 +511,13 @@ pub const Store = struct {
         try tx.commit();
     }
 
-    /// Clears `completed_at_ms` so the task returns to Todo.
-    pub fn reopenTask(self: *Store, task_id: TaskId) Error!void {
+    /// Clears `completed_at_ms` so the task returns to Todo only if its
+    /// `created_at_ms` still matches and it is currently completed.
+    pub fn reopenTask(
+        self: *Store,
+        task_id: TaskId,
+        expected_created_at_ms: i64,
+    ) Error!void {
         var tx = try Transaction.begin(&self.db);
         defer tx.rollbackUnlessCommitted();
 
@@ -517,9 +526,10 @@ pub const Store = struct {
             defer stmt.finalize();
 
             try stmt.bindInt64(1, @backingInt(task_id));
+            try stmt.bindInt64(2, expected_created_at_ms);
             switch (try stmt.step()) {
                 .row => {},
-                .done => return error.TaskNotFound,
+                .done => return error.TaskChanged,
             }
         }
 
@@ -1027,7 +1037,7 @@ fn markTaskDoneRow(db: *sqlite.Db, task_id: TaskId, completed_at_ms: i64) Error!
 
     try stmt.bindInt64(1, completed_at_ms);
     try stmt.bindInt64(2, @backingInt(task_id));
-    if (try stmt.step() != .row) return error.TaskNotFound;
+    if (try stmt.step() != .row) return error.TaskChanged;
 }
 
 fn deleteTaskRow(db: *sqlite.Db, task_id: TaskId) sqlite.Error!void {
@@ -1168,8 +1178,8 @@ test "round trip, mark_done, reopenTask, todo order, and read_only rejection" {
     }
 
     // reopenTask moves it back into Todo and rejects unknown ids.
-    try w.reopenTask(cur_id);
-    try std.testing.expectError(error.TaskNotFound, w.reopenTask(@fromBackingInt(999)));
+    try w.reopenTask(cur_id, t2);
+    try std.testing.expectError(error.TaskChanged, w.reopenTask(@fromBackingInt(999), t2));
     {
         const done = try r.listCompletedBetween(std.testing.allocator, t0, t3 + 1, 10);
         defer freeTaskRows(std.testing.allocator, done);
@@ -1376,7 +1386,7 @@ test "task and note timestamp checks guard against reused IDs and concurrent edi
 
     const old_id = try s.addTask("Original", clock.Clock.fixed(&t0));
     _ = try s.addNote(old_id, t0, "Original note", clock.Clock.fixed(&t0));
-    _ = try s.deleteTask(old_id, t0, clock.Clock.fixed(&t0));
+    _ = try s.applyToTask(.{ .delete_task = old_id }, t0, clock.Clock.fixed(&t0));
 
     // SQLite reuses the deleted row's ID when inserting the replacement task.
     const new_id = try s.addTask("Replacement", clock.Clock.fixed(&t1));
@@ -1390,7 +1400,19 @@ test "task and note timestamp checks guard against reused IDs and concurrent edi
     );
     try std.testing.expectError(
         error.TaskChanged,
-        s.deleteTask(old_id, t0, clock.Clock.fixed(&t2)),
+        s.applyToTask(.{ .switch_task = old_id }, t0, clock.Clock.fixed(&t2)),
+    );
+    try std.testing.expectError(
+        error.TaskChanged,
+        s.applyToTask(.{ .mark_done = old_id }, t0, clock.Clock.fixed(&t2)),
+    );
+    try std.testing.expectError(
+        error.TaskChanged,
+        s.applyToTask(.{ .delete_task = old_id }, t0, clock.Clock.fixed(&t2)),
+    );
+    try std.testing.expectError(
+        error.TaskChanged,
+        s.reopenTask(old_id, t0),
     );
     try std.testing.expectError(
         error.TaskChanged,
@@ -1422,6 +1444,27 @@ test "task and note timestamp checks guard against reused IDs and concurrent edi
         "Edited by other window",
         (try s.latestNote(new_id, &nbuf)).?,
     );
+
+    // Stale switch_task against a non-current task is refused without changing Current.
+    // Double mark_done on a non-current task must not overwrite completed_at_ms,
+    // and reopenTask rejects a stale created_at_ms against a completed task.
+    const todo_id = try s.addTask("Todo task", clock.Clock.fixed(&t1));
+    try std.testing.expectError(
+        error.TaskChanged,
+        s.applyToTask(.{ .switch_task = todo_id }, t0, clock.Clock.fixed(&t2)),
+    );
+    try std.testing.expectEqual(@as(?TaskId, new_id), (try s.load(&buf)).snapshot.current);
+    _ = try s.applyToTask(.{ .mark_done = todo_id }, t1, clock.Clock.fixed(&t1));
+    try std.testing.expectError(
+        error.TaskChanged,
+        s.applyToTask(.{ .mark_done = todo_id }, t1, clock.Clock.fixed(&t2)),
+    );
+    try std.testing.expectError(error.TaskChanged, s.reopenTask(todo_id, t0));
+    const done = try s.listCompletedBetween(std.testing.allocator, t0, t2 + 1, 10);
+    defer freeTaskRows(std.testing.allocator, done);
+    try std.testing.expectEqual(@as(usize, 1), done.len);
+    try std.testing.expectEqual(todo_id, done[0].id);
+    try std.testing.expectEqual(@as(?i64, t1), done[0].completed_at_ms);
 }
 
 test "writes recheck schema version after acquiring BEGIN IMMEDIATE" {
@@ -1515,5 +1558,5 @@ test "duplicate unfinished titles are refused on add and rename, finished titles
     // Once finished, the title can be added again, and History reopen stays allowed.
     _ = try s.apply(.{ .mark_done = first }, clock.Clock.fixed(&t2));
     _ = try s.addTask("Write docs", clock.Clock.fixed(&t2));
-    try s.reopenTask(first);
+    try s.reopenTask(first, t0);
 }

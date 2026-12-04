@@ -639,6 +639,24 @@ const AppState = struct {
         self.applyOutcome(outcome);
     }
 
+    fn applyTaskAction(
+        self: *AppState,
+        action: transition.Action,
+        expected_created_at_ms: i64,
+    ) void {
+        const db = self.requireDb() orelse return;
+        const outcome = db.applyToTask(
+            action,
+            expected_created_at_ms,
+            clock.Clock.system(&self.io),
+        ) catch |err| {
+            if (err == error.TaskChanged) self.reloadOrReport();
+            self.setStaticMessage(storeErrorMessage(err));
+            return;
+        };
+        self.applyOutcome(outcome);
+    }
+
     fn handleKey(self: *AppState, key: vaxis.Key, win_height: u16) !KeyResult {
         if (key.matches('c', .{ .ctrl = true })) return .quit;
 
@@ -668,7 +686,9 @@ const AppState = struct {
             .move_up => self.moveSelection(-1),
             .select_current => {
                 const sel = self.selected() orelse return .none;
-                if (!sel.is_current) self.applyAction(.{ .switch_task = sel.id });
+                if (!sel.is_current) {
+                    self.applyTaskAction(.{ .switch_task = sel.id }, sel.created_at_ms);
+                }
             },
             .new_task => {
                 self.title_input.clearRetainingCapacity();
@@ -690,7 +710,7 @@ const AppState = struct {
             },
             .mark_done => {
                 const sel = self.requireSelected() orelse return .none;
-                self.applyAction(.{ .mark_done = sel.id });
+                self.applyTaskAction(.{ .mark_done = sel.id }, sel.created_at_ms);
             },
             .delete_task => {
                 const sel = self.requireSelected() orelse return .none;
@@ -740,17 +760,7 @@ const AppState = struct {
 
         if (isConfirmYes(key)) {
             if (target) |t| {
-                const db = self.requireDb() orelse return .none;
-                const outcome = db.deleteTask(
-                    t.id,
-                    t.created_at_ms,
-                    clock.Clock.system(&self.io),
-                ) catch |err| {
-                    if (err == error.TaskChanged) self.reloadOrReport();
-                    self.setStaticMessage(storeErrorMessage(err));
-                    return .none;
-                };
-                self.applyOutcome(outcome);
+                self.applyTaskAction(.{ .delete_task = t.id }, t.created_at_ms);
             }
         }
         return .none;
@@ -865,7 +875,8 @@ const AppState = struct {
                 if (self.history_rows.len == 0) return .none;
                 const db = self.requireDb() orelse return .none;
                 const target = self.history_rows[self.history_index];
-                db.reopenTask(target.id) catch |err| {
+                db.reopenTask(target.id, target.created_at_ms) catch |err| {
+                    if (err == error.TaskChanged) self.reloadOrReport();
                     self.setStaticMessage(storeErrorMessage(err));
                     return .none;
                 };
