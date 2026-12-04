@@ -251,17 +251,17 @@ The notes view (`n`) fetches the latest 100 notes by `(created_at_ms, id)` and
 displays them oldest first, showing `Showing the latest 100 notes` when older
 notes exist. Adding or editing a note writes to a `0600` temp file in
 `$XDG_RUNTIME_DIR` (or `/tmp`), suspends `libvaxis` and restores cooked mode,
-runs `$VISUAL` (then `$EDITOR`, then `vi`) through `sh -c '$EDITOR_CMD "$1"'`,
-and re-enters raw mode and the alt screen on exit. Because `vx.resetState`
-disables mode 2048 (`in_band_resize`) after `libvaxis` uninstalled its
-`SIGWINCH` handler, the TUI re-enables detected terminal features and mode 2048
-when returning from the editor so subsequent resizes keep arriving. Empty edits
-cancel, and unchanged edits return without writing so viewing an older note does
-not bump its `updated_at_ms`; edits over 4 KiB, invalid bytes, or a database
-replacement while the editor was open keep the previous note, leave the temp
-file intact, and display its path on the message line. The Waybar watcher also
-loads the Current task's latest note and appends it after a newline in the JSON
-`tooltip`.
+runs `$VISUAL` (then `$EDITOR`, then the first of `nvim`, `vim`, `vi`, or `nano`
+on `$PATH`) through `sh -c '$EDITOR_CMD "$1"'`, and re-enters raw mode and the
+alt screen on exit. Because `vx.resetState` disables mode 2048 (`in_band_resize`)
+after `libvaxis` uninstalled its `SIGWINCH` handler, the TUI re-enables detected
+terminal features and mode 2048 when returning from the editor so subsequent
+resizes keep arriving. Empty edits cancel, and unchanged edits return without
+writing so viewing an older note does not bump its `updated_at_ms`; edits over
+4 KiB, invalid bytes, or a database replacement while the editor was open keep
+the previous note, leave the temp file intact, and display its path on the
+message line. The Waybar watcher also loads the Current task's latest note and
+appends it after a newline in the JSON `tooltip`.
 
 Because `libvaxis`'s event loop owns terminal reads, the TUI spawns one helper
 thread that polls an `eventfd` with a 250 ms timeout and posts `.tick` and
