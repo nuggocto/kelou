@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.2 - 2026-12-04
+
+Safer note viewing, clearer startup errors, and Unicode case-insensitive
+duplicate detection.
+
+- Opening a note in the editor and closing it without changes no longer marks it
+  as edited or moves it ahead of newer notes.
+- When Kelou cannot start (for example on a damaged database or one from a newer
+  version of Kelou), it prints a readable explanation and exits `1` instead of a
+  raw error name.
+- Switching tasks, marking a task done, deleting it, or reopening from History
+  now refuses to act if another window changed or deleted the task, shows a
+  message, and reloads the list. Marking a task done twice no longer overwrites
+  its completion time.
+- Duplicate unfinished titles are refused case-insensitively for accented Latin,
+  Greek, and Cyrillic letters too (for example `Écrire` and `écrire`); accents
+  still count.
+- Temporary note files now use random names, and the stripped release binary is
+  about 28 KB smaller.
+
 ## 0.1.1 - 2026-12-03
 
 Omarchy Shell support: the bar shows your latest note on hover.
