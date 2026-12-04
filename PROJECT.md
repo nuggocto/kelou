@@ -505,8 +505,9 @@ second timer, a scratch file for the next step, or a terminal kept visible.
   installs the release binary, checks its sha256, sets `provides=(kelou)` and
   `conflicts=(kelou)`, depends on `sqlite`, lists `xdg-terminal-exec` as
   optional for `kelou open`, and sets `license=('Apache-2.0')`.
-- **Release order:** merge the release PR, tag `vX.Y.Z`, wait for the release
-  workflow to publish the binary, update `pkgver` and the sha256 in
+- **Release order:** bump the `VERSION=` download example in `README.md` as
+  part of the release PR, merge the release PR, tag `vX.Y.Z`, wait for the
+  release workflow to publish the binary, update `pkgver` and the sha256 in
   `packaging/aur/kelou-bin/`, push it to the AUR, commit and push the updated
   `PKGBUILD` and `.SRCINFO` back to this repo so it matches what is published,
   then check the flake builds from the tag.
