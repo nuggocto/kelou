@@ -194,9 +194,13 @@ Running `kelou` opens the terminal interface built on `libvaxis` (`src/tui.zig`,
 the data directory (`$XDG_DATA_HOME/kelou` or `~/.local/share/kelou`) and the
 SQLite database. It creates the `kelou` directory with mode `0700` (and tightens
 any existing group/other bits on startup without touching parent directories) so
-the directory gates access to `kelou.db`. After entering the alternate screen,
-it sets the terminal window title to `Kelou` via `setTitle` so compositor rules
-and `kelou open` can find and focus an open window.
+the directory gates access to `kelou.db`. If opening the database fails on
+startup, `runTui` reports the same message as `kelou status` and `kelou toggle`
+via `commands.writeDbError` and exits `1`; other startup or terminal failures
+print `kelou: cannot start: <error>` after `tui.run`'s defers restore the
+terminal. After entering the alternate screen, it sets the terminal window title
+to `Kelou` via `setTitle` so compositor rules and `kelou open` can find and
+focus an open window.
 
 Keys in the current build (letter shortcuts are case-insensitive; typing into
 an input keeps the case you type):

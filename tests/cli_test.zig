@@ -541,3 +541,36 @@ test "TUI leaves a note unchanged when the editor makes no edits" {
     const latest = try db.latestNote(task_id, &nbuf);
     try std.testing.expectEqualStrings("Newer-note-B", latest.?);
 }
+
+test "kelou explains a newer database schema instead of printing a raw error name" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(data_home);
+
+    try tmp.dir.createDir(std.testing.io, "kelou", .default_dir);
+    var path_buf: [kelou.paths.max_path_bytes]u8 = undefined;
+    const db_path = try kelou.paths.databasePath(&path_buf, .{ .xdg_data_home = data_home });
+
+    {
+        const now_ms: i64 = 1_700_000_000_000;
+        var db = try Store.open(db_path, .create, .{ .clock = kelou.clock.Clock.fixed(&now_ms) });
+        db.close();
+    }
+    {
+        var raw = try kelou.sqlite.Db.open(db_path, .read_write);
+        defer raw.close();
+        try raw.exec("PRAGMA user_version = 3;");
+    }
+
+    const res = try runKelou(allocator, data_home, &.{});
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, res.term);
+    try std.testing.expectEqualStrings("", res.stdout);
+    try std.testing.expectEqualStrings(
+        "kelou: this kelou is older than the database; update kelou\n",
+        res.stderr,
+    );
+}
