@@ -111,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release create "$TAG" \
-            --title "kelou ${VERSION}" \
+            --title "${VERSION}" \
             --notes-file "$NOTES_FILE" \
             "$TARBALL" \
             "$SHA256"

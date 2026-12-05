@@ -22,8 +22,9 @@ The executable is `kelou`.
 **First build:** `0.0.1`. Start a timer, close the TUI, switch workspaces and
 watch the same timer count down beside the clock.
 
-**Release:** `0.1.0` on GitHub, with a README, tagged source, a prebuilt x86_64
-Linux binary, the AUR package `kelou-bin` and a Nix flake.
+**Release:** first published as `0.1.0`. Each tagged release ships an x86_64
+Linux binary tarball and checksum on GitHub, an update to `kelou-bin` on the
+AUR, and the Nix flake.
 
 ## First useful day
 
@@ -521,10 +522,10 @@ second timer, a scratch file for the next step, or a terminal kept visible.
 application. Build a single static page with Astro and host it on Cloudflare
 Pages, served at `kelou.org`.
 
-Open with "Close the terminal. Keep the timer." Show the heron
-beside a screenshot of one task in both the TUI and Waybar. The Download
-section links to the latest GitHub release and gives Arch and Nix install
-instructions. The Changelog lists dated releases, each linked to its GitHub tag.
+Show the heron beside a screenshot of one task in both the TUI and Waybar. The
+Download section links to the latest GitHub release and gives Arch and Nix
+install instructions. The Changelog lists dated releases, each linked to its
+GitHub tag.
 
 ## Art brief: the heron at the water clock
 
