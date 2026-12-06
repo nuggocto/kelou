@@ -2046,6 +2046,7 @@ fn drawKeysOverlay(win: vaxis.Window, app: *const AppState) void {
 
 fn drawScrollingList(
     win: vaxis.Window,
+    alloc: std.mem.Allocator,
     area: ListArea,
     rows: []const ListRow,
     selected_item: ?usize,
@@ -2115,17 +2116,16 @@ fn drawScrollingList(
             text_col = col + prefix_w;
         }
         const avail_w = row_right -| text_col;
+        var text_w = avail_w;
         if (row.right_text.len > 0) {
             const rw: u16 = @intCast(win.gwidth(row.right_text));
             if (avail_w >= rw + 2 + min_note_text_cols_for_ts) {
-                printClipped(win, y, text_col, avail_w - rw - 2, row.text, style);
+                text_w = avail_w - rw - 2;
                 printAt(win, y, row_right - rw, row.right_text, row.right_style);
-            } else {
-                printClipped(win, y, text_col, avail_w, row.text, style);
             }
-        } else {
-            printClipped(win, y, text_col, avail_w, row.text, style);
         }
+        const display_text = truncateWithEllipsis(win, alloc, row.text, text_w);
+        printClipped(win, y, text_col, text_w, display_text, style);
     }
 
     return @intCast(w.end - w.start);
@@ -2266,6 +2266,7 @@ fn drawNotesView(win: vaxis.Window, app: *AppState, now_ms: i64) void {
         }
         _ = drawScrollingList(
             win,
+            alloc,
             .{
                 .top = frame.list_start,
                 .bottom = list_end,
@@ -2344,6 +2345,7 @@ fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
         }
         _ = drawScrollingList(
             win,
+            app.render_arena.allocator(),
             .{
                 .top = frame.list_start,
                 .bottom = list_end,
@@ -2427,6 +2429,7 @@ fn drawFullLists(
         } else null;
         const drawn = drawScrollingList(
             win,
+            app.render_arena.allocator(),
             .{
                 .top = row_y,
                 .bottom = row_y + @as(u16, @intCast(todo_list_cap)),
@@ -2464,10 +2467,17 @@ fn drawFullLists(
         const done_notice = app.done_today_truncated and body_cap >= 2;
         const done_item_cap = @min(model.done_today.len, body_cap - @intFromBool(done_notice));
         const done_style = app.palette.doneTitleStyle();
+        const done_title_w = text_width -| 2;
         for (model.done_today[0..done_item_cap]) |item| {
             if (row_y >= end_row) break;
             printAt(win, row_y, item_col, "✓ ", done_style);
-            printClipped(win, row_y, item_col + 2, text_width -| 2, item.title, done_style);
+            const title_disp = truncateWithEllipsis(
+                win,
+                app.render_arena.allocator(),
+                item.title,
+                done_title_w,
+            );
+            printClipped(win, row_y, item_col + 2, done_title_w, title_disp, done_style);
             row_y += 1;
         }
         if (done_notice and row_y < end_row) {
@@ -2513,6 +2523,7 @@ fn drawLists(
         } else null;
         const drawn = drawScrollingList(
             win,
+            app.render_arena.allocator(),
             .{
                 .top = row_y,
                 .bottom = row_y + @as(u16, @intCast(todo_list_cap)),
@@ -2542,16 +2553,23 @@ fn drawLists(
         const done_notice = app.done_today_truncated and done_cap >= 2;
         const done_item_cap = @min(model.done_today.len, done_cap - @intFromBool(done_notice));
         printAt(win, row_y, layout_pad, "Done today", .{ .dim = true });
+        const done_title_w = text_width -| 2;
         for (model.done_today[0..done_item_cap]) |item| {
             if (row_y >= end_row) break;
             const done_style = app.palette.doneTitleStyle();
             printAt(win, row_y, layout_value_col, "✓ ", done_style);
+            const title_disp = truncateWithEllipsis(
+                win,
+                app.render_arena.allocator(),
+                item.title,
+                done_title_w,
+            );
             printClipped(
                 win,
                 row_y,
                 layout_value_col + 2,
-                text_width -| 2,
-                item.title,
+                done_title_w,
+                title_disp,
                 done_style,
             );
             row_y += 1;

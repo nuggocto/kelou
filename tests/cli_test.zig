@@ -899,3 +899,53 @@ test "TUI Notes shows breadcrumb and today timestamp; History shows breadcrumb, 
     pty.pid = 0;
     try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
 }
+
+test "TUI Notes at 60x20 ends a cut note line with an ellipsis and keeps its timestamp" {
+    const linux = std.os.linux;
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(data_home);
+    try tmp.dir.createDir(std.testing.io, "kelou", .default_dir);
+    const db_path = try std.fmt.allocPrintSentinel(allocator, "{s}/kelou/kelou.db", .{data_home}, 0);
+    defer allocator.free(db_path);
+
+    const now_ms = kelou.clock.nowMs(std.testing.io);
+    const lt = kelou.localtime.LocalTime.system;
+    var ts_buf: [kelou.view.max_note_timestamp_bytes]u8 = undefined;
+    const want_ts = kelou.view.formatNoteTimestamp(&ts_buf, now_ms, now_ms, lt);
+
+    // Keep the task title short so the breadcrumb needs no ellipsis; any `…` in
+    // the Notes render must come from the cut note line.
+    {
+        var db = try Store.open(db_path, .create, .{ .clock = kelou.clock.Clock.fixed(&now_ms) });
+        defer db.close();
+        const cur_id = try db.addTask("Short", kelou.clock.Clock.fixed(&now_ms));
+        _ = try db.addNote(
+            cur_id,
+            now_ms,
+            "Long-note-line-that-must-truncate-before-the-timestamp-at-sixty-columns",
+            kelou.clock.Clock.fixed(&now_ms),
+        );
+    }
+
+    var pty = try PtyChild.spawnWithSize(allocator, data_home, null, 60, 20);
+    defer pty.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+
+    try waitForPtyText(allocator, pty.master_fd, &out, "Short", 2_000);
+
+    out.clearRetainingCapacity();
+    try writeAllFd(pty.master_fd, "n");
+    try waitForPtyText(allocator, pty.master_fd, &out, want_ts, 2_000);
+    try waitForPtyText(allocator, pty.master_fd, &out, "Long-note-line", 2_000);
+    try waitForPtyText(allocator, pty.master_fd, &out, "…", 2_000);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "sixty-columns") == null);
+
+    try writeAllFd(pty.master_fd, "\x03");
+    const st = try waitChildExit(pty.pid, 2_000);
+    pty.pid = 0;
+    try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+}
