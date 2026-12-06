@@ -1525,7 +1525,7 @@ fn drawMainFull(
     if (app.loaded.motion_enabled) drawParticles(win, app, &card);
 
     const hint_avail: usize = w -| 2;
-    const hints = view.fitMainHints(model.state, hint_avail);
+    const hints = mainFooterHints(app.mode, model.state, hint_avail);
     const hint_rows = @max(@as(u16, 1), hints.height());
     const hint_top = win.height -| hint_rows;
     const msg_row = hint_top -| 1;
@@ -1793,7 +1793,7 @@ fn drawMainCompact(win: vaxis.Window, app: *AppState, model: *const view.Model) 
     next_row += 2;
 
     const hint_width: usize = win.width -| 2;
-    const hints = view.fitMainHints(model.state, hint_width);
+    const hints = mainFooterHints(app.mode, model.state, hint_width);
     const hint_rows = @max(@as(u16, 1), hints.height());
     const hint_top = win.height -| hint_rows;
     const msg_row = hint_top -| 1;
@@ -1832,11 +1832,20 @@ fn drawMainCompact(win: vaxis.Window, app: *AppState, model: *const view.Model) 
     );
 }
 
+fn mainFooterHints(mode: Mode, state: timer.State, max_width: usize) view.WrappedHints {
+    return switch (mode) {
+        .new_task, .edit_title => view.fitTitleInputHints(max_width),
+        .edit_settings => view.fitSettingsHints(max_width),
+        .confirm_delete => view.fitConfirmDeleteHints(max_width),
+        else => view.fitMainHints(state, max_width),
+    };
+}
+
 fn activeModalRows(mode: Mode) u16 {
     return switch (mode) {
         .main, .confirm_delete, .notes, .confirm_delete_note, .history => 0,
-        .new_task, .edit_title => 3,
-        .edit_settings => 4,
+        .new_task, .edit_title => 1,
+        .edit_settings => 3,
     };
 }
 
@@ -1969,9 +1978,9 @@ fn drawFooterAt(
 
 fn drawHint(win: vaxis.Window, row: u16, col: u16, h: view.Hint) u16 {
     printAt(win, row, col, h.key, .{ .bold = true });
-    const label_col = col + @as(u16, @intCast(h.key.len)) + 1;
+    const label_col = col + @as(u16, @intCast(win.gwidth(h.key))) + 1;
     printAt(win, row, label_col, h.label, .{ .dim = true });
-    return label_col + @as(u16, @intCast(h.label.len));
+    return label_col + @as(u16, @intCast(win.gwidth(h.label)));
 }
 
 fn drawRoundedBox(
@@ -2245,7 +2254,11 @@ fn drawNotesHeader(win: vaxis.Window, app: *AppState, frame: SubviewFrame) void 
 }
 
 fn drawNotesView(win: vaxis.Window, app: *AppState, now_ms: i64) void {
-    const hints = view.fitNotesHints(subviewFooterWidth(win.width, win.height));
+    const footer_w = subviewFooterWidth(win.width, win.height);
+    const hints = if (app.mode == .confirm_delete_note)
+        view.fitConfirmDeleteHints(footer_w)
+    else
+        view.fitNotesHints(footer_w);
     const frame = subviewFrame(win.width, win.height, hints.height());
     drawNotesHeader(win, app, frame);
 
@@ -2642,9 +2655,6 @@ fn drawModalAt(
                 });
                 app.title_input.draw(input_win);
             }
-            printClipped(win, row + 1, value_col, input_width, "Enter save  Esc cancel", .{
-                .dim = true,
-            });
         },
         .edit_settings => {
             const fields = [_]struct { field: SettingsField, label: []const u8 }{
@@ -2699,14 +2709,6 @@ fn drawModalAt(
                 avail_width,
                 season_label,
                 if (app.settings_field == .seasons) .{ .bold = true } else .{},
-            );
-            printClipped(
-                win,
-                row + 3,
-                value_col,
-                avail_width,
-                "Tab/↑↓ next  ←/→ switch  Enter save  Esc cancel",
-                .{ .dim = true },
             );
         },
     }

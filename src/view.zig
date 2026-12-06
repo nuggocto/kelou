@@ -16,11 +16,19 @@ pub const Hint = struct {
     key: []const u8,
     label: []const u8,
 
-    /// Display width of `key` + space + `label` (ASCII keys and labels).
+    /// Display width of `key` + space + `label` (all hint strings use single-width glyphs).
     pub fn width(self: Hint) usize {
-        return self.key.len + 1 + self.label.len;
+        return hintTextWidth(self.key) + 1 + hintTextWidth(self.label);
     }
 };
+
+fn hintTextWidth(s: []const u8) usize {
+    var cols: usize = 0;
+    for (s) |b| {
+        if (b & 0xc0 != 0x80) cols += 1;
+    }
+    return cols;
+}
 
 pub const KeyBinding = struct {
     id: Id,
@@ -341,6 +349,39 @@ pub fn fitHistoryHints(max_width: usize) WrappedHints {
         bindingHint(.show_keys),
         .{ .key = "Esc/q", .label = "back" },
     };
+    return wrapHintGroups(&left, &.{}, &right, max_width);
+}
+
+/// Lays out New task / Edit title key hints with `Ctrl-C quit` right-aligned.
+pub fn fitTitleInputHints(max_width: usize) WrappedHints {
+    const left = [_]Hint{
+        .{ .key = "Enter", .label = "save" },
+        .{ .key = "Esc", .label = "cancel" },
+    };
+    const right = [_]Hint{.{ .key = "Ctrl-C", .label = "quit" }};
+    return wrapHintGroups(&left, &.{}, &right, max_width);
+}
+
+/// Lays out Settings key hints with `Ctrl-C quit` right-aligned on the first row.
+pub fn fitSettingsHints(max_width: usize) WrappedHints {
+    const left = [_]Hint{
+        .{ .key = "Tab/↑↓", .label = "next" },
+        .{ .key = "←/→/Space", .label = "switch" },
+        .{ .key = "Enter", .label = "save" },
+        .{ .key = "Esc", .label = "cancel" },
+    };
+    const right = [_]Hint{.{ .key = "Ctrl-C", .label = "quit" }};
+    return wrapHintGroups(&left, &.{}, &right, max_width);
+}
+
+/// Lays out delete-confirmation key hints (`y` deletes; any other key cancels)
+/// with `Ctrl-C quit` right-aligned on the first row.
+pub fn fitConfirmDeleteHints(max_width: usize) WrappedHints {
+    const left = [_]Hint{
+        .{ .key = "y", .label = "delete" },
+        .{ .key = "any other key", .label = "cancel" },
+    };
+    const right = [_]Hint{.{ .key = "Ctrl-C", .label = "quit" }};
     return wrapHintGroups(&left, &.{}, &right, max_width);
 }
 
@@ -1887,6 +1928,62 @@ test "computeKeysOverlayLayout fits every binding inside the screen from 80x24 d
     const compact_main = computeKeysOverlayLayout(&main_key_bindings, 50, 16);
     try std.testing.expect(compact_main.cols >= 2);
     try std.testing.expectEqualStrings("q, Ctrl-C", compact_main.items()[compact_main.items().len - 1].key);
+}
+
+test "form and delete confirmation footers wrap without dropping and right-align Ctrl-C quit" {
+    const want_right = [_]Hint{.{ .key = "Ctrl-C", .label = "quit" }};
+    const Case = struct {
+        fit: *const fn (usize) WrappedHints,
+        want_left: []const Hint,
+    };
+    const cases = [_]Case{
+        .{
+            .fit = fitTitleInputHints,
+            .want_left = &.{
+                .{ .key = "Enter", .label = "save" },
+                .{ .key = "Esc", .label = "cancel" },
+            },
+        },
+        .{
+            .fit = fitSettingsHints,
+            .want_left = &.{
+                .{ .key = "Tab/↑↓", .label = "next" },
+                .{ .key = "←/→/Space", .label = "switch" },
+                .{ .key = "Enter", .label = "save" },
+                .{ .key = "Esc", .label = "cancel" },
+            },
+        },
+        .{
+            .fit = fitConfirmDeleteHints,
+            .want_left = &.{
+                .{ .key = "y", .label = "delete" },
+                .{ .key = "any other key", .label = "cancel" },
+            },
+        },
+    };
+
+    for (cases) |c| {
+        for ([_]usize{ 78, 58, 48 }) |w| {
+            const wrapped = c.fit(w);
+            try std.testing.expectEqualDeep(&want_right, wrapped.rows()[0].right());
+            var got: [8]Hint = undefined;
+            var n: usize = 0;
+            for (wrapped.rows(), 0..) |row, ri| {
+                try std.testing.expect(row.totalWidth() <= w);
+                if (ri > 0) try std.testing.expectEqual(@as(usize, 0), row.right().len);
+                for (row.left()) |h| {
+                    got[n] = h;
+                    n += 1;
+                }
+            }
+            try std.testing.expectEqualDeep(c.want_left, got[0..n]);
+        }
+    }
+
+    // Verify UTF-8 arrow display widths keep Settings on 1 row at 78 cols and 2 rows at 58 and 48.
+    try std.testing.expectEqual(@as(usize, 1), fitSettingsHints(78).rows().len);
+    try std.testing.expectEqual(@as(usize, 2), fitSettingsHints(58).rows().len);
+    try std.testing.expectEqual(@as(usize, 2), fitSettingsHints(48).rows().len);
 }
 
 test "chooseLayout switches at 60x20 and computeCardLayout keeps occupied cells inside interior" {

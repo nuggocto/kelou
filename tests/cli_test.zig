@@ -1122,4 +1122,31 @@ test "TUI 80x24 footer shows every idle and running-focus hint; ? works in Notes
         pty.pid = 0;
         try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
     }
+
+    // 4. At 60x20: Settings puts its keys in the wrapped footer (including `Esc cancel`,
+    // which was previously cut off) and replaces the main-screen footer hints.
+    {
+        var pty = try PtyChild.spawnWithSize(allocator, data_home, null, 60, 20);
+        defer pty.deinit();
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+
+        try waitForPtyText(allocator, pty.master_fd, &out, "Hint-Task", 2_000);
+
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "t");
+        try waitForPtyText(allocator, pty.master_fd, &out, "Northern", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "Tab/↑↓", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "←/→/Space", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "Esc", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "cancel", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "Ctrl-C", 2_000);
+        try std.testing.expect(std.mem.indexOf(u8, out.items, "Space focus") == null);
+        try std.testing.expect(std.mem.indexOf(u8, out.items, "focus") == null);
+
+        try writeAllFd(pty.master_fd, "\x03");
+        const st = try waitChildExit(pty.pid, 2_000);
+        pty.pid = 0;
+        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+    }
 }

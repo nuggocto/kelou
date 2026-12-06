@@ -251,7 +251,12 @@ when expired; `Space focus`, `b break` when idle), then `m motion` and
 on a new row with `j/k move` through `h history`. At 80 columns this takes two
 rows; on narrower terminals the footer grows and the lists yield rows (with Todo
 keeping priority over Done today). Notes and History use the same wrapper with
-`? keys` and `Esc/q back` right-aligned on row 1. `view.computeKeysOverlayLayout`
+`? keys` and `Esc/q back` right-aligned on row 1. While a form or delete
+confirmation is open (`new_task`, `edit_title`, `edit_settings`,
+`confirm_delete`, `confirm_delete_note`), the footer replaces the underlying
+view's hints with that mode's keys (`fitTitleInputHints`, `fitSettingsHints`,
+`fitConfirmDeleteHints`) and right-aligned `Ctrl-C quit`, with no inline hint
+line under the form. `view.computeKeysOverlayLayout`
 lays out the `?` overlay for `main_key_bindings`, `notes_key_bindings`, or
 `history_key_bindings`, choosing one column with full descriptions when it fits,
 then adding columns, then switching to short labels so every binding stays

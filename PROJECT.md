@@ -238,6 +238,12 @@ In the full layout, content is capped at 84 columns and centred horizontally:
   - Notes (`a add`, `e edit`, `x del`, `j/k move`) and History (`Enter reopen`,
     `j/k move`) use the same wrapper with `? keys` and `Esc/q back`
     right-aligned on the first row.
+  - While a form or delete confirmation is open, the footer replaces the
+    underlying view's hints with that mode's keys (`Enter save`, `Esc cancel`
+    for New task / Edit title; `Tab/↑↓ next`, `←/→/Space switch`, `Enter save`,
+    `Esc cancel` for Settings; `y delete`, `any other key cancel` for delete
+    confirmations) and right-aligned `Ctrl-C quit`, using the same wrapper with
+    no inline hint row under the form.
 - **`?` overlay.** Works from the main screen, Notes, and History (not while a
   text input, Settings, or a delete confirmation is open), showing every binding
   for the current view (`q, Ctrl-C` on the main quit row). Fits at any terminal
