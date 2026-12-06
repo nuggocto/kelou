@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.1 - 2026-12-06
+
+Show every key in the footer and make `?` work in every view.
+
+- The main footer now shows every applicable key across two rows at 80×24 and
+  wraps onto extra rows on narrower terminals instead of hiding lower-priority
+  keys.
+- Footer timer hints match what each key does in each state: `b break` is
+  omitted while a focus interval is running, `p` appears wherever it pauses or
+  resumes, and `s stop` appears when an interval has expired.
+- Pressing `?` now works in Notes and History as well as the main screen,
+  listing the current view's keys and switching to multiple columns or short
+  labels on small terminals so no row gets cut off.
+- Opening New task, Edit title, Settings, or a delete confirmation replaces the
+  footer with that mode's own keys instead of showing main-screen keys or a
+  clipped inline hint.
+- Notes and History footers now show `? keys` and `Esc/q back`.
+
 ## 0.2.0 - 2026-12-06
 
 Redesigned TUI with a centred timer card, seasonal motion, a Settings form, and
