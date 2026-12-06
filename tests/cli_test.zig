@@ -574,3 +574,42 @@ test "kelou explains a newer database schema instead of printing a raw error nam
         res.stderr,
     );
 }
+
+test "TUI ? opens the key list overlay and any key closes it without side effects" {
+    const linux = std.os.linux;
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(data_home);
+
+    var pty = try PtyChild.spawn(allocator, data_home, null);
+    defer pty.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+
+    try waitForPtyText(allocator, pty.master_fd, &out, "No current task", 2_000);
+
+    // Open the overlay and verify key names from the shared binding table appear.
+    out.clearRetainingCapacity();
+    try writeAllFd(pty.master_fd, "?");
+    try waitForPtyText(allocator, pty.master_fd, &out, "Keys", 2_000);
+    try waitForPtyText(allocator, pty.master_fd, &out, "Enter", 2_000);
+
+    // Pressing `q` closes the overlay without quitting; `Break` (from the
+    // durations row underneath the overlay) reappears, and `a` then opens the modal.
+    out.clearRetainingCapacity();
+    try writeAllFd(pty.master_fd, "q");
+    try waitForPtyText(allocator, pty.master_fd, &out, "Break", 2_000);
+
+    out.clearRetainingCapacity();
+    try writeAllFd(pty.master_fd, "a");
+    try waitForPtyText(allocator, pty.master_fd, &out, "New task", 2_000);
+    try writeAllFd(pty.master_fd, "Keep-Alive\r");
+    try waitForPtyText(allocator, pty.master_fd, &out, "Keep-Alive", 2_000);
+
+    try writeAllFd(pty.master_fd, "q");
+    const st = try waitChildExit(pty.pid, 2_000);
+    pty.pid = 0;
+    try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+}

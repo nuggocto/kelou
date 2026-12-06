@@ -5,11 +5,251 @@ const timer = @import("timer.zig");
 const transition = @import("transition.zig");
 
 pub const no_task_placeholder = "No current task. Press a to add one.";
-pub const key_hints =
-    "j/k move  Enter pick  Space focus  p pause  b break  s stop  " ++
-    "a new  e edit  d done  x del  n notes  h history  t times  q quit";
-pub const notes_key_hints = "j/k move  a add  e edit  x delete  Esc/q back";
-pub const history_key_hints = "j/k move  Enter reopen  Esc/q back";
+pub const hint_gap: usize = 3;
+pub const max_left_hints: usize = 12;
+pub const max_right_hints: usize = 2;
+
+pub const Hint = struct {
+    key: []const u8,
+    label: []const u8,
+
+    /// Display width of `key` + space + `label` (ASCII keys and labels).
+    pub fn width(self: Hint) usize {
+        return self.key.len + 1 + self.label.len;
+    }
+};
+
+pub const KeyBinding = struct {
+    id: Id,
+    key: []const u8,
+    label: []const u8,
+    description: []const u8,
+
+    pub const Id = enum {
+        move,
+        select_current,
+        space,
+        pause_resume,
+        start_break,
+        stop,
+        new_task,
+        edit_title,
+        mark_done,
+        delete_task,
+        open_notes,
+        open_history,
+        settings,
+        show_keys,
+        quit,
+    };
+
+    pub fn hint(self: KeyBinding) Hint {
+        return .{ .key = self.key, .label = self.label };
+    }
+};
+
+/// Single table of main-view key bindings shared by the `?` overlay and the
+/// fitted key hints row so labels and keys stay in sync.
+pub const main_key_bindings = [_]KeyBinding{
+    .{ .id = .move, .key = "j/k", .label = "move", .description = "move selection" },
+    .{ .id = .select_current, .key = "Enter", .label = "pick", .description = "make task Current" },
+    .{ .id = .space, .key = "Space", .label = "focus", .description = "focus, pause or resume" },
+    .{ .id = .pause_resume, .key = "p", .label = "pause", .description = "pause or resume" },
+    .{ .id = .start_break, .key = "b", .label = "break", .description = "start a break" },
+    .{ .id = .stop, .key = "s", .label = "stop", .description = "stop timer" },
+    .{ .id = .new_task, .key = "a", .label = "add", .description = "add a task" },
+    .{ .id = .edit_title, .key = "e", .label = "edit", .description = "edit title" },
+    .{ .id = .mark_done, .key = "d", .label = "done", .description = "mark done" },
+    .{ .id = .delete_task, .key = "x", .label = "del", .description = "delete task" },
+    .{ .id = .open_notes, .key = "n", .label = "notes", .description = "view and edit notes" },
+    .{ .id = .open_history, .key = "h", .label = "history", .description = "open History" },
+    .{ .id = .settings, .key = "t", .label = "settings", .description = "edit durations" },
+    .{ .id = .show_keys, .key = "?", .label = "keys", .description = "show this key list" },
+    .{ .id = .quit, .key = "q", .label = "quit", .description = "quit" },
+};
+
+pub const FittedHints = struct {
+    left_buf: [max_left_hints]Hint = undefined,
+    left_len: usize = 0,
+    right_buf: [max_right_hints]Hint = undefined,
+    right_len: usize = 0,
+
+    pub fn left(self: *const FittedHints) []const Hint {
+        return self.left_buf[0..self.left_len];
+    }
+
+    pub fn right(self: *const FittedHints) []const Hint {
+        return self.right_buf[0..self.right_len];
+    }
+
+    pub fn leftWidth(self: *const FittedHints) usize {
+        return hintsWidth(self.left());
+    }
+
+    pub fn rightWidth(self: *const FittedHints) usize {
+        return hintsWidth(self.right());
+    }
+
+    pub fn totalWidth(self: *const FittedHints) usize {
+        const lw = self.leftWidth();
+        const rw = self.rightWidth();
+        if (lw == 0) return rw;
+        if (rw == 0) return lw;
+        return lw + hint_gap + rw;
+    }
+};
+
+pub fn hintsWidth(items: []const Hint) usize {
+    if (items.len == 0) return 0;
+    var total: usize = 0;
+    for (items, 0..) |item, i| {
+        if (i > 0) total += hint_gap;
+        total += item.width();
+    }
+    return total;
+}
+
+fn binding(id: KeyBinding.Id) KeyBinding {
+    for (main_key_bindings) |entry| {
+        if (entry.id == id) return entry;
+    }
+    unreachable;
+}
+
+fn bindingHint(id: KeyBinding.Id) Hint {
+    return binding(id).hint();
+}
+
+fn bindingHintWithLabel(id: KeyBinding.Id, label: []const u8) Hint {
+    return .{ .key = binding(id).key, .label = label };
+}
+
+fn fitHintBar(
+    left_candidates: []const Hint,
+    right_pinned: []const Hint,
+    max_width: usize,
+) FittedHints {
+    std.debug.assert(left_candidates.len <= max_left_hints);
+    std.debug.assert(right_pinned.len <= max_right_hints);
+
+    var out: FittedHints = .{};
+
+    // Keep pinned right hints whenever they fit; if narrower than all of them,
+    // keep the longest trailing suffix that fits without cutting a hint.
+    const full_right_w = hintsWidth(right_pinned);
+    if (full_right_w <= max_width) {
+        @memcpy(out.right_buf[0..right_pinned.len], right_pinned);
+        out.right_len = right_pinned.len;
+    } else {
+        var start: usize = 1;
+        while (start < right_pinned.len) : (start += 1) {
+            const suffix = right_pinned[start..];
+            if (hintsWidth(suffix) <= max_width) {
+                @memcpy(out.right_buf[0..suffix.len], suffix);
+                out.right_len = suffix.len;
+                return out;
+            }
+        }
+        return out;
+    }
+
+    const budget = if (out.right_len > 0)
+        max_width -| (full_right_w + hint_gap)
+    else
+        max_width;
+
+    var used: usize = 0;
+    for (left_candidates) |item| {
+        const add = if (out.left_len == 0) item.width() else hint_gap + item.width();
+        if (used + add > budget) break;
+        out.left_buf[out.left_len] = item;
+        out.left_len += 1;
+        used += add;
+    }
+
+    return out;
+}
+
+/// Fits main-view key hints into `max_width` columns without allocating:
+/// state-specific hints first, then the priority list, with `? keys` and
+/// `q quit` right-aligned.
+pub fn fitMainHints(state: timer.State, max_width: usize) FittedHints {
+    var left_buf: [max_left_hints]Hint = undefined;
+    var n: usize = 0;
+
+    switch (state) {
+        .focus_running => {
+            left_buf[n] = bindingHintWithLabel(.space, "pause");
+            n += 1;
+            left_buf[n] = bindingHint(.start_break);
+            n += 1;
+            left_buf[n] = bindingHint(.stop);
+            n += 1;
+        },
+        .rest_running => {
+            left_buf[n] = bindingHintWithLabel(.space, "focus");
+            n += 1;
+            left_buf[n] = bindingHint(.pause_resume);
+            n += 1;
+            left_buf[n] = bindingHint(.stop);
+            n += 1;
+        },
+        .focus_paused, .rest_paused => {
+            left_buf[n] = bindingHintWithLabel(.space, "resume");
+            n += 1;
+            left_buf[n] = bindingHint(.stop);
+            n += 1;
+        },
+        .idle, .focus_expired, .rest_expired => {
+            left_buf[n] = bindingHintWithLabel(.space, "focus");
+            n += 1;
+            left_buf[n] = bindingHint(.start_break);
+            n += 1;
+        },
+    }
+
+    const priority = [_]KeyBinding.Id{
+        .mark_done,
+        .new_task,
+        .open_notes,
+        .settings,
+        .open_history,
+        .edit_title,
+        .delete_task,
+    };
+    for (priority) |id| {
+        left_buf[n] = bindingHint(id);
+        n += 1;
+    }
+
+    const right = [_]Hint{
+        bindingHint(.show_keys),
+        bindingHint(.quit),
+    };
+    return fitHintBar(left_buf[0..n], &right, max_width);
+}
+
+/// Fits Notes-view key hints into `max_width` columns, keeping `Esc back` right-aligned.
+pub fn fitNotesHints(max_width: usize) FittedHints {
+    const left = [_]Hint{
+        bindingHint(.new_task),
+        bindingHint(.edit_title),
+        bindingHint(.delete_task),
+        bindingHint(.move),
+    };
+    const right = [_]Hint{.{ .key = "Esc", .label = "back" }};
+    return fitHintBar(&left, &right, max_width);
+}
+
+/// Fits History-view key hints into `max_width` columns, keeping `Esc back` right-aligned.
+pub fn fitHistoryHints(max_width: usize) FittedHints {
+    const left = [_]Hint{
+        .{ .key = binding(.select_current).key, .label = "reopen" },
+        bindingHint(.move),
+    };
+    const right = [_]Hint{.{ .key = "Esc", .label = "back" }};
+    return fitHintBar(&left, &right, max_width);
+}
 
 pub const max_todo_items: usize = 200;
 pub const max_done_today_items: usize = 100;
@@ -777,5 +1017,135 @@ test "progressFill computes 0%, 50%, 100%, narrow rounding, and width 0" {
     };
     for (cases) |c| {
         try std.testing.expectEqual(c.want, progressFill(c.elapsed, c.interval, c.width));
+    }
+}
+
+test "fitMainHints matches state hints, preserves priority order, and never overflows width" {
+    const all_states = [_]timer.State{
+        .idle,
+        .focus_running,
+        .focus_paused,
+        .focus_expired,
+        .rest_running,
+        .rest_paused,
+        .rest_expired,
+    };
+
+    const StatePrefix = struct { state: timer.State, want: []const Hint };
+    const prefixes = [_]StatePrefix{
+        .{
+            .state = .focus_running,
+            .want = &.{
+                .{ .key = "Space", .label = "pause" },
+                .{ .key = "b", .label = "break" },
+                .{ .key = "s", .label = "stop" },
+            },
+        },
+        .{
+            .state = .rest_running,
+            .want = &.{
+                .{ .key = "Space", .label = "focus" },
+                .{ .key = "p", .label = "pause" },
+                .{ .key = "s", .label = "stop" },
+            },
+        },
+        .{
+            .state = .focus_paused,
+            .want = &.{
+                .{ .key = "Space", .label = "resume" },
+                .{ .key = "s", .label = "stop" },
+            },
+        },
+        .{
+            .state = .rest_paused,
+            .want = &.{
+                .{ .key = "Space", .label = "resume" },
+                .{ .key = "s", .label = "stop" },
+            },
+        },
+        .{
+            .state = .idle,
+            .want = &.{
+                .{ .key = "Space", .label = "focus" },
+                .{ .key = "b", .label = "break" },
+            },
+        },
+        .{
+            .state = .focus_expired,
+            .want = &.{
+                .{ .key = "Space", .label = "focus" },
+                .{ .key = "b", .label = "break" },
+            },
+        },
+        .{
+            .state = .rest_expired,
+            .want = &.{
+                .{ .key = "Space", .label = "focus" },
+                .{ .key = "b", .label = "break" },
+            },
+        },
+    };
+
+    // Every state starts with its spec-defined hints followed by the priority order.
+    const want_rest = [_]Hint{
+        .{ .key = "d", .label = "done" },
+        .{ .key = "a", .label = "add" },
+        .{ .key = "n", .label = "notes" },
+        .{ .key = "t", .label = "settings" },
+        .{ .key = "h", .label = "history" },
+        .{ .key = "e", .label = "edit" },
+        .{ .key = "x", .label = "del" },
+    };
+    const want_right = [_]Hint{
+        .{ .key = "?", .label = "keys" },
+        .{ .key = "q", .label = "quit" },
+    };
+
+    for (prefixes) |p| {
+        const wide = fitMainHints(p.state, 200);
+        try std.testing.expectEqualDeep(&want_right, wide.right());
+        try std.testing.expectEqual(p.want.len + want_rest.len, wide.left().len);
+        try std.testing.expectEqualDeep(p.want, wide.left()[0..p.want.len]);
+        try std.testing.expectEqualDeep(&want_rest, wide.left()[p.want.len..]);
+    }
+
+    // Across every width from 0 to 160, hints stay within max_width, keep `? keys`
+    // and `q quit` whenever 15+ columns are available, and drop strictly from the end.
+    const min_right_w = hintsWidth(&want_right);
+    for (all_states) |st| {
+        const full = fitMainHints(st, 200);
+        var prev_left_len: usize = 0;
+        var w: usize = 0;
+        while (w <= 160) : (w += 1) {
+            const fitted = fitMainHints(st, w);
+            try std.testing.expect(fitted.totalWidth() <= w);
+            if (w >= min_right_w) {
+                try std.testing.expectEqualDeep(&want_right, fitted.right());
+            }
+            // Left items are always an unbroken prefix of the priority list.
+            try std.testing.expect(fitted.left().len >= prev_left_len);
+            try std.testing.expectEqualDeep(full.left()[0..fitted.left().len], fitted.left());
+            prev_left_len = fitted.left().len;
+        }
+    }
+}
+
+test "fitNotesHints and fitHistoryHints keep Esc back and never overflow width" {
+    const want_back = [_]Hint{.{ .key = "Esc", .label = "back" }};
+    const min_back_w = hintsWidth(&want_back);
+
+    const full_notes = fitNotesHints(200);
+    const full_hist = fitHistoryHints(200);
+    var w: usize = 0;
+    while (w <= 80) : (w += 1) {
+        const n = fitNotesHints(w);
+        try std.testing.expect(n.totalWidth() <= w);
+        if (w >= min_back_w) try std.testing.expectEqualDeep(&want_back, n.right());
+        try std.testing.expectEqualDeep(full_notes.left()[0..n.left().len], n.left());
+
+        const h = fitHistoryHints(w);
+        try std.testing.expect(h.totalWidth() <= w);
+        if (w >= min_back_w) try std.testing.expectEqualDeep(&want_back, h.right());
+        try std.testing.expectEqualDeep(full_hist.left()[0..h.left().len], h.left());
     }
 }
