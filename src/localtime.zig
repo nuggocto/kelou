@@ -32,6 +32,11 @@ pub fn refreshTimezone() void {
     tzset();
 }
 
+pub const TimeOfDay = struct {
+    hour: u8,
+    minute: u8,
+};
+
 /// Injectable local-calendar interface so core logic never reads process
 /// timezone state directly unless given `LocalTime.system`.
 pub const LocalTime = struct {
@@ -39,6 +44,7 @@ pub const LocalTime = struct {
     day_number_fn: *const fn (ctx: *const anyopaque, now_ms: i64) i64,
     day_start_ms_fn: *const fn (ctx: *const anyopaque, now_ms: i64) i64,
     next_midnight_ms_fn: *const fn (ctx: *const anyopaque, now_ms: i64) i64,
+    time_of_day_fn: *const fn (ctx: *const anyopaque, now_ms: i64) TimeOfDay,
 
     pub fn dayNumber(self: LocalTime, now_ms: i64) i64 {
         return self.day_number_fn(self.ctx, now_ms);
@@ -52,11 +58,16 @@ pub const LocalTime = struct {
         return self.next_midnight_ms_fn(self.ctx, now_ms);
     }
 
+    pub fn timeOfDay(self: LocalTime, now_ms: i64) TimeOfDay {
+        return self.time_of_day_fn(self.ctx, now_ms);
+    }
+
     pub const system: LocalTime = .{
         .ctx = &system_sentinel,
         .day_number_fn = systemDayNumber,
         .day_start_ms_fn = systemDayStartMs,
         .next_midnight_ms_fn = systemNextMidnightMs,
+        .time_of_day_fn = systemTimeOfDay,
     };
 
     /// Fixed UTC offset in minutes (for example `+540` for UTC+9, `-300` for UTC-5)
@@ -67,6 +78,7 @@ pub const LocalTime = struct {
             .day_number_fn = fixedDayNumber,
             .day_start_ms_fn = fixedDayStartMs,
             .next_midnight_ms_fn = fixedNextMidnightMs,
+            .time_of_day_fn = fixedTimeOfDay,
         };
     }
 };
@@ -156,6 +168,14 @@ fn systemNextMidnightMs(_: *const anyopaque, now_ms: i64) i64 {
     return @as(i64, next_sec) * ms_per_second;
 }
 
+fn systemTimeOfDay(_: *const anyopaque, now_ms: i64) TimeOfDay {
+    const tm = localTm(now_ms);
+    return .{
+        .hour = @intCast(tm.tm_hour),
+        .minute = @intCast(tm.tm_min),
+    };
+}
+
 fn fixedDayNumber(ctx: *const anyopaque, now_ms: i64) i64 {
     const offset_min: *const i32 = @ptrCast(@alignCast(ctx));
     const offset_ms = @as(i64, offset_min.*) * ms_per_minute;
@@ -172,7 +192,18 @@ fn fixedNextMidnightMs(ctx: *const anyopaque, now_ms: i64) i64 {
     return fixedDayStartMs(ctx, now_ms) + ms_per_day;
 }
 
-const TzGuard = struct {
+fn fixedTimeOfDay(ctx: *const anyopaque, now_ms: i64) TimeOfDay {
+    const offset_min: *const i32 = @ptrCast(@alignCast(ctx));
+    const offset_ms = @as(i64, offset_min.*) * ms_per_minute;
+    const within_day = @mod(now_ms + offset_ms, ms_per_day);
+    const total_min: u64 = @intCast(@divFloor(within_day, ms_per_minute));
+    return .{
+        .hour = @intCast(total_min / 60),
+        .minute = @intCast(total_min % 60),
+    };
+}
+
+pub const TzGuard = struct {
     extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
     extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, replace: c_int) c_int;
     extern "c" fn unsetenv(name: [*:0]const u8) c_int;
@@ -180,7 +211,7 @@ const TzGuard = struct {
     saved_buf: [128]u8 = undefined,
     saved_len: ?usize = null,
 
-    fn set(tz: [:0]const u8) TzGuard {
+    pub fn set(tz: [:0]const u8) TzGuard {
         var guard: TzGuard = .{};
         if (getenv("TZ")) |prev| {
             const slice = std.mem.span(prev);
@@ -195,7 +226,7 @@ const TzGuard = struct {
         return guard;
     }
 
-    fn restore(self: *const TzGuard) void {
+    pub fn restore(self: *const TzGuard) void {
         if (self.saved_len) |len| {
             const prev: [:0]const u8 = self.saved_buf[0..len :0];
             const rc = setenv("TZ", prev.ptr, 1);

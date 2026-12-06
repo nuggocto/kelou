@@ -290,12 +290,15 @@ season, card interior size, or motion toggle changes, and drop colours while
 keeping characters under `NO_COLOR`. See
 `docs/decisions/0005-seasonal-motion-on-the-tui-tick.md`.
 
-History (`h`) loads up to 300 tasks completed before local midnight
+History (`h`) opens with a dim `kelou › History` breadcrumb on row 0 aligned
+with the main header. It loads up to 300 tasks completed before local midnight
 (`Store.listCompletedBetween(0, todayStart, 300)`) into its own per-reload
 arena and groups them by local day in `src/view.zig` (newest day first, with
-day headings like `Fri 27 Nov`, adding the year for other years). When the
-limit is reached, it displays `Showing the latest 300`. Pressing `Enter`
-reopens the selected task via `Store.reopenTask` so it returns to Todo.
+`Yesterday` for the local day before today and `Fri 27 Nov` for earlier dates,
+adding the year for other years). Each task row starts with `✓ ` styled like
+Done today. When the limit is reached, it displays `Showing the latest 300`.
+Pressing `Enter` reopens the selected task via `Store.reopenTask` so it returns
+to Todo.
 
 The daily quote (`src/quotes.zig`) is read only from the user's
 `$XDG_CONFIG_HOME/kelou/quotes.txt` (default `~/.config/kelou/quotes.txt`,
@@ -307,9 +310,17 @@ a dim path hint (`Add quotes to ~/.config/kelou/quotes.txt`); a file over
 64 KiB shows `quotes.txt is over 64 KiB`. Waybar and `kelou status` never show
 quotes.
 
-The notes view (`n`) fetches the latest 100 notes by `(created_at_ms, id)` and
-displays them oldest first, showing `Showing the latest 100 notes` when older
-notes exist. Adding or editing a note writes to a `0600` temp file in
+The notes view (`n`) opens with a dim `kelou › <task title> › Notes` breadcrumb
+on row 0 aligned with the main header and the note count (`No notes`, `1 note`,
+`3 notes`) right-aligned on the same row; long task titles truncate with `…` so
+the prefix, suffix, and count stay visible. It fetches the latest 100 notes by
+`(created_at_ms, id)` and displays them oldest first, showing
+`Showing the latest 100 notes` when older notes exist. Each note's first line
+shows a right-aligned dim timestamp formatted from `updated_at_ms` by
+`view.formatNoteTimestamp` (`today 14:02`, `yesterday 09:10`,
+`Thu 4 Dec 09:15`, or `Thu 4 Dec 2025 09:15` for other years), omitted on narrow
+rows that cannot fit the timestamp plus 10 columns of text. Adding or editing a
+note writes to a `0600` temp file in
 `$XDG_RUNTIME_DIR` (or `/tmp`), suspends `libvaxis` and restores cooked mode,
 runs `$VISUAL` (then `$EDITOR`, then the first of `nvim`, `vim`, `vi`, or `nano`
 on `$PATH`) through `sh -c '$EDITOR_CMD "$1"'`, and re-enters raw mode and the

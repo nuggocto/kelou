@@ -547,9 +547,7 @@ const AppState = struct {
         const db = self.activeDb() orelse return error.CantOpen;
         const now_ms = clock.nowMs(self.io);
         const day_start = @max(@as(i64, 0), localtime.LocalTime.system.dayStartMs(now_ms));
-        const today_year = localtime.civilFromDays(
-            localtime.LocalTime.system.dayNumber(now_ms),
-        ).year;
+        const today_day = localtime.LocalTime.system.dayNumber(now_ms);
 
         self.history_rows = &.{};
         self.history_groups = &.{};
@@ -568,7 +566,7 @@ const AppState = struct {
             arena_alloc,
             capped.items,
             localtime.LocalTime.system,
-            today_year,
+            today_day,
         );
 
         self.history_rows = capped.items;
@@ -692,7 +690,7 @@ const AppState = struct {
         self.applyOutcome(outcome);
     }
 
-    fn handleKey(self: *AppState, key: vaxis.Key, win_height: u16) !KeyResult {
+    fn handleKey(self: *AppState, key: vaxis.Key, win_width: u16, win_height: u16) !KeyResult {
         if (key.matches('c', .{ .ctrl = true })) return .quit;
 
         return switch (self.mode) {
@@ -704,7 +702,7 @@ const AppState = struct {
             .new_task, .edit_title => try self.handleTitleInputKey(key),
             .edit_settings => try self.handleSettingsInputKey(key),
             .confirm_delete => self.handleConfirmDeleteKey(key),
-            .notes => self.handleNotesKey(key, win_height),
+            .notes => self.handleNotesKey(key, win_width, win_height),
             .confirm_delete_note => self.handleConfirmDeleteNoteKey(key),
             .history => self.handleHistoryKey(key),
         };
@@ -810,7 +808,12 @@ const AppState = struct {
         return .none;
     }
 
-    fn handleNotesKey(self: *AppState, key: vaxis.Key, win_height: u16) KeyResult {
+    fn handleNotesKey(
+        self: *AppState,
+        key: vaxis.Key,
+        win_width: u16,
+        win_height: u16,
+    ) KeyResult {
         if (key.mods.alt or key.mods.super or key.mods.ctrl) return .none;
         const target = self.notes_task orelse {
             self.mode = .main;
@@ -827,8 +830,9 @@ const AppState = struct {
                     'j', 'J', keymap.key_down => 1,
                     else => -1,
                 };
-                const visible_rows: usize = notesListEnd(win_height, self.notes_truncated) -|
-                    notes_list_start;
+                const frame = subviewFrame(win_width, win_height);
+                const visible_rows: usize = subviewListEnd(frame, self.notes_truncated) -|
+                    frame.list_start;
                 const selected_lines: usize = if (self.notes.len > 0)
                     std.mem.count(u8, self.notes[self.note_index].body, "\n") + 1
                 else
@@ -1258,7 +1262,8 @@ pub fn run(
             .focus_in => app.terminal_focused = true,
             .focus_out => app.terminal_focused = false,
             .key_press => |key| {
-                const res = try app.handleKey(key, vx.window().height);
+                const win = vx.window();
+                const res = try app.handleKey(key, win.width, win.height);
                 switch (res) {
                     .quit => break,
                     .none => {},
@@ -1448,8 +1453,9 @@ fn drawAndRender(
     win.clear();
     win.hideCursor();
 
+    const now_ms = clock.nowMs(app.io);
     if (app.mode == .notes or app.mode == .confirm_delete_note) {
-        drawNotesView(win, app);
+        drawNotesView(win, app, now_ms);
         try vx.render(tty.writer());
         return;
     }
@@ -1459,7 +1465,6 @@ fn drawAndRender(
         return;
     }
 
-    const now_ms = clock.nowMs(app.io);
     const model = view.build(
         app.loaded.snapshot,
         app.loaded.durations,
@@ -1805,6 +1810,9 @@ const ListRow = struct {
     selectable: bool = true,
     col: ?u16 = null,
     continuation: bool = false,
+    prefix: []const u8 = "",
+    right_text: []const u8 = "",
+    right_style: vaxis.Style = .{ .dim = true },
 };
 
 fn printAt(win: vaxis.Window, row: u16, col: u16, text: []const u8, style: vaxis.Style) void {
@@ -2095,52 +2103,163 @@ fn drawScrollingList(
         const is_sel_any = if (sel_start) |s| r >= s and r <= sel_end else false;
 
         if (is_sel_first) printAt(win, y, area.cursor_col, "▌", selected_style);
-        if (row.text.len == 0) continue;
+        if (row.text.len == 0 and row.prefix.len == 0 and row.right_text.len == 0) continue;
 
         const col = row.col orelse area.text_col;
         const style: vaxis.Style = if (is_sel_any) selected_style else row.style;
-        printClipped(win, y, col, win.width -| (col + area.right_pad), row.text, style);
+        const row_right = win.width -| area.right_pad;
+        var text_col = col;
+        if (row.prefix.len > 0) {
+            const prefix_w: u16 = @intCast(win.gwidth(row.prefix));
+            printClipped(win, y, col, row_right -| col, row.prefix, style);
+            text_col = col + prefix_w;
+        }
+        const avail_w = row_right -| text_col;
+        if (row.right_text.len > 0) {
+            const rw: u16 = @intCast(win.gwidth(row.right_text));
+            if (avail_w >= rw + 2 + min_note_text_cols_for_ts) {
+                printClipped(win, y, text_col, avail_w - rw - 2, row.text, style);
+                printAt(win, y, row_right - rw, row.right_text, row.right_style);
+            } else {
+                printClipped(win, y, text_col, avail_w, row.text, style);
+            }
+        } else {
+            printClipped(win, y, text_col, avail_w, row.text, style);
+        }
     }
 
     return @intCast(w.end - w.start);
 }
 
-const notes_list_start: u16 = 3;
+const min_note_text_cols_for_ts: u16 = 10;
 
-fn notesListEnd(win_height: u16, truncated: bool) u16 {
-    const msg_row = win_height -| 3;
-    const notice_row = msg_row -| 1;
-    return if (truncated) notice_row -| 1 else msg_row -| 1;
+const SubviewFrame = struct {
+    ox: u16,
+    w: u16,
+    header_row: u16,
+    header_left: u16,
+    header_right: u16,
+    list_start: u16,
+    msg_row: u16,
+    hint_row: u16,
+    cursor_col: u16,
+    text_col: u16,
+    right_pad: u16,
+    footer_left: u16,
+    footer_width: u16,
+};
+
+fn subviewFrame(win_width: u16, win_height: u16) SubviewFrame {
+    const is_full = view.chooseLayout(win_width, win_height) == .full;
+    const w = if (is_full) view.contentWidth(win_width) else win_width;
+    const ox = if (is_full) view.contentOriginX(win_width) else 0;
+    const hint_row = if (is_full) win_height -| 1 else win_height -| 2;
+    const msg_row = if (is_full) win_height -| 2 else win_height -| 3;
+    return .{
+        .ox = ox,
+        .w = w,
+        .header_row = 0,
+        .header_left = ox + 1,
+        .header_right = ox + w -| 1,
+        .list_start = 2,
+        .msg_row = msg_row,
+        .hint_row = hint_row,
+        .cursor_col = ox + 2,
+        .text_col = ox + 4,
+        .right_pad = win_width -| (ox + w -| 2),
+        .footer_left = ox + 1,
+        .footer_width = w -| 2,
+    };
 }
 
-fn drawNotesView(win: vaxis.Window, app: *AppState) void {
-    const text_width = win.width -| (layout_value_col + layout_pad);
-    printAt(win, 1, layout_pad, "Notes", .{ .bold = true });
-    printClipped(win, 1, layout_value_col, text_width, app.notesTitle(), .{ .bold = true });
+fn subviewListEnd(frame: SubviewFrame, truncated: bool) u16 {
+    const notice_row = frame.msg_row -| 1;
+    return if (truncated) notice_row -| 1 else frame.msg_row -| 1;
+}
 
-    const msg_row = win.height -| 3;
-    const notice_row = msg_row -| 1;
-    const list_start = notes_list_start;
-    const list_end = notesListEnd(win.height, app.notes_truncated);
+fn drawNotesHeader(win: vaxis.Window, app: *AppState, frame: SubviewFrame) void {
+    const alloc = app.render_arena.allocator();
+    const header_avail = frame.header_right -| frame.header_left;
+    if (header_avail == 0) return;
+
+    var count_buf: [view.max_note_count_bytes]u8 = undefined;
+    const raw_count = view.formatNoteCount(&count_buf, app.notes.len);
+    const count_str = alloc.dupe(u8, raw_count) catch "";
+    const count_w: u16 = @intCast(count_str.len);
+    const show_count = header_avail >= count_w + 2;
+    const left_budget = if (show_count) header_avail - (count_w + 2) else header_avail;
+
+    const prefix = "kelou › ";
+    const suffix = " › Notes";
+    const prefix_w: u16 = @intCast(win.gwidth(prefix));
+    const suffix_w: u16 = @intCast(win.gwidth(suffix));
+    const fixed_w = prefix_w + suffix_w;
+
+    if (left_budget > fixed_w) {
+        const title_budget = left_budget - fixed_w;
+        const title_disp = truncateWithEllipsis(win, alloc, app.notesTitle(), title_budget);
+        const title_w: u16 = @intCast(win.gwidth(title_disp));
+        printAt(win, frame.header_row, frame.header_left, prefix, .{ .dim = true });
+        printClipped(win, frame.header_row, frame.header_left + prefix_w, title_budget, title_disp, .{
+            .dim = true,
+        });
+        printAt(win, frame.header_row, frame.header_left + prefix_w + title_w, suffix, .{
+            .dim = true,
+        });
+    } else {
+        printClipped(win, frame.header_row, frame.header_left, left_budget, "kelou › Notes", .{
+            .dim = true,
+        });
+    }
+
+    if (show_count) {
+        printAt(win, frame.header_row, frame.header_right - count_w, count_str, .{ .dim = true });
+    }
+}
+
+fn drawNotesView(win: vaxis.Window, app: *AppState, now_ms: i64) void {
+    const frame = subviewFrame(win.width, win.height);
+    drawNotesHeader(win, app, frame);
+
+    const notice_row = frame.msg_row -| 1;
+    const list_end = subviewListEnd(frame, app.notes_truncated);
+    const text_width = (win.width -| frame.right_pad) -| frame.text_col;
 
     if (app.notes.len == 0) {
-        if (list_end > list_start) {
-            printAt(win, list_start, layout_value_col, "No notes yet. Press a to add one.", .{
-                .dim = true,
-            });
+        if (list_end > frame.list_start) {
+            printClipped(
+                win,
+                frame.list_start,
+                frame.text_col,
+                text_width,
+                "No notes yet. Press a to add one.",
+                .{ .dim = true },
+            );
         }
-    } else if (list_end > list_start and text_width > 0) {
+    } else if (list_end > frame.list_start and text_width > 0) {
+        const alloc = app.render_arena.allocator();
         app.render_rows.clearRetainingCapacity();
         outer: for (app.notes, 0..) |note, i| {
             if (i > 0 and !app.pushRow(.{ .text = "", .selectable = false })) break;
+            var ts_buf: [view.max_note_timestamp_bytes]u8 = undefined;
+            const raw_ts = view.formatNoteTimestamp(
+                &ts_buf,
+                note.updated_at_ms,
+                now_ms,
+                localtime.LocalTime.system,
+            );
+            const ts_copy = alloc.dupe(u8, raw_ts) catch "";
+
             var lines = std.mem.splitScalar(u8, note.body, '\n');
             var first = true;
             while (lines.next()) |line| {
-                const display_line = view.expandTabs(app.render_arena.allocator(), line) catch line;
+                const display_line = view.expandTabs(alloc, line) catch line;
                 if (!app.pushRow(.{
                     .text = display_line,
                     .selectable = first,
                     .continuation = !first,
+                    .right_text = if (first) ts_copy else "",
+                    .right_style = .{ .dim = true },
                 })) break :outer;
                 first = false;
             }
@@ -2148,11 +2267,11 @@ fn drawNotesView(win: vaxis.Window, app: *AppState) void {
         _ = drawScrollingList(
             win,
             .{
-                .top = list_start,
+                .top = frame.list_start,
                 .bottom = list_end,
-                .cursor_col = layout_cursor_col,
-                .text_col = layout_value_col,
-                .right_pad = layout_pad,
+                .cursor_col = frame.cursor_col,
+                .text_col = frame.text_col,
+                .right_pad = frame.right_pad,
             },
             app.render_rows.items,
             app.note_index,
@@ -2162,56 +2281,75 @@ fn drawNotesView(win: vaxis.Window, app: *AppState) void {
         );
     }
 
-    if (app.notes_truncated and notice_row > 2) {
+    if (app.notes_truncated and notice_row > frame.header_row) {
         const notice = std.fmt.comptimePrint(
             "Showing the latest {d} notes",
             .{view.max_notes_items},
         );
-        printAt(win, notice_row, layout_pad, notice, .{ .dim = true });
+        printClipped(win, notice_row, frame.cursor_col, frame.w -| 4, notice, .{ .dim = true });
     }
 
-    drawFooter(win, app, app.activeMessage(), view.fitNotesHints(win.width -| (layout_pad * 2)));
+    drawFooterAt(
+        win,
+        app,
+        app.activeMessage(),
+        view.fitNotesHints(frame.footer_width),
+        frame.footer_left,
+        frame.footer_width,
+        frame.hint_row,
+        frame.msg_row,
+    );
 }
 
 fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
-    const cursor_col = layout_pad + 2;
-    const title_col = layout_pad + 4;
-    const text_width = win.width -| (title_col + layout_pad);
-    printAt(win, 1, layout_pad, "History", .{ .bold = true });
+    const frame = subviewFrame(win.width, win.height);
+    const header_avail = frame.header_right -| frame.header_left;
+    printClipped(win, frame.header_row, frame.header_left, header_avail, "kelou › History", .{
+        .dim = true,
+    });
 
-    const msg_row = win.height -| 3;
-    const notice_row = msg_row -| 1;
-    const list_start: u16 = 3;
-    const list_end = if (app.history_truncated) notice_row -| 1 else msg_row -| 1;
+    const notice_row = frame.msg_row -| 1;
+    const list_end = subviewListEnd(frame, app.history_truncated);
+    const text_width = (win.width -| frame.right_pad) -| frame.text_col;
 
     if (app.history_rows.len == 0) {
-        if (list_end > list_start) {
-            printAt(win, list_start, layout_pad, "No completed tasks before today.", .{
-                .dim = true,
-            });
+        if (list_end > frame.list_start) {
+            printClipped(
+                win,
+                frame.list_start,
+                frame.cursor_col,
+                frame.w -| 4,
+                "No completed tasks before today.",
+                .{ .dim = true },
+            );
         }
-    } else if (list_end > list_start and text_width > 0) {
+    } else if (list_end > frame.list_start and text_width > 0) {
         app.render_rows.clearRetainingCapacity();
+        const done_style = app.palette.doneTitleStyle();
         outer: for (app.history_groups, 0..) |*group, gi| {
             if (gi > 0 and !app.pushRow(.{ .text = "", .selectable = false })) break;
             if (!app.pushRow(.{
                 .text = group.heading(),
-                .style = .{ .dim = true },
+                .style = .{ .bold = true },
                 .selectable = false,
-                .col = layout_pad,
+                .col = frame.cursor_col,
             })) break;
             for (app.history_rows[group.start .. group.start + group.len]) |row| {
-                if (!app.pushRow(.{ .text = row.title })) break :outer;
+                if (!app.pushRow(.{
+                    .text = row.title,
+                    .prefix = "✓ ",
+                    .style = done_style,
+                })) break :outer;
             }
         }
         _ = drawScrollingList(
             win,
             .{
-                .top = list_start,
+                .top = frame.list_start,
                 .bottom = list_end,
-                .cursor_col = cursor_col,
-                .text_col = title_col,
-                .right_pad = layout_pad,
+                .cursor_col = frame.cursor_col,
+                .text_col = frame.text_col,
+                .right_pad = frame.right_pad,
             },
             app.render_rows.items,
             app.history_index,
@@ -2221,12 +2359,21 @@ fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
         );
     }
 
-    if (app.history_truncated and notice_row > 2) {
+    if (app.history_truncated and notice_row > frame.header_row) {
         const notice = std.fmt.comptimePrint("Showing the latest {d}", .{view.max_history_items});
-        printAt(win, notice_row, layout_pad, notice, .{ .dim = true });
+        printClipped(win, notice_row, frame.cursor_col, frame.w -| 4, notice, .{ .dim = true });
     }
 
-    drawFooter(win, app, app.activeMessage(), view.fitHistoryHints(win.width -| (layout_pad * 2)));
+    drawFooterAt(
+        win,
+        app,
+        app.activeMessage(),
+        view.fitHistoryHints(frame.footer_width),
+        frame.footer_left,
+        frame.footer_width,
+        frame.hint_row,
+        frame.msg_row,
+    );
 }
 
 fn drawFullLists(
