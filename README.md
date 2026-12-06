@@ -26,7 +26,7 @@ Installs `/usr/bin/kelou` and pulls in `sqlite`.
 Needs system SQLite (`libsqlite3`) and glibc 2.35 or newer.
 
 ```sh
-VERSION=0.1.2
+VERSION=0.2.0
 URL="https://github.com/nuggocto/kelou/releases/download/v${VERSION}/kelou-${VERSION}-x86_64-linux.tar.gz"
 curl -fsSLO "$URL"
 curl -fsSLO "${URL}.sha256"
@@ -93,8 +93,14 @@ Letters work in either case. Titles keep the case you type.
 | `p` | Pause or resume the active interval (focus or break) |
 | `b` | Start a break |
 | `s` | Stop the timer |
-| `t` | Edit focus and break durations in minutes (`Tab` switches fields) |
+| `t` | Open Settings: Focus and Break minutes, plus Seasons (`Northern` or `Southern`; `Tab`/`Up`/`Down` move, `Left`/`Right`/`Space` switch Seasons, `Enter` saves, `Esc` cancels) |
+| `m` | Turn the timer card's seasonal motion on or off (remembered across restarts) |
+| `?` | Show every key |
 | `q`, `Ctrl-C` | Quit |
+
+The timer card shows falling snow, petals, fireflies, or leaves for the current
+season (Northern by default; switch to Southern in Settings). Motion pauses with
+the timer and stops when the terminal loses focus.
 
 Notes open in `$VISUAL`, then `$EDITOR`, then the first of `nvim`, `vim`, `vi`,
 or `nano` on `$PATH`. Close the TUI anytime. A running timer keeps counting down
@@ -193,6 +199,8 @@ Finish the small thing first.
 ### Data
 
 Kelou stores its database at `$XDG_DATA_HOME/kelou/kelou.db` (default
-`~/.local/share/kelou/kelou.db`). It creates the file on first launch.
-Upgrading from `0.0.1` updates the database automatically the first time you
-open Kelou. Delete that file to reset Kelou.
+`~/.local/share/kelou/kelou.db`). It creates the file on first launch. Opening
+`kelou` upgrades an older database automatically. Because `0.2.0` upgrades the
+database, an older `kelou` (including a bar watcher still running the old
+binary) reports that it is older than the database until it is restarted;
+restart your bar after upgrading. Delete that file to reset Kelou.

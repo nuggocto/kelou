@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.0 - 2026-12-06
+
+Redesigned TUI with a centred timer card, seasonal motion, a Settings form, and
+updated Notes and History views.
+
+- The main screen now centres up to 84 columns around a rounded timer card with
+  large countdown digits and a bottom progress bar. Terminals smaller than 60×20
+  keep the compact layout.
+- Footer key hints show the keys that apply to the current timer state and drop
+  lower-priority hints on narrow terminals instead of cutting words. Press `?`
+  to open a list of every key.
+- Pressing `t` now opens Settings with Focus minutes, Break minutes, and Seasons
+  (`Northern` or `Southern`).
+- The timer card animates snow, petals, fireflies, or falling leaves for the
+  current season. Press `m` to turn motion on or off (remembered across
+  restarts). Motion pauses with the timer and stops when the terminal loses
+  focus.
+- Notes and History now open with breadcrumb headers aligned with the main
+  screen (`kelou › <task> › Notes` with the note count, and `kelou › History`).
+  Notes show right-aligned timestamps (`today 14:02`, `yesterday 09:10`, or a
+  date), and History groups yesterday's completions under `Yesterday` with `✓`
+  on each row.
+- Task titles and note lines that do not fit the available width now end with
+  `…`.
+- Opening `kelou` upgrades the database automatically. An older `kelou`
+  (including a bar watcher still running the previous binary) reports that it is
+  older than the database until restarted; restart your bar after upgrading.
+
 ## 0.1.2 - 2026-12-04
 
 Safer note viewing, clearer startup errors, and Unicode case-insensitive
