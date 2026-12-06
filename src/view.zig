@@ -7,10 +7,7 @@ const transition = @import("transition.zig");
 pub const no_task_placeholder = "No current task. Press a to add one.";
 pub const hint_gap: usize = 3;
 pub const max_hints_per_row: usize = 12;
-pub const max_right_hints: usize = 2;
 pub const max_footer_rows: usize = 16;
-pub const max_overlay_items: usize = 20;
-pub const max_overlay_cols: usize = 4;
 
 pub const Hint = struct {
     key: []const u8,
@@ -30,93 +27,13 @@ fn hintTextWidth(s: []const u8) usize {
     return cols;
 }
 
-pub const KeyBinding = struct {
-    id: Id,
-    key: []const u8,
-    overlay_key: ?[]const u8 = null,
-    label: []const u8,
-    description: []const u8,
-
-    pub const Id = enum {
-        move,
-        select_current,
-        space,
-        pause_resume,
-        start_break,
-        stop,
-        new_task,
-        edit_title,
-        mark_done,
-        delete_task,
-        open_notes,
-        open_history,
-        settings,
-        toggle_motion,
-        show_keys,
-        back,
-        quit,
-    };
-
-    pub fn hint(self: KeyBinding) Hint {
-        return .{ .key = self.key, .label = self.label };
-    }
-
-    pub fn displayKey(self: KeyBinding) []const u8 {
-        return self.overlay_key orelse self.key;
-    }
-};
-
-/// Single table of main-view key bindings shared by the `?` overlay and the
-/// wrapped key hints footer so labels and keys stay in sync.
-pub const main_key_bindings = [_]KeyBinding{
-    .{ .id = .move, .key = "j/k", .label = "move", .description = "move selection" },
-    .{ .id = .select_current, .key = "Enter", .label = "pick", .description = "make task Current" },
-    .{ .id = .space, .key = "Space", .label = "focus", .description = "focus, pause or resume" },
-    .{ .id = .pause_resume, .key = "p", .label = "pause", .description = "pause or resume" },
-    .{ .id = .start_break, .key = "b", .label = "break", .description = "start a break" },
-    .{ .id = .stop, .key = "s", .label = "stop", .description = "stop timer" },
-    .{ .id = .new_task, .key = "a", .label = "add", .description = "add a task" },
-    .{ .id = .edit_title, .key = "e", .label = "edit", .description = "edit title" },
-    .{ .id = .mark_done, .key = "d", .label = "done", .description = "mark done" },
-    .{ .id = .delete_task, .key = "x", .label = "del", .description = "delete task" },
-    .{ .id = .open_notes, .key = "n", .label = "notes", .description = "view and edit notes" },
-    .{ .id = .open_history, .key = "h", .label = "history", .description = "open History" },
-    .{ .id = .settings, .key = "t", .label = "settings", .description = "settings: durations, seasons" },
-    .{ .id = .toggle_motion, .key = "m", .label = "motion", .description = "motion on or off" },
-    .{ .id = .show_keys, .key = "?", .label = "keys", .description = "show this key list" },
-    .{ .id = .quit, .key = "q", .overlay_key = "q, Ctrl-C", .label = "quit", .description = "quit" },
-};
-
-pub const notes_key_bindings = [_]KeyBinding{
-    .{ .id = .move, .key = "j/k", .label = "move", .description = "move selection" },
-    .{ .id = .new_task, .key = "a", .label = "add", .description = "add a note" },
-    .{ .id = .edit_title, .key = "e", .label = "edit", .description = "edit selected note" },
-    .{ .id = .delete_task, .key = "x", .label = "del", .description = "delete note" },
-    .{ .id = .show_keys, .key = "?", .label = "keys", .description = "show this key list" },
-    .{ .id = .back, .key = "Esc/q", .label = "back", .description = "back to main" },
-    .{ .id = .quit, .key = "Ctrl-C", .label = "quit", .description = "quit" },
-};
-
-pub const history_key_bindings = [_]KeyBinding{
-    .{ .id = .move, .key = "j/k", .label = "move", .description = "move selection" },
-    .{ .id = .select_current, .key = "Enter", .label = "reopen", .description = "reopen into Todo" },
-    .{ .id = .show_keys, .key = "?", .label = "keys", .description = "show this key list" },
-    .{ .id = .back, .key = "Esc/q", .label = "back", .description = "back to main" },
-    .{ .id = .quit, .key = "Ctrl-C", .label = "quit", .description = "quit" },
-};
-
 pub const HintRow = struct {
     left_buf: [max_hints_per_row]Hint = undefined,
     left_len: usize = 0,
-    right_buf: [max_right_hints]Hint = undefined,
-    right_len: usize = 0,
+    right: ?Hint = null,
 
     pub fn left(self: *const HintRow) []const Hint {
         return self.left_buf[0..self.left_len];
-    }
-
-    pub fn right(self: *const HintRow) []const Hint {
-        return self.right_buf[0..self.right_len];
     }
 
     pub fn leftWidth(self: *const HintRow) usize {
@@ -124,7 +41,7 @@ pub const HintRow = struct {
     }
 
     pub fn rightWidth(self: *const HintRow) usize {
-        return hintsWidth(self.right());
+        return if (self.right) |h| h.width() else 0;
     }
 
     pub fn totalWidth(self: *const HintRow) usize {
@@ -162,7 +79,7 @@ pub const WrappedHints = struct {
     }
 };
 
-pub fn hintsWidth(items: []const Hint) usize {
+fn hintsWidth(items: []const Hint) usize {
     if (items.len == 0) return 0;
     var total: usize = 0;
     for (items, 0..) |item, i| {
@@ -170,21 +87,6 @@ pub fn hintsWidth(items: []const Hint) usize {
         total += item.width();
     }
     return total;
-}
-
-fn binding(id: KeyBinding.Id) KeyBinding {
-    for (main_key_bindings) |entry| {
-        if (entry.id == id) return entry;
-    }
-    unreachable;
-}
-
-fn bindingHint(id: KeyBinding.Id) Hint {
-    return binding(id).hint();
-}
-
-fn bindingHintWithLabel(id: KeyBinding.Id, label: []const u8) Hint {
-    return .{ .key = binding(id).key, .label = label };
 }
 
 fn wrapSliceIntoRows(
@@ -224,22 +126,20 @@ fn wrapSliceIntoRows(
 fn wrapHintGroups(
     group_a: []const Hint,
     group_b: []const Hint,
-    right_pinned: []const Hint,
+    right_pinned: Hint,
     max_width: usize,
 ) WrappedHints {
-    std.debug.assert(right_pinned.len <= max_right_hints);
     var out: WrappedHints = .{};
 
-    const right_w = hintsWidth(right_pinned);
-    if (right_pinned.len > 0 and right_w <= max_width) {
+    const right_w = right_pinned.width();
+    if (right_w <= max_width) {
         const row0 = out.pushRow();
-        @memcpy(row0.right_buf[0..right_pinned.len], right_pinned);
-        row0.right_len = right_pinned.len;
+        row0.right = right_pinned;
         const row0_budget = max_width -| (right_w + hint_gap);
         wrapSliceIntoRows(&out, group_a, max_width, row0, row0_budget);
     } else {
         wrapSliceIntoRows(&out, group_a, max_width, null, 0);
-        wrapSliceIntoRows(&out, right_pinned, max_width, null, 0);
+        wrapSliceIntoRows(&out, &.{right_pinned}, max_width, null, 0);
     }
 
     wrapSliceIntoRows(&out, group_b, max_width, null, 0);
@@ -248,8 +148,8 @@ fn wrapHintGroups(
 
 /// Lays out main-view key hints into fixed-capacity rows without dropping any
 /// hint: Group A (state keys, `m motion`, `t settings`) with right-aligned
-/// `? keys` and `q quit` on row 0, and Group B (`j/k` through `h history`)
-/// starting on a new row, wrapping at hint boundaries when narrow.
+/// `q quit` on row 0, and Group B (`j/k` through `h history`) starting on a
+/// new row, wrapping at hint boundaries when narrow.
 pub fn fitMainHints(state: timer.State, max_width: usize) WrappedHints {
     var group_a_buf: [max_hints_per_row]Hint = undefined;
     var a_len: usize = 0;
@@ -258,98 +158,86 @@ pub fn fitMainHints(state: timer.State, max_width: usize) WrappedHints {
         .focus_running => {
             group_a_buf[a_len] = .{ .key = "Space/p", .label = "pause" };
             a_len += 1;
-            group_a_buf[a_len] = bindingHint(.stop);
+            group_a_buf[a_len] = .{ .key = "s", .label = "stop" };
             a_len += 1;
         },
         .focus_paused => {
             group_a_buf[a_len] = .{ .key = "Space/p", .label = "resume" };
             a_len += 1;
-            group_a_buf[a_len] = bindingHint(.stop);
+            group_a_buf[a_len] = .{ .key = "s", .label = "stop" };
             a_len += 1;
         },
         .rest_running => {
-            group_a_buf[a_len] = bindingHintWithLabel(.space, "focus");
+            group_a_buf[a_len] = .{ .key = "Space", .label = "focus" };
             a_len += 1;
-            group_a_buf[a_len] = bindingHint(.pause_resume);
+            group_a_buf[a_len] = .{ .key = "p", .label = "pause" };
             a_len += 1;
-            group_a_buf[a_len] = bindingHint(.stop);
+            group_a_buf[a_len] = .{ .key = "s", .label = "stop" };
             a_len += 1;
         },
         .rest_paused => {
-            group_a_buf[a_len] = bindingHintWithLabel(.space, "focus");
+            group_a_buf[a_len] = .{ .key = "Space", .label = "focus" };
             a_len += 1;
-            group_a_buf[a_len] = bindingHintWithLabel(.pause_resume, "resume");
+            group_a_buf[a_len] = .{ .key = "p", .label = "resume" };
             a_len += 1;
-            group_a_buf[a_len] = bindingHint(.stop);
+            group_a_buf[a_len] = .{ .key = "s", .label = "stop" };
             a_len += 1;
         },
         .focus_expired, .rest_expired => {
-            group_a_buf[a_len] = bindingHintWithLabel(.space, "focus");
+            group_a_buf[a_len] = .{ .key = "Space", .label = "focus" };
             a_len += 1;
-            group_a_buf[a_len] = bindingHint(.start_break);
+            group_a_buf[a_len] = .{ .key = "b", .label = "break" };
             a_len += 1;
-            group_a_buf[a_len] = bindingHint(.stop);
+            group_a_buf[a_len] = .{ .key = "s", .label = "stop" };
             a_len += 1;
         },
         .idle => {
-            group_a_buf[a_len] = bindingHintWithLabel(.space, "focus");
+            group_a_buf[a_len] = .{ .key = "Space", .label = "focus" };
             a_len += 1;
-            group_a_buf[a_len] = bindingHint(.start_break);
+            group_a_buf[a_len] = .{ .key = "b", .label = "break" };
             a_len += 1;
         },
     }
 
-    group_a_buf[a_len] = bindingHint(.toggle_motion);
+    group_a_buf[a_len] = .{ .key = "m", .label = "motion" };
     a_len += 1;
-    group_a_buf[a_len] = bindingHint(.settings);
+    group_a_buf[a_len] = .{ .key = "t", .label = "settings" };
     a_len += 1;
 
     const group_b = [_]Hint{
-        bindingHint(.move),
-        bindingHint(.select_current),
-        bindingHint(.new_task),
-        bindingHint(.edit_title),
-        bindingHint(.mark_done),
-        bindingHint(.delete_task),
-        bindingHint(.open_notes),
-        bindingHint(.open_history),
+        .{ .key = "j/k", .label = "move" },
+        .{ .key = "Enter", .label = "pick" },
+        .{ .key = "a", .label = "add" },
+        .{ .key = "e", .label = "edit" },
+        .{ .key = "d", .label = "done" },
+        .{ .key = "x", .label = "del" },
+        .{ .key = "n", .label = "notes" },
+        .{ .key = "h", .label = "history" },
     };
 
-    const right = [_]Hint{
-        bindingHint(.show_keys),
-        bindingHint(.quit),
-    };
-    return wrapHintGroups(group_a_buf[0..a_len], &group_b, &right, max_width);
+    return wrapHintGroups(group_a_buf[0..a_len], &group_b, .{ .key = "q", .label = "quit" }, max_width);
 }
 
-/// Lays out Notes-view key hints without dropping any hint, keeping `? keys`
-/// and `Esc/q back` right-aligned on the first row.
+/// Lays out Notes-view key hints without dropping any hint, keeping
+/// `Esc/q back` right-aligned on the first row.
 pub fn fitNotesHints(max_width: usize) WrappedHints {
     const left = [_]Hint{
-        bindingHint(.new_task),
-        bindingHint(.edit_title),
-        bindingHint(.delete_task),
-        bindingHint(.move),
+        .{ .key = "a", .label = "add" },
+        .{ .key = "e", .label = "edit" },
+        .{ .key = "x", .label = "del" },
+        .{ .key = "j/k", .label = "move" },
     };
-    const right = [_]Hint{
-        bindingHint(.show_keys),
-        .{ .key = "Esc/q", .label = "back" },
-    };
-    return wrapHintGroups(&left, &.{}, &right, max_width);
+    return wrapHintGroups(&left, &.{}, .{ .key = "Esc/q", .label = "back" }, max_width);
 }
 
-/// Lays out History-view key hints without dropping any hint, keeping `? keys`
-/// and `Esc/q back` right-aligned on the first row.
+/// Lays out History-view key hints without dropping any hint, keeping
+/// `Esc/q back` right-aligned on the first row.
 pub fn fitHistoryHints(max_width: usize) WrappedHints {
     const left = [_]Hint{
-        .{ .key = binding(.select_current).key, .label = "reopen" },
-        bindingHint(.move),
+        .{ .key = "Enter", .label = "reopen" },
+        .{ .key = "j/k", .label = "move" },
     };
-    const right = [_]Hint{
-        bindingHint(.show_keys),
-        .{ .key = "Esc/q", .label = "back" },
-    };
-    return wrapHintGroups(&left, &.{}, &right, max_width);
+    return wrapHintGroups(&left, &.{}, .{ .key = "Esc/q", .label = "back" }, max_width);
 }
 
 /// Lays out New task / Edit title key hints with `Ctrl-C quit` right-aligned.
@@ -358,8 +246,7 @@ pub fn fitTitleInputHints(max_width: usize) WrappedHints {
         .{ .key = "Enter", .label = "save" },
         .{ .key = "Esc", .label = "cancel" },
     };
-    const right = [_]Hint{.{ .key = "Ctrl-C", .label = "quit" }};
-    return wrapHintGroups(&left, &.{}, &right, max_width);
+    return wrapHintGroups(&left, &.{}, .{ .key = "Ctrl-C", .label = "quit" }, max_width);
 }
 
 /// Lays out Settings key hints with `Ctrl-C quit` right-aligned on the first row.
@@ -370,8 +257,7 @@ pub fn fitSettingsHints(max_width: usize) WrappedHints {
         .{ .key = "Enter", .label = "save" },
         .{ .key = "Esc", .label = "cancel" },
     };
-    const right = [_]Hint{.{ .key = "Ctrl-C", .label = "quit" }};
-    return wrapHintGroups(&left, &.{}, &right, max_width);
+    return wrapHintGroups(&left, &.{}, .{ .key = "Ctrl-C", .label = "quit" }, max_width);
 }
 
 /// Lays out delete-confirmation key hints (`y` deletes; any other key cancels)
@@ -381,158 +267,7 @@ pub fn fitConfirmDeleteHints(max_width: usize) WrappedHints {
         .{ .key = "y", .label = "delete" },
         .{ .key = "any other key", .label = "cancel" },
     };
-    const right = [_]Hint{.{ .key = "Ctrl-C", .label = "quit" }};
-    return wrapHintGroups(&left, &.{}, &right, max_width);
-}
-
-pub const OverlayItem = struct {
-    x: u16,
-    y: u16,
-    label_x: u16,
-    label_max_w: u16,
-    key: []const u8,
-    text: []const u8,
-};
-
-pub const KeysOverlayLayout = struct {
-    box: Rect,
-    cols: u8,
-    rows: u8,
-    use_short: bool,
-    items_buf: [max_overlay_items]OverlayItem = undefined,
-    items_len: usize = 0,
-
-    pub fn items(self: *const KeysOverlayLayout) []const OverlayItem {
-        return self.items_buf[0..self.items_len];
-    }
-};
-
-const OverlaySpec = struct {
-    use_short: bool,
-    cols: u8,
-    v_pad: u16,
-    h_pad: u16,
-    key_gap: u16,
-    col_gap: u16,
-};
-
-fn buildOverlayCandidate(
-    bindings: []const KeyBinding,
-    spec: OverlaySpec,
-    term_w: u16,
-    term_h: u16,
-) ?KeysOverlayLayout {
-    std.debug.assert(bindings.len <= max_overlay_items);
-    if (bindings.len == 0 or term_w < 4 or term_h < 3) return null;
-
-    const cols: usize = spec.cols;
-    const rows: usize = (bindings.len + cols - 1) / cols;
-    const needed_h: usize = rows + 2 + spec.v_pad * 2;
-    if (needed_h > term_h) return null;
-
-    var key_widths: [max_overlay_cols]u16 = @splat(0);
-    var text_widths: [max_overlay_cols]u16 = @splat(0);
-    for (bindings, 0..) |b, i| {
-        const c = i / rows;
-        const kw: u16 = @intCast(b.displayKey().len);
-        const txt = if (spec.use_short) b.label else b.description;
-        const tw: u16 = @intCast(txt.len);
-        if (kw > key_widths[c]) key_widths[c] = kw;
-        if (tw > text_widths[c]) text_widths[c] = tw;
-    }
-
-    var content_w: usize = 0;
-    for (0..cols) |c| {
-        if (c > 0) content_w += spec.col_gap;
-        content_w += key_widths[c] + spec.key_gap + text_widths[c];
-    }
-    const min_title_w: usize = 10; // `╭─ Keys ─╮`
-    const needed_w: usize = @max(min_title_w, content_w + 2 + spec.h_pad * 2);
-    if (needed_w > term_w) return null;
-
-    const box_w: u16 = @intCast(needed_w);
-    const box_h: u16 = @intCast(needed_h);
-    const box: Rect = .{
-        .x = (term_w - box_w) / 2,
-        .y = (term_h - box_h) / 2,
-        .w = box_w,
-        .h = box_h,
-    };
-
-    var col_x: [max_overlay_cols]u16 = undefined;
-    var cursor_x: u16 = box.x + 1 + spec.h_pad;
-    for (0..cols) |c| {
-        col_x[c] = cursor_x;
-        cursor_x += key_widths[c] + spec.key_gap + text_widths[c] + spec.col_gap;
-    }
-
-    var out: KeysOverlayLayout = .{
-        .box = box,
-        .cols = spec.cols,
-        .rows = @intCast(rows),
-        .use_short = spec.use_short,
-    };
-    const inner_top = box.y + 1 + spec.v_pad;
-    for (bindings, 0..) |b, i| {
-        const c = i / rows;
-        const r = i % rows;
-        const txt = if (spec.use_short) b.label else b.description;
-        out.items_buf[out.items_len] = .{
-            .x = col_x[c],
-            .y = inner_top + @as(u16, @intCast(r)),
-            .label_x = col_x[c] + key_widths[c] + spec.key_gap,
-            .label_max_w = text_widths[c],
-            .key = b.displayKey(),
-            .text = txt,
-        };
-        out.items_len += 1;
-    }
-    return out;
-}
-
-/// Computes the centred `?` overlay box and item positions so every binding in
-/// `bindings` appears inside `term_w × term_h`. Prefers one column with full
-/// descriptions, then adds columns, then switches to short footer labels.
-pub fn computeKeysOverlayLayout(
-    bindings: []const KeyBinding,
-    term_w: u16,
-    term_h: u16,
-) KeysOverlayLayout {
-    std.debug.assert(bindings.len <= max_overlay_items);
-
-    const Padding = struct { v: u16, h: u16, kg: u16, cg: u16 };
-    const paddings = [_]Padding{
-        .{ .v = 1, .h = 2, .kg = 2, .cg = 3 },
-        .{ .v = 0, .h = 1, .kg = 1, .cg = 2 },
-    };
-
-    for ([_]bool{ false, true }) |use_short| {
-        var cols: u8 = 1;
-        while (cols <= max_overlay_cols) : (cols += 1) {
-            for (paddings) |pad| {
-                if (buildOverlayCandidate(bindings, .{
-                    .use_short = use_short,
-                    .cols = cols,
-                    .v_pad = pad.v,
-                    .h_pad = pad.h,
-                    .key_gap = pad.kg,
-                    .col_gap = pad.cg,
-                }, term_w, term_h)) |layout| {
-                    return layout;
-                }
-            }
-        }
-    }
-
-    // Fallback for terminals smaller than 40x12: clamp the box inside the screen.
-    const box_w = term_w;
-    const box_h = term_h;
-    return .{
-        .box = .{ .x = 0, .y = 0, .w = box_w, .h = box_h },
-        .cols = 1,
-        .rows = 0,
-        .use_short = true,
-    };
+    return wrapHintGroups(&left, &.{}, .{ .key = "Ctrl-C", .label = "quit" }, max_width);
 }
 
 pub const max_todo_items: usize = 200;
@@ -670,7 +405,7 @@ pub const CardLayout = struct {
     interior: Rect,
     /// Area inside `interior` above the bottom bar/hint row where particles may move.
     particle_area: Rect,
-    digits_pos: ?struct { x: u16, y: u16, w: u16 } = null,
+    digits_pos: ?struct { x: u16, y: u16 } = null,
     title_x: u16,
     title_y: u16,
     title_max_w: u16,
@@ -762,7 +497,7 @@ pub fn computeCardLayout(in: CardInputs) CardLayout {
         .outer = outer,
         .interior = interior,
         .particle_area = particle_area,
-        .digits_pos = if (has_digits) .{ .x = dx, .y = d_top, .w = in.digits_cols } else null,
+        .digits_pos = if (has_digits) .{ .x = dx, .y = d_top } else null,
         .title_x = text_x,
         .title_y = d_top + 1,
         .title_max_w = text_max_w,
@@ -1784,10 +1519,7 @@ test "fitMainHints keeps every applicable hint in group order without overflowin
         .{ .key = "n", .label = "notes" },
         .{ .key = "h", .label = "history" },
     };
-    const want_right = [_]Hint{
-        .{ .key = "?", .label = "keys" },
-        .{ .key = "q", .label = "quit" },
-    };
+    const want_right: ?Hint = .{ .key = "q", .label = "quit" };
 
     for (states) |entry| {
         var want_left: [16]Hint = undefined;
@@ -1809,14 +1541,14 @@ test "fitMainHints keeps every applicable hint in group order without overflowin
         for ([_]usize{ 78, 58, 48 }) |w| {
             const wrapped = fitMainHints(entry.state, w);
             if (w == 78) try std.testing.expectEqual(@as(usize, 2), wrapped.rows().len);
-            try std.testing.expectEqualDeep(&want_right, wrapped.rows()[0].right());
+            try std.testing.expectEqualDeep(want_right, wrapped.rows()[0].right);
 
             var got_left: [16]Hint = undefined;
             var gn: usize = 0;
             var group_b_starts_new_row = false;
             for (wrapped.rows(), 0..) |row, ri| {
                 try std.testing.expect(row.totalWidth() <= w);
-                if (ri > 0) try std.testing.expectEqual(@as(usize, 0), row.right().len);
+                if (ri > 0) try std.testing.expectEqual(@as(?Hint, null), row.right);
                 if (gn == group_a_len and ri > 0 and row.left().len > 0) {
                     group_b_starts_new_row = true;
                 }
@@ -1831,11 +1563,8 @@ test "fitMainHints keeps every applicable hint in group order without overflowin
     }
 }
 
-test "fitNotesHints and fitHistoryHints wrap without dropping and keep ? keys and Esc/q back" {
-    const want_right = [_]Hint{
-        .{ .key = "?", .label = "keys" },
-        .{ .key = "Esc/q", .label = "back" },
-    };
+test "fitNotesHints and fitHistoryHints wrap without dropping and keep Esc/q back" {
+    const want_right: ?Hint = .{ .key = "Esc/q", .label = "back" };
     const want_notes_left = [_]Hint{
         .{ .key = "a", .label = "add" },
         .{ .key = "e", .label = "edit" },
@@ -1849,7 +1578,7 @@ test "fitNotesHints and fitHistoryHints wrap without dropping and keep ? keys an
 
     for ([_]usize{ 78, 58, 48, 30 }) |w| {
         const n = fitNotesHints(w);
-        try std.testing.expectEqualDeep(&want_right, n.rows()[0].right());
+        try std.testing.expectEqualDeep(want_right, n.rows()[0].right);
         var got_n: [8]Hint = undefined;
         var ni: usize = 0;
         for (n.rows()) |row| {
@@ -1862,7 +1591,7 @@ test "fitNotesHints and fitHistoryHints wrap without dropping and keep ? keys an
         try std.testing.expectEqualDeep(&want_notes_left, got_n[0..ni]);
 
         const h = fitHistoryHints(w);
-        try std.testing.expectEqualDeep(&want_right, h.rows()[0].right());
+        try std.testing.expectEqualDeep(want_right, h.rows()[0].right);
         var got_h: [8]Hint = undefined;
         var hi: usize = 0;
         for (h.rows()) |row| {
@@ -1876,62 +1605,8 @@ test "fitNotesHints and fitHistoryHints wrap without dropping and keep ? keys an
     }
 }
 
-test "computeKeysOverlayLayout fits every binding inside the screen from 80x24 down to 40x12" {
-    const Size = struct { w: u16, h: u16 };
-    const sizes = [_]Size{
-        .{ .w = 80, .h = 24 },
-        .{ .w = 60, .h = 20 },
-        .{ .w = 50, .h = 16 },
-        .{ .w = 40, .h = 12 },
-    };
-    const sets = [_][]const KeyBinding{
-        &main_key_bindings,
-        &notes_key_bindings,
-        &history_key_bindings,
-    };
-
-    for (sets) |bindings| {
-        for (sizes) |sz| {
-            const layout = computeKeysOverlayLayout(bindings, sz.w, sz.h);
-            const screen: Rect = .{ .x = 0, .y = 0, .w = sz.w, .h = sz.h };
-            try std.testing.expect(layout.box.inside(screen));
-            try std.testing.expectEqual(bindings.len, layout.items().len);
-
-            const inner_left = layout.box.x + 1;
-            const inner_right = layout.box.x + layout.box.w - 1;
-            const inner_top = layout.box.y + 1;
-            const inner_bottom = layout.box.y + layout.box.h - 1;
-
-            for (layout.items(), 0..) |item, i| {
-                try std.testing.expectEqualStrings(bindings[i].displayKey(), item.key);
-                try std.testing.expect(item.y >= inner_top and item.y < inner_bottom);
-                try std.testing.expect(item.x >= inner_left);
-                try std.testing.expect(item.label_x >= item.x + item.key.len + 1);
-                try std.testing.expect(item.label_x + item.text.len <= inner_right);
-                // Ensure no two items on the same row overlap.
-                for (layout.items()[i + 1 ..]) |other| {
-                    if (other.y != item.y) continue;
-                    const item_end = item.label_x + item.text.len;
-                    const other_end = other.label_x + other.text.len;
-                    try std.testing.expect(item_end < other.x or other_end < item.x);
-                }
-            }
-        }
-    }
-
-    // Main at 80x24 uses a single column with full descriptions; 50x16 switches to
-    // multiple columns and still includes the last binding (`q, Ctrl-C`).
-    const wide_main = computeKeysOverlayLayout(&main_key_bindings, 80, 24);
-    try std.testing.expectEqual(@as(u8, 1), wide_main.cols);
-    try std.testing.expect(!wide_main.use_short);
-
-    const compact_main = computeKeysOverlayLayout(&main_key_bindings, 50, 16);
-    try std.testing.expect(compact_main.cols >= 2);
-    try std.testing.expectEqualStrings("q, Ctrl-C", compact_main.items()[compact_main.items().len - 1].key);
-}
-
 test "form and delete confirmation footers wrap without dropping and right-align Ctrl-C quit" {
-    const want_right = [_]Hint{.{ .key = "Ctrl-C", .label = "quit" }};
+    const want_right: ?Hint = .{ .key = "Ctrl-C", .label = "quit" };
     const Case = struct {
         fit: *const fn (usize) WrappedHints,
         want_left: []const Hint,
@@ -1965,12 +1640,12 @@ test "form and delete confirmation footers wrap without dropping and right-align
     for (cases) |c| {
         for ([_]usize{ 78, 58, 48 }) |w| {
             const wrapped = c.fit(w);
-            try std.testing.expectEqualDeep(&want_right, wrapped.rows()[0].right());
+            try std.testing.expectEqualDeep(want_right, wrapped.rows()[0].right);
             var got: [8]Hint = undefined;
             var n: usize = 0;
             for (wrapped.rows(), 0..) |row, ri| {
                 try std.testing.expect(row.totalWidth() <= w);
-                if (ri > 0) try std.testing.expectEqual(@as(usize, 0), row.right().len);
+                if (ri > 0) try std.testing.expectEqual(@as(?Hint, null), row.right);
                 for (row.left()) |h| {
                     got[n] = h;
                     n += 1;
@@ -2047,7 +1722,7 @@ test "chooseLayout switches at 60x20 and computeCardLayout keeps occupied cells 
         // All three digit rows are covered when digits are shown.
         if (card.digits_pos) |dp| {
             try std.testing.expect(card.isOccupied(dp.x, dp.y));
-            try std.testing.expect(card.isOccupied(dp.x + dp.w - 1, dp.y + 2));
+            try std.testing.expect(card.isOccupied(dp.x + c.digits_cols - 1, dp.y + 2));
         }
     }
 }

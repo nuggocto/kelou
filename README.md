@@ -87,15 +87,14 @@ Letters work in either case. Titles keep the case you type.
 | `e` | Rename the selected task |
 | `d` | Mark the selected task done |
 | `x` | Delete the selected task (asks `y/n`; `y` or `Y` deletes) |
-| `n` | Open notes for the selected task (`a` add, `e` edit, `x` delete, `?` keys, `Esc`/`q` back) |
-| `h` | Open History (`j`/`k` move, `Enter` reopen into Todo, `?` keys, `Esc`/`q` back) |
+| `n` | Open notes for the selected task (`a` add, `e` edit, `x` delete, `Esc`/`q` back) |
+| `h` | Open History (`j`/`k` move, `Enter` reopen into Todo, `Esc`/`q` back) |
 | `Space` | Start focus when idle, expired, or on a break; pause or resume focus |
 | `p` | Pause or resume the active interval (focus or break) |
 | `b` | Start a break |
 | `s` | Stop the timer |
 | `t` | Open Settings: Focus and Break minutes, plus Seasons (`Northern` or `Southern`; `Tab`/`Up`/`Down` move, `Left`/`Right`/`Space` switch Seasons, `Enter` saves, `Esc` cancels) |
 | `m` | Turn the timer card's seasonal motion on or off (remembered across restarts) |
-| `?` | Show every key for the current view (Main, Notes, and History) |
 | `q`, `Ctrl-C` | Quit |
 
 The timer card shows snow, petals, fireflies, or leaves for the current

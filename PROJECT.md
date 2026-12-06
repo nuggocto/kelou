@@ -50,7 +50,8 @@ AUR, and the Nix flake.
 
                              "One thing at a time."
 
- Space pause   b break   s stop   d done   a add   n notes      ? keys   q quit
+ Space/p pause   s stop   m motion   t settings                          q quit
+ j/k move   Enter pick   a add   e edit   d done   x del   n notes   h history
 ```
 
 1. Open `kelou`. Yesterday's unfinished task and last note are still
@@ -167,7 +168,6 @@ keys):
 | `t` | Open Settings: Focus (min), Break (min) and Seasons (Northern or Southern) |
 | `m` | Turn seasonal motion on or off (remembered) |
 | `h` | Open History |
-| `?` | Show all keys |
 | `q`, `Ctrl-C` | Quit |
 
 `a` adds a task to Todo; if there is no Current task, the new task becomes
@@ -223,7 +223,7 @@ In the full layout, content is capped at 84 columns and centred horizontally:
   hint boundaries instead of dropping hints. Each key is bold and its label is
   dim, separated by three spaces.
   - Group A starts on row 1 with the state keys, then `m motion` and
-    `t settings`, with `? keys` and `q quit` right-aligned on row 1:
+    `t settings`, with `q quit` right-aligned on row 1:
     - Running focus: `Space/p pause`, `s stop`.
     - Paused focus: `Space/p resume`, `s stop`.
     - Running break: `Space focus`, `p pause`, `s stop`.
@@ -236,20 +236,14 @@ In the full layout, content is capped at 84 columns and centred horizontally:
     footer wraps onto more rows and the lists yield vertical space, keeping Todo
     ahead of Done today. The message row stays directly above the footer.
   - Notes (`a add`, `e edit`, `x del`, `j/k move`) and History (`Enter reopen`,
-    `j/k move`) use the same wrapper with `? keys` and `Esc/q back`
-    right-aligned on the first row.
+    `j/k move`) use the same wrapper with `Esc/q back` right-aligned on the
+    first row.
   - While a form or delete confirmation is open, the footer replaces the
     underlying view's hints with that mode's keys (`Enter save`, `Esc cancel`
     for New task / Edit title; `Tab/↑↓ next`, `←/→/Space switch`, `Enter save`,
     `Esc cancel` for Settings; `y delete`, `any other key cancel` for delete
     confirmations) and right-aligned `Ctrl-C quit`, using the same wrapper with
     no inline hint row under the form.
-- **`?` overlay.** Works from the main screen, Notes, and History (not while a
-  text input, Settings, or a delete confirmation is open), showing every binding
-  for the current view (`q, Ctrl-C` on the main quit row). Fits at any terminal
-  size down to 40×12 without cutting rows: one column with full descriptions
-  when it fits, more columns when needed, then short footer labels in as many
-  columns as needed. Any key closes it and returns to the same view.
 - **Notes view.** Opens with a breadcrumb header `kelou › <task title> › Notes`
   and the note count on the right. Each note shows a dim timestamp on the right
   formatted from `updated_at_ms`: `today 14:02`, `yesterday 09:10`,
@@ -562,7 +556,7 @@ After notes land in `0.0.2`, try this on a Linux desktop:
 | 1. Timer across workspaces (`0.0.1`) | Zig 0.17.1 package, hand-written SQLite bindings, versioned schema, libvaxis TUI, Current task, editable focus/break durations, pause/resume and a Waybar watcher. | Close the TUI, restart the bar midway through focus, then reopen the TUI. Both agree on the task and deadline. |
 | 2. Daily workflow (`0.0.2`) | Todo, task notes, Done today, History and daily quotes. | A `0.0.1` database opens with its Current task and timer intact. Reopen yesterday's completed task with its notes intact. Midnight changes the quote and today's list without disturbing a running timer. |
 | 3. Linux release (`0.1.0`) | GitHub release with an x86_64 binary tarball and checksum, `PKGBUILD` for the AUR package `kelou-bin`, flake package, and a Waybar example and an Omarchy Shell example. | On Arch, install `kelou-bin` from the AUR, and install through Nix, following the README. Run the release binary from its tarball. On native Arch with Hyprland and on Omarchy, open the TUI from the bar and pause from another workspace. |
-| 4. TUI design (`0.2.0`) | Rounded timer card with big digits, centred 84-column full layout and compact fallback, fitted key hints and `?` overlay, Settings with Seasons, seasonal card motion, and Notes/History timestamps and headers. | At 80×24 the full layout shows the card and every key hint, in two rows, with none cut or dropped. Switching Seasons to Southern in December shows fireflies instead of snow, and the setting survives a restart. `m` turns motion off and that also survives a restart. |
+| 4. TUI design (`0.2.0`) | Rounded timer card with big digits, centred 84-column full layout and compact fallback, fitted key hints, Settings with Seasons, seasonal card motion, and Notes/History timestamps and headers. | At 80×24 the full layout shows the card and every key hint, in two rows, with none cut or dropped. Switching Seasons to Southern in December shows fireflies instead of snow, and the setting survives a restart. `m` turns motion off and that also survives a restart. |
 
 The first release is done when it can carry a real day's work without a
 second timer, a scratch file for the next step, or a terminal kept visible.
