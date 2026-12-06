@@ -197,8 +197,11 @@ In the full layout, content is capped at 84 columns and centred horizontally:
   when idle. Interior height is 7 rows, or 9 rows when the terminal has 28 or
   more rows.
   - While an interval is running or paused, the countdown renders in three-row
-    digits built from heavy box-drawing characters in the state colour. Beside
-    the digits sit the Current title in bold and the latest note dim below it.
+    digits built from heavy box-drawing characters in the state colour. The
+    digits draw the exact string the shared countdown formatter produces,
+    including the `H:MM:SS` form for an hour or more (up to `3:00:00`), so the
+    card and the bar always agree. Beside the digits sit the Current title in
+    bold and the latest note dim below it.
   - The last interior row holds the progress bar (same elapsed/remaining fill
     rule) with a dim `of <N>m` label on the right (for example `of 25m`).
   - `Ready` shows the Current title, the latest note, and a dim hint on the
