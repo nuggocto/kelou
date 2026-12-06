@@ -259,6 +259,8 @@ pub const max_done_today_items: usize = 100;
 pub const max_notes_items: usize = 100;
 pub const max_history_items: usize = 300;
 pub const max_day_heading_bytes: usize = 24;
+pub const max_note_timestamp_bytes: usize = 32;
+pub const max_note_count_bytes: usize = 24;
 pub const max_delete_prompt_bytes: usize = 96;
 const max_prompt_title_bytes: usize = 40;
 
@@ -554,13 +556,60 @@ pub fn formatDayHeading(
     return writeFixed(buf, "{s} {d} {s} {d}", .{ wday, d.day, mon, d.year });
 }
 
-/// Groups completed tasks (ordered newest `completed_at_ms` first) by local calendar day.
-/// Caller owns the returned slice.
+/// Formats a History day heading: `Yesterday` for the local day before
+/// `today_day`, otherwise `formatDayHeading` against `today_day`'s year.
+pub fn formatHistoryDayHeading(
+    buf: *[max_day_heading_bytes]u8,
+    day_number: i64,
+    today_day: i64,
+) []const u8 {
+    if (day_number == today_day - 1) {
+        return writeFixed(buf, "Yesterday", .{});
+    }
+    const today_year = localtime.civilFromDays(today_day).year;
+    return formatDayHeading(buf, day_number, today_year);
+}
+
+/// Formats a note's `updated_at_ms` relative to `now_ms` in the injected local
+/// timezone: `today 14:02`, `yesterday 09:10`, `Thu 4 Dec 09:15`, or
+/// `Thu 4 Dec 2025 09:15` for other years.
+pub fn formatNoteTimestamp(
+    buf: *[max_note_timestamp_bytes]u8,
+    timestamp_ms: i64,
+    now_ms: i64,
+    lt: localtime.LocalTime,
+) []const u8 {
+    const today = lt.dayNumber(now_ms);
+    const note_day = lt.dayNumber(timestamp_ms);
+    const tod = lt.timeOfDay(timestamp_ms);
+    if (note_day == today) {
+        return writeFixed(buf, "today {d:0>2}:{d:0>2}", .{ tod.hour, tod.minute });
+    }
+    if (note_day == today - 1) {
+        return writeFixed(buf, "yesterday {d:0>2}:{d:0>2}", .{ tod.hour, tod.minute });
+    }
+    const today_year = localtime.civilFromDays(today).year;
+    var day_buf: [max_day_heading_bytes]u8 = undefined;
+    const day_str = formatDayHeading(&day_buf, note_day, today_year);
+    return writeFixed(buf, "{s} {d:0>2}:{d:0>2}", .{ day_str, tod.hour, tod.minute });
+}
+
+/// Formats the right-aligned note count shown in the Notes breadcrumb header.
+pub fn formatNoteCount(buf: *[max_note_count_bytes]u8, count: usize) []const u8 {
+    return switch (count) {
+        0 => writeFixed(buf, "No notes", .{}),
+        1 => writeFixed(buf, "1 note", .{}),
+        else => writeFixed(buf, "{d} notes", .{count}),
+    };
+}
+
+/// Groups completed tasks (ordered newest `completed_at_ms` first) by local calendar day,
+/// labelling `today_day - 1` as `Yesterday`. Caller owns the returned slice.
 pub fn groupHistoryByDay(
     allocator: std.mem.Allocator,
     rows: []const store.TaskRow,
     lt: localtime.LocalTime,
-    current_year: i32,
+    today_day: i64,
 ) std.mem.Allocator.Error![]HistoryGroup {
     if (rows.len == 0) return &.{};
 
@@ -582,7 +631,7 @@ pub fn groupHistoryByDay(
         const day = lt.dayNumber(row.completed_at_ms.?);
         if (i == 0 or day != groups[g - 1].day_number) {
             groups[g] = .{ .day_number = day, .start = i, .len = 1 };
-            const h = formatDayHeading(&groups[g].heading_buf, day, current_year);
+            const h = formatHistoryDayHeading(&groups[g].heading_buf, day, today_day);
             groups[g].heading_len = @intCast(h.len);
             g += 1;
         } else {
@@ -1169,7 +1218,8 @@ test "groupHistoryByDay groups newest day first and respects local midnight" {
         },
     };
 
-    const groups = try groupHistoryByDay(std.testing.allocator, &rows, lt, 2026);
+    const day28 = localtime.daysFromCivil(2026, 11, 28);
+    const groups = try groupHistoryByDay(std.testing.allocator, &rows, lt, day28);
     defer std.testing.allocator.free(groups);
 
     const Want = struct {
@@ -1179,7 +1229,7 @@ test "groupHistoryByDay groups newest day first and respects local midnight" {
         len: usize,
     };
     const expected = [_]Want{
-        .{ .day = day27, .heading = "Fri 27 Nov", .start = 0, .len = 2 },
+        .{ .day = day27, .heading = "Yesterday", .start = 0, .len = 2 },
         .{ .day = day26, .heading = "Thu 26 Nov", .start = 2, .len = 1 },
         .{ .day = day_prev_year, .heading = "Wed 31 Dec 2025", .start = 3, .len = 1 },
     };
@@ -1192,8 +1242,84 @@ test "groupHistoryByDay groups newest day first and respects local midnight" {
         try std.testing.expectEqual(want.len, got.len);
     }
 
-    const empty = try groupHistoryByDay(std.testing.allocator, &.{}, lt, 2026);
+    const empty = try groupHistoryByDay(std.testing.allocator, &.{}, lt, day28);
     try std.testing.expectEqual(@as(usize, 0), empty.len);
+}
+
+test "formatNoteTimestamp handles today, yesterday across midnight and New Year, and earlier dates" {
+    const utcMs = struct {
+        fn make(year: i32, month: u8, day: u8, hour: u8, min: u8) i64 {
+            return localtime.daysFromCivil(year, month, day) * localtime.ms_per_day +
+                @as(i64, hour) * localtime.ms_per_hour +
+                @as(i64, min) * localtime.ms_per_minute;
+        }
+    }.make;
+
+    // Europe/Paris is UTC+1 in winter: 2026-12-06 00:15 local is 2026-12-05 23:15 UTC.
+    {
+        const tz = localtime.TzGuard.set("Europe/Paris");
+        defer tz.restore();
+        const lt = localtime.LocalTime.system;
+        var buf: [max_note_timestamp_bytes]u8 = undefined;
+
+        const now_afternoon = utcMs(2026, 12, 6, 15, 0); // 16:00 local on Sun 6 Dec 2026
+        try std.testing.expectEqualStrings(
+            "today 14:02",
+            formatNoteTimestamp(&buf, utcMs(2026, 12, 6, 13, 2), now_afternoon, lt),
+        );
+        try std.testing.expectEqualStrings(
+            "yesterday 09:10",
+            formatNoteTimestamp(&buf, utcMs(2026, 12, 5, 8, 10), now_afternoon, lt),
+        );
+        try std.testing.expectEqualStrings(
+            "Fri 4 Dec 09:15",
+            formatNoteTimestamp(&buf, utcMs(2026, 12, 4, 8, 15), now_afternoon, lt),
+        );
+        try std.testing.expectEqualStrings(
+            "Thu 4 Dec 2025 09:15",
+            formatNoteTimestamp(&buf, utcMs(2025, 12, 4, 8, 15), now_afternoon, lt),
+        );
+
+        // Across local midnight while UTC is still 2026-12-05:
+        // 23:15 UTC = 00:15 local (6 Dec), 22:50 UTC = 23:50 local (5 Dec).
+        const just_after_midnight = utcMs(2026, 12, 5, 23, 15);
+        const just_before_midnight = utcMs(2026, 12, 5, 22, 50);
+        try std.testing.expectEqualStrings(
+            "yesterday 23:50",
+            formatNoteTimestamp(&buf, just_before_midnight, just_after_midnight, lt),
+        );
+
+        // Across New Year: 31 Dec 2025 23:45 local viewed on 1 Jan 2026 00:30 local
+        // must read `yesterday 23:45`, while 30 Dec 2025 includes the year.
+        const new_year_now = utcMs(2025, 12, 31, 23, 30); // 2026-01-01 00:30 local
+        const dec31 = utcMs(2025, 12, 31, 22, 45); // 2025-12-31 23:45 local
+        const dec30 = utcMs(2025, 12, 30, 17, 0); // 2025-12-30 18:00 local
+        try std.testing.expectEqualStrings(
+            "yesterday 23:45",
+            formatNoteTimestamp(&buf, dec31, new_year_now, lt),
+        );
+        try std.testing.expectEqualStrings(
+            "Tue 30 Dec 2025 18:00",
+            formatNoteTimestamp(&buf, dec30, new_year_now, lt),
+        );
+
+        // History heading across New Year also labels 31 Dec as Yesterday.
+        var hbuf: [max_day_heading_bytes]u8 = undefined;
+        const jan1_day = lt.dayNumber(new_year_now);
+        try std.testing.expectEqualStrings(
+            "Yesterday",
+            formatHistoryDayHeading(&hbuf, lt.dayNumber(dec31), jan1_day),
+        );
+        try std.testing.expectEqualStrings(
+            "Tue 30 Dec 2025",
+            formatHistoryDayHeading(&hbuf, lt.dayNumber(dec30), jan1_day),
+        );
+    }
+
+    var cbuf: [max_note_count_bytes]u8 = undefined;
+    try std.testing.expectEqualStrings("No notes", formatNoteCount(&cbuf, 0));
+    try std.testing.expectEqualStrings("1 note", formatNoteCount(&cbuf, 1));
+    try std.testing.expectEqualStrings("3 notes", formatNoteCount(&cbuf, 3));
 }
 
 test "scrollWindow keeps focus visible, handles multi-line spans, and clamps" {
