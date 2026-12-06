@@ -504,14 +504,14 @@ pub fn computeCardLayout(in: CardInputs) CardLayout {
 
     const title_vis = @min(in.title_cols, text_max_w);
     if (cursor_x) |cx| {
-        layout.addOccupied(.{ .x = cx, .y = layout.title_y, .w = title_vis + 2, .h = 1 });
+        layout.addOccupied(.{ .x = cx -| 1, .y = layout.title_y, .w = title_vis + 4, .h = 1 });
     } else if (title_vis > 0) {
-        layout.addOccupied(.{ .x = text_x, .y = layout.title_y, .w = title_vis, .h = 1 });
+        layout.addOccupied(.{ .x = text_x -| 1, .y = layout.title_y, .w = title_vis + 2, .h = 1 });
     }
 
     const sub_vis = @min(in.sub_cols, text_max_w);
     if (sub_vis > 0) {
-        layout.addOccupied(.{ .x = text_x, .y = layout.sub_y, .w = sub_vis, .h = 1 });
+        layout.addOccupied(.{ .x = text_x -| 1, .y = layout.sub_y, .w = sub_vis + 2, .h = 1 });
     }
 
     // Reserve the entire bottom interior row (progress bar + label, or Ready hint).

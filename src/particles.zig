@@ -445,3 +445,48 @@ test "shouldStep matches timer state, motion flag, and terminal focus" {
         }
     }
 }
+
+test "drawableCell keeps a one-cell margin left and right of title and subtitle" {
+    const particleAt = struct {
+        fn make(x: u16, y: u16) Particle {
+            return .{
+                .x = @floatFromInt(x),
+                .x0 = @floatFromInt(x),
+                .y = @floatFromInt(y),
+                .vy = 0.0,
+                .phase = 0.0,
+                .glyph = "·",
+                .color_index = 3,
+                .dim = true,
+                .life = 0,
+                .max_life = 20,
+            };
+        }
+    }.make;
+
+    const title_cols: u16 = 24;
+    const sub_cols: u16 = 18;
+    for ([_]bool{ false, true }) |selected| {
+        const card = view.computeCardLayout(.{
+            .term_w = 80,
+            .term_h = 24,
+            .digits_cols = 0,
+            .title_cols = title_cols,
+            .sub_cols = sub_cols,
+            .label_cols = 0,
+            .current_selected = selected,
+        });
+
+        const title_left = (card.cursor_x orelse card.title_x) - 1;
+        const title_right = card.title_x + title_cols;
+        try std.testing.expectEqual(@as(?DrawCell, null), drawableCell(particleAt(title_left, card.title_y), &card));
+        try std.testing.expectEqual(@as(?DrawCell, null), drawableCell(particleAt(title_right, card.title_y), &card));
+        try std.testing.expect(drawableCell(particleAt(title_right + 1, card.title_y), &card) != null);
+
+        const sub_left = card.sub_x - 1;
+        const sub_right = card.sub_x + sub_cols;
+        try std.testing.expectEqual(@as(?DrawCell, null), drawableCell(particleAt(sub_left, card.sub_y), &card));
+        try std.testing.expectEqual(@as(?DrawCell, null), drawableCell(particleAt(sub_right, card.sub_y), &card));
+        try std.testing.expect(drawableCell(particleAt(sub_right + 1, card.sub_y), &card) != null);
+    }
+}
