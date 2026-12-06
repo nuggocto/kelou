@@ -949,3 +949,41 @@ test "TUI Notes at 60x20 ends a cut note line with an ellipsis and keeps its tim
     pty.pid = 0;
     try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
 }
+
+test "TUI compact layout at 50x16 ends a cut Current title with an ellipsis and keeps state text" {
+    const linux = std.os.linux;
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(data_home);
+    try tmp.dir.createDir(std.testing.io, "kelou", .default_dir);
+    const db_path = try std.fmt.allocPrintSentinel(allocator, "{s}/kelou/kelou.db", .{data_home}, 0);
+    defer allocator.free(db_path);
+
+    const now_ms = kelou.clock.nowMs(std.testing.io);
+    {
+        var db = try Store.open(db_path, .create, .{ .clock = kelou.clock.Clock.fixed(&now_ms) });
+        defer db.close();
+        _ = try db.addTask(
+            "Fix-keyboard-navigation-across-narrow-compact-terminals",
+            kelou.clock.Clock.fixed(&now_ms),
+        );
+    }
+
+    var pty = try PtyChild.spawnWithSize(allocator, data_home, null, 50, 16);
+    defer pty.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+
+    try waitForPtyText(allocator, pty.master_fd, &out, "Current", 2_000);
+    try waitForPtyText(allocator, pty.master_fd, &out, "Idle", 2_000);
+    try waitForPtyText(allocator, pty.master_fd, &out, "Fix-keyboard", 2_000);
+    try waitForPtyText(allocator, pty.master_fd, &out, "…", 2_000);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "compact-terminals") == null);
+
+    try writeAllFd(pty.master_fd, "q");
+    const st = try waitChildExit(pty.pid, 2_000);
+    pty.pid = 0;
+    try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+}

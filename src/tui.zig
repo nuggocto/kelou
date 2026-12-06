@@ -1712,12 +1712,19 @@ fn drawMainCompact(win: vaxis.Window, app: *AppState, model: *const view.Model) 
         app.palette.selectedStyle()
     else
         .{};
+    const title_max_w = status_col -| (layout_value_col + 2);
+    const task_disp = truncateWithEllipsis(
+        win,
+        app.render_arena.allocator(),
+        model.task_text,
+        title_max_w,
+    );
     printClipped(
         win,
         1,
         layout_value_col,
-        status_col -| (layout_value_col + 2),
-        model.task_text,
+        title_max_w,
+        task_disp,
         task_style,
     );
     printAt(win, 1, status_col, status, app.palette.stateStyle(model.state));
@@ -1741,13 +1748,16 @@ fn drawMainCompact(win: vaxis.Window, app: *AppState, model: *const view.Model) 
 
     // Optional Last note row under Current.
     if (model.last_note_first_line) |line| {
-        const display_line = view.expandTabs(app.render_arena.allocator(), line) catch line;
+        const alloc = app.render_arena.allocator();
+        const expanded = view.expandTabs(alloc, line) catch line;
+        const note_max_w = win.width -| (layout_value_col + layout_pad);
+        const display_line = truncateWithEllipsis(win, alloc, expanded, note_max_w);
         printAt(win, next_row, layout_pad, "Last note", .{ .dim = true });
         printClipped(
             win,
             next_row,
             layout_value_col,
-            win.width -| (layout_value_col + layout_pad),
+            note_max_w,
             display_line,
             .{ .dim = true },
         );
