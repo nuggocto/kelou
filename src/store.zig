@@ -237,6 +237,8 @@ const sql_reopen_task =
 const sql_delete_task = "DELETE FROM tasks WHERE id = ?1;";
 const sql_update_settings =
     "UPDATE state SET focus_minutes = ?1, rest_minutes = ?2, southern_seasons = ?3 WHERE id = 1;";
+const sql_update_motion =
+    "UPDATE state SET motion_enabled = ?1 WHERE id = 1;";
 
 const sql_list_todo =
     \\SELECT t.id, t.title, t.created_at_ms, t.completed_at_ms
@@ -758,6 +760,23 @@ pub const Store = struct {
         try tx.commit();
     }
 
+    /// Saves `motion_enabled` in one BEGIN IMMEDIATE transaction without
+    /// touching the timer or other settings.
+    pub fn setMotion(self: *Store, enabled: bool) Error!void {
+        var tx = try Transaction.begin(&self.db);
+        defer tx.rollbackUnlessCommitted();
+
+        {
+            var stmt = try self.db.prepare(sql_update_motion);
+            defer stmt.finalize();
+
+            try stmt.bindInt64(1, @intFromBool(enabled));
+            if (try stmt.step() != .done) return error.SqliteFailed;
+        }
+
+        try tx.commit();
+    }
+
     pub fn dataVersion(self: *Store) Error!i64 {
         var stmt = try self.db.prepare("PRAGMA data_version;");
         defer stmt.finalize();
@@ -1255,6 +1274,48 @@ test "setSettings saves durations and seasons atomically without touching timer,
         try std.testing.expectEqual(Durations.defaults, loaded.durations);
         try std.testing.expect(!loaded.southern_seasons);
         try std.testing.expectEqual(running_timer, loaded.snapshot.timer);
+    }
+}
+
+test "setMotion persists across reload and reopening" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "motion.db");
+    defer std.testing.allocator.free(path);
+
+    const t0: i64 = 1_700_000_000_000;
+    const clk = clock.Clock.fixed(&t0);
+    var buf: [task.max_title_bytes]u8 = undefined;
+
+    {
+        var s = try Store.open(path, .create, .{ .clock = clk });
+        defer s.close();
+        try std.testing.expect((try s.load(&buf)).motion_enabled);
+
+        try s.setMotion(false);
+        try std.testing.expect(!(try s.load(&buf)).motion_enabled);
+    }
+
+    {
+        var r = try Store.open(path, .read_only, .{});
+        defer r.close();
+        try std.testing.expect(!(try r.load(&buf)).motion_enabled);
+        try std.testing.expectError(error.ReadOnly, r.setMotion(true));
+    }
+
+    {
+        var s = try Store.open(path, .create, .{ .clock = clk });
+        defer s.close();
+        try std.testing.expect(!(try s.load(&buf)).motion_enabled);
+
+        try s.setMotion(true);
+        try std.testing.expect((try s.load(&buf)).motion_enabled);
+    }
+
+    {
+        var r = try Store.open(path, .read_only, .{});
+        defer r.close();
+        try std.testing.expect((try r.load(&buf)).motion_enabled);
     }
 }
 

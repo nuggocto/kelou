@@ -12,6 +12,7 @@ pub const editor = @import("editor.zig");
 pub const keymap = @import("keymap.zig");
 pub const localtime = @import("localtime.zig");
 pub const open = @import("open.zig");
+pub const particles = @import("particles.zig");
 pub const paths = @import("paths.zig");
 pub const quotes = @import("quotes.zig");
 pub const season = @import("season.zig");
@@ -200,6 +201,7 @@ test {
     _ = keymap;
     _ = localtime;
     _ = open;
+    _ = particles;
     _ = paths;
     _ = quotes;
     _ = season;
