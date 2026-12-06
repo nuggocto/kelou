@@ -272,7 +272,11 @@ The main screen picks between two layouts via `view.chooseLayout`:
 Todo and Done today are loaded into a per-reload arena that resets on every
 refresh, and selection stays on the same task id across reloads (clamping if
 that task disappears). Both the timer card and the `?` overlay share
-`drawRoundedBox`. `src/season.zig` computes the calendar season (`winter`,
+`drawRoundedBox`. The timer card title and note, the compact `Current` and
+`Last note` rows, Todo, Done today, History rows, and note lines (before their
+timestamp) all cut to fit on a grapheme boundary and end with `…` through
+`truncateWithEllipsis` into the per-frame render arena. Text that fits stays
+unchanged. `src/season.zig` computes the calendar season (`winter`,
 `spring`, `summer`, `autumn`) from the local month via `localtime.LocalTime`
 and the `southern_seasons` setting, shifting Northern seasons by six months
 when `Southern` is selected. `src/particles.zig` runs the seasonal particle
