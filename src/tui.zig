@@ -37,6 +37,7 @@ const Mode = enum {
     edit_title,
     edit_durations,
     confirm_delete,
+    keys_overlay,
     notes,
     confirm_delete_note,
     history,
@@ -662,6 +663,10 @@ const AppState = struct {
 
         return switch (self.mode) {
             .main => self.handleMainKey(key),
+            .keys_overlay => {
+                if (!key.isModifier()) self.mode = .main;
+                return .none;
+            },
             .new_task, .edit_title => try self.handleTitleInputKey(key),
             .edit_durations => try self.handleDurationInputKey(key),
             .confirm_delete => self.handleConfirmDeleteKey(key),
@@ -748,6 +753,10 @@ const AppState = struct {
             .start_break => self.applyAction(.start_break),
             .stop => self.applyAction(.stop),
             .edit_durations => self.openDurationForm(),
+            .show_keys => {
+                self.setStaticMessage(null);
+                self.mode = .keys_overlay;
+            },
         }
         return .none;
     }
@@ -1391,7 +1400,7 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
     const msg_row = win.height -| 3;
     const quote_row = msg_row -| 1;
     const modal_rows: u16 = switch (app.mode) {
-        .main, .confirm_delete, .notes, .confirm_delete_note, .history => 0,
+        .main, .confirm_delete, .keys_overlay, .notes, .confirm_delete_note, .history => 0,
         .new_task, .edit_title => 3,
         .edit_durations => 4,
     };
@@ -1410,7 +1419,14 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
             .{ .dim = true, .italic = true },
         );
     }
-    drawFooter(win, app, if (model.message.len > 0) model.message else null, view.key_hints);
+    const hint_width: usize = win.width -| (layout_pad * 2);
+    drawFooter(
+        win,
+        app,
+        if (model.message.len > 0) model.message else null,
+        view.fitMainHints(model.state, hint_width),
+    );
+    if (app.mode == .keys_overlay) drawKeysOverlay(win, app);
 
     // Render while `model` is still on the stack: libvaxis cells borrow the
     // slices passed to `win.print` until `vx.render` flushes them.
@@ -1477,7 +1493,7 @@ fn drawFooter(
     win: vaxis.Window,
     app: *const AppState,
     message: ?[]const u8,
-    hints: []const u8,
+    hints: view.FittedHints,
 ) void {
     const hint_row = win.height -| 2;
     const msg_row = win.height -| 3;
@@ -1487,7 +1503,88 @@ fn drawFooter(
             printAt(win, msg_row, layout_pad, msg, style);
         }
     }
-    if (win.height > 2) printAt(win, hint_row, layout_pad, hints, .{ .dim = true });
+    if (win.height <= 2) return;
+    const avail = win.width -| (layout_pad * 2);
+    if (avail == 0) return;
+
+    var x: u16 = layout_pad;
+    for (hints.left(), 0..) |h, i| {
+        if (i > 0) x += view.hint_gap;
+        x = drawHint(win, hint_row, x, h);
+    }
+
+    const rw: u16 = @intCast(hints.rightWidth());
+    if (rw > 0 and rw <= avail) {
+        var rx: u16 = layout_pad + avail - rw;
+        for (hints.right(), 0..) |h, i| {
+            if (i > 0) rx += view.hint_gap;
+            rx = drawHint(win, hint_row, rx, h);
+        }
+    }
+}
+
+fn drawHint(win: vaxis.Window, row: u16, col: u16, h: view.Hint) u16 {
+    printAt(win, row, col, h.key, .{ .bold = true });
+    const label_col = col + @as(u16, @intCast(h.key.len)) + 1;
+    printAt(win, row, label_col, h.label, .{ .dim = true });
+    return label_col + @as(u16, @intCast(h.label.len));
+}
+
+fn drawKeysOverlay(win: vaxis.Window, app: *const AppState) void {
+    const bindings = &view.main_key_bindings;
+    const box_w: u16 = @min(win.width, 42);
+    const box_h: u16 = @min(win.height, @as(u16, @intCast(bindings.len + 4)));
+    if (box_w < 12 or box_h < 4) return;
+
+    const ox: u16 = (win.width - box_w) / 2;
+    const oy: u16 = (win.height - box_h) / 2;
+    const box = win.child(.{ .x_off = ox, .y_off = oy, .width = box_w, .height = box_h });
+    box.clear();
+
+    const border_style: vaxis.Style = .{ .fg = app.palette.fg(4) };
+    box.writeCell(0, 0, .{ .char = .{ .grapheme = "╭", .width = 1 }, .style = border_style });
+    box.writeCell(1, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = border_style });
+    printAt(box, 0, 3, "Keys", app.palette.selectedStyle());
+    var col: u16 = 8;
+    while (col + 1 < box_w) : (col += 1) {
+        box.writeCell(col, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = border_style });
+    }
+    box.writeCell(box_w - 1, 0, .{
+        .char = .{ .grapheme = "╮", .width = 1 },
+        .style = border_style,
+    });
+
+    var r: u16 = 1;
+    while (r + 1 < box_h) : (r += 1) {
+        box.writeCell(0, r, .{ .char = .{ .grapheme = "│", .width = 1 }, .style = border_style });
+        box.writeCell(box_w - 1, r, .{
+            .char = .{ .grapheme = "│", .width = 1 },
+            .style = border_style,
+        });
+    }
+
+    box.writeCell(0, box_h - 1, .{
+        .char = .{ .grapheme = "╰", .width = 1 },
+        .style = border_style,
+    });
+    col = 1;
+    while (col + 1 < box_w) : (col += 1) {
+        box.writeCell(col, box_h - 1, .{
+            .char = .{ .grapheme = "─", .width = 1 },
+            .style = border_style,
+        });
+    }
+    box.writeCell(box_w - 1, box_h - 1, .{
+        .char = .{ .grapheme = "╯", .width = 1 },
+        .style = border_style,
+    });
+
+    const max_items: usize = box_h -| 4;
+    for (bindings[0..@min(bindings.len, max_items)], 0..) |b, i| {
+        const row: u16 = 2 + @as(u16, @intCast(i));
+        printClipped(box, row, 3, 7, b.key, .{ .bold = true });
+        printClipped(box, row, 11, box_w -| 13, b.description, .{ .dim = true });
+    }
 }
 
 fn drawScrollingList(
@@ -1624,7 +1721,7 @@ fn drawNotesView(win: vaxis.Window, app: *AppState) void {
         printAt(win, notice_row, layout_pad, notice, .{ .dim = true });
     }
 
-    drawFooter(win, app, app.activeMessage(), view.notes_key_hints);
+    drawFooter(win, app, app.activeMessage(), view.fitNotesHints(win.width -| (layout_pad * 2)));
 }
 
 fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
@@ -1680,7 +1777,7 @@ fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
         printAt(win, notice_row, layout_pad, notice, .{ .dim = true });
     }
 
-    drawFooter(win, app, app.activeMessage(), view.history_key_hints);
+    drawFooter(win, app, app.activeMessage(), view.fitHistoryHints(win.width -| (layout_pad * 2)));
 }
 
 fn drawLists(
@@ -1782,7 +1879,7 @@ fn drawLists(
 
 fn drawModal(win: vaxis.Window, app: *AppState, row: u16) void {
     switch (app.mode) {
-        .main, .confirm_delete, .notes, .confirm_delete_note, .history => {},
+        .main, .confirm_delete, .keys_overlay, .notes, .confirm_delete_note, .history => {},
         .new_task, .edit_title => {
             const prompt = if (app.mode == .new_task) "New task" else "Edit title";
             printAt(win, row, layout_pad, prompt, .{ .bold = true });

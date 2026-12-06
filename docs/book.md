@@ -225,7 +225,17 @@ an input keeps the case you type):
 - `b`: start a break
 - `s`: stop the active timer
 - `t`: edit focus and break durations in minutes (`Tab` switches fields)
+- `?`: open a centred overlay listing all key bindings (any key closes it)
 - `q` or `Ctrl-C`: quit
+
+The footer key hints row is fitted to the terminal width by pure functions in
+`src/view.zig` (`fitMainHints`, `fitNotesHints`, `fitHistoryHints`) using the
+same `main_key_bindings` table that backs the `?` overlay. Keys draw bold and
+labels dim, separated by three spaces. On the main screen, state-specific timer
+keys come first, followed by remaining actions in priority order, with `? keys`
+and `q quit` right-aligned; narrow terminals drop low-priority hints instead of
+cutting text mid-word. Notes and History use the same fitter with `Esc back`
+right-aligned.
 
 The main screen shows **Current** (with phase and countdown on the right), an
 optional **Last note** row with the first line of the Current task's latest
