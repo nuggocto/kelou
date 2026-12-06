@@ -2,6 +2,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const vaxis = @import("vaxis");
 
+const bigdigits = @import("bigdigits.zig");
 const clock = @import("clock.zig");
 const editor = @import("editor.zig");
 const keymap = @import("keymap.zig");
@@ -173,6 +174,15 @@ const Palette = struct {
     }
 
     fn barFilledStyle(self: Palette, state: timer.State) vaxis.Style {
+        return .{ .fg = self.stateColor(state) };
+    }
+
+    fn cardBorderStyle(self: Palette, state: timer.State) vaxis.Style {
+        if (state == .idle) return .{ .dim = true };
+        return .{ .fg = self.stateColor(state) };
+    }
+
+    fn cardDigitsStyle(self: Palette, state: timer.State) vaxis.Style {
         return .{ .fg = self.stateColor(state) };
     }
 
@@ -1331,11 +1341,199 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
         app.activeMessage(),
     );
 
+    switch (view.chooseLayout(win.width, win.height)) {
+        .full => drawMainFull(win, app, &model, now_ms),
+        .compact => drawMainCompact(win, app, &model),
+    }
+    if (app.mode == .keys_overlay) drawKeysOverlay(win, app);
+
+    // Render while `model` is still on the stack: libvaxis cells borrow the
+    // slices passed to `win.print` until `vx.render` flushes them.
+    try vx.render(tty.writer());
+}
+
+fn drawMainFull(
+    win: vaxis.Window,
+    app: *AppState,
+    model: *const view.Model,
+    now_ms: i64,
+) void {
+    const w = view.contentWidth(win.width);
+    const ox = view.contentOriginX(win.width);
+
+    // Header row: `kelou` dim on the left, local date dim on the right.
+    printAt(win, 0, ox + 1, "kelou", .{ .dim = true });
+    var date_buf: [view.max_day_heading_bytes]u8 = undefined;
+    const raw_date = view.formatHeaderDate(&date_buf, now_ms, localtime.LocalTime.system);
+    const date_str = app.render_arena.allocator().dupe(u8, raw_date) catch raw_date;
+    const date_w: u16 = @intCast(win.gwidth(date_str));
+    if (w > date_w + 2) {
+        printAt(win, 0, ox + w - 1 - date_w, date_str, .{ .dim = true });
+    }
+
+    const card = drawTimerCard(win, app, model);
+
+    const hint_row = win.height -| 1;
+    const msg_row = win.height -| 2;
+    const quote_row = msg_row -| 1;
+    const modal_rows = activeModalRows(app.mode);
+    const modal_start = quote_row -| modal_rows;
+    const list_start = card.outer.y + card.outer.h + 1;
+    const list_end = if (modal_rows > 0) modal_start -| 1 else quote_row -| 1;
+
+    drawFullLists(win, app, model, ox, w, list_start, list_end);
+    if (modal_rows > 0 and modal_start >= list_start) {
+        drawModalAt(win, app, modal_start, ox + 2, ox + 16, ox + w - 2);
+    }
+
+    if (quote_row >= list_start) {
+        const quote = app.quoteLine();
+        const max_q = w -| 2;
+        const q_w: u16 = @min(@as(u16, @intCast(win.gwidth(quote))), max_q);
+        const q_col = ox + (w -| q_w) / 2;
+        printClipped(win, quote_row, q_col, max_q, quote, .{ .dim = true, .italic = true });
+    }
+
+    const hint_avail: usize = w -| 2;
+    drawFooterAt(
+        win,
+        app,
+        if (model.message.len > 0) model.message else null,
+        view.fitMainHints(model.state, hint_avail),
+        ox + 1,
+        w -| 2,
+        hint_row,
+        msg_row,
+    );
+}
+
+fn drawTimerCard(
+    win: vaxis.Window,
+    app: *AppState,
+    model: *const view.Model,
+) view.CardLayout {
+    const cur_selected = if (model.selected) |s| s.is_current else false;
+    const is_expired = model.state == .focus_expired or model.state == .rest_expired;
+
+    const note_display: ?[]const u8 = if (!is_expired) blk: {
+        const line = model.last_note_first_line orelse break :blk null;
+        break :blk view.expandTabs(app.render_arena.allocator(), line) catch line;
+    } else null;
+    const expired_hint = "b for a break, Space for another focus";
+    const sub_text: ?[]const u8 = if (is_expired) expired_hint else note_display;
+
+    var label_buf: [16]u8 = undefined;
+    const interval_label: []const u8 = if (model.interval_minutes > 0)
+        view.formatIntervalLabel(&label_buf, model.interval_minutes)
+    else
+        "";
+
+    const digits_cols: u16 = if (model.countdownText()) |cd|
+        bigdigits.displayWidth(cd)
+    else
+        0;
+
+    const card = view.computeCardLayout(.{
+        .term_w = win.width,
+        .term_h = win.height,
+        .digits_cols = digits_cols,
+        .title_cols = @intCast(win.gwidth(model.task_text)),
+        .sub_cols = if (sub_text) |s| @intCast(win.gwidth(s)) else 0,
+        .label_cols = @intCast(interval_label.len),
+        .current_selected = cur_selected,
+    });
+
+    drawRoundedBox(
+        win,
+        card.outer,
+        view.cardTitle(model.state),
+        app.palette.cardBorderStyle(model.state),
+        app.palette.stateStyle(model.state),
+        false,
+    );
+
+    if (model.countdownText()) |cd| {
+        const rendered = bigdigits.render(cd);
+        const dp = card.digits_pos.?;
+        const dig_style = app.palette.cardDigitsStyle(model.state);
+        for (0..bigdigits.height) |r| {
+            const copy = app.render_arena.allocator().dupe(u8, rendered.row(r)) catch rendered.row(r);
+            printClipped(
+                win,
+                dp.y + @as(u16, @intCast(r)),
+                dp.x,
+                card.interior.x + card.interior.w -| dp.x,
+                copy,
+                dig_style,
+            );
+        }
+    }
+
+    if (card.cursor_x) |cx| {
+        printAt(win, card.title_y, cx, "▌", app.palette.selectedStyle());
+    }
+    const title_style: vaxis.Style = if (!model.has_task)
+        .{ .dim = true }
+    else if (cur_selected)
+        app.palette.selectedStyle()
+    else
+        .{ .bold = true };
+    printClipped(win, card.title_y, card.title_x, card.title_max_w, model.task_text, title_style);
+
+    if (sub_text) |sub| {
+        const sub_style: vaxis.Style = if (is_expired)
+            .{ .fg = app.palette.fg(5) }
+        else
+            .{ .dim = true };
+        printClipped(win, card.sub_y, card.sub_x, card.sub_max_w, sub, sub_style);
+    }
+
+    if (model.state == .idle) {
+        var ready_buf: [64]u8 = undefined;
+        const ready_hint = view.formatReadyHint(
+            &ready_buf,
+            model.focus_minutes,
+            model.rest_minutes,
+        );
+        const copy = app.render_arena.allocator().dupe(u8, ready_hint) catch ready_hint;
+        printClipped(win, card.bottom_y, card.title_x, card.title_max_w, copy, .{ .dim = true });
+    } else {
+        if (card.bar_w > 0) {
+            const filled: u16 = if (model.progress) |p|
+                view.progressFill(p.elapsed_ms, p.interval_ms, card.bar_w)
+            else
+                card.bar_w;
+            drawProgressBar(
+                win,
+                card.bottom_y,
+                card.bar_x,
+                card.bar_w,
+                filled,
+                app.palette.barFilledStyle(model.state),
+            );
+        }
+        if (interval_label.len > 0) {
+            const copy = app.render_arena.allocator().dupe(u8, interval_label) catch interval_label;
+            printClipped(
+                win,
+                card.bottom_y,
+                card.label_x,
+                card.interior.x + card.interior.w -| card.label_x,
+                copy,
+                .{ .dim = true },
+            );
+        }
+    }
+
+    return card;
+}
+
+fn drawMainCompact(win: vaxis.Window, app: *AppState, model: *const view.Model) void {
     // Header row: Current + title on the left, phase and countdown on the right.
     printAt(win, 1, layout_pad, "Current", .{ .bold = true });
 
     const cur_selected = if (model.selected) |s| s.is_current else false;
-    if (cur_selected) printAt(win, 1, layout_cursor_col, ">", app.palette.selectedStyle());
+    if (cur_selected) printAt(win, 1, layout_cursor_col, "▌", app.palette.selectedStyle());
 
     const status = model.statusText();
     const status_width = win.gwidth(status);
@@ -1399,16 +1597,14 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
 
     const msg_row = win.height -| 3;
     const quote_row = msg_row -| 1;
-    const modal_rows: u16 = switch (app.mode) {
-        .main, .confirm_delete, .keys_overlay, .notes, .confirm_delete_note, .history => 0,
-        .new_task, .edit_title => 3,
-        .edit_durations => 4,
-    };
+    const modal_rows = activeModalRows(app.mode);
     const modal_start = quote_row -| modal_rows;
     const list_end = if (modal_rows > 0) modal_start -| 1 else quote_row -| 1;
 
-    drawLists(win, app, &model, next_row, list_end);
-    if (modal_rows > 0 and modal_start > 3) drawModal(win, app, modal_start);
+    drawLists(win, app, model, next_row, list_end);
+    if (modal_rows > 0 and modal_start > 3) {
+        drawModalAt(win, app, modal_start, layout_pad, layout_value_col, win.width -| layout_pad);
+    }
     if (quote_row > next_row) {
         printClipped(
             win,
@@ -1426,11 +1622,14 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
         if (model.message.len > 0) model.message else null,
         view.fitMainHints(model.state, hint_width),
     );
-    if (app.mode == .keys_overlay) drawKeysOverlay(win, app);
+}
 
-    // Render while `model` is still on the stack: libvaxis cells borrow the
-    // slices passed to `win.print` until `vx.render` flushes them.
-    try vx.render(tty.writer());
+fn activeModalRows(mode: Mode) u16 {
+    return switch (mode) {
+        .main, .confirm_delete, .keys_overlay, .notes, .confirm_delete_note, .history => 0,
+        .new_task, .edit_title => 3,
+        .edit_durations => 4,
+    };
 }
 
 const ListArea = struct {
@@ -1495,19 +1694,37 @@ fn drawFooter(
     message: ?[]const u8,
     hints: view.FittedHints,
 ) void {
-    const hint_row = win.height -| 2;
-    const msg_row = win.height -| 3;
+    drawFooterAt(
+        win,
+        app,
+        message,
+        hints,
+        layout_pad,
+        win.width -| (layout_pad * 2),
+        win.height -| 2,
+        win.height -| 3,
+    );
+}
+
+fn drawFooterAt(
+    win: vaxis.Window,
+    app: *const AppState,
+    message: ?[]const u8,
+    hints: view.FittedHints,
+    origin_x: u16,
+    avail: u16,
+    hint_row: u16,
+    msg_row: u16,
+) void {
     if (message) |msg| {
         if (msg.len > 0 and msg_row > 2) {
             const style = app.palette.messageStyle(app.isDeleteConfirm());
-            printAt(win, msg_row, layout_pad, msg, style);
+            printClipped(win, msg_row, origin_x, avail, msg, style);
         }
     }
-    if (win.height <= 2) return;
-    const avail = win.width -| (layout_pad * 2);
-    if (avail == 0) return;
+    if (win.height <= 2 or avail == 0) return;
 
-    var x: u16 = layout_pad;
+    var x: u16 = origin_x;
     for (hints.left(), 0..) |h, i| {
         if (i > 0) x += view.hint_gap;
         x = drawHint(win, hint_row, x, h);
@@ -1515,7 +1732,7 @@ fn drawFooter(
 
     const rw: u16 = @intCast(hints.rightWidth());
     if (rw > 0 and rw <= avail) {
-        var rx: u16 = layout_pad + avail - rw;
+        var rx: u16 = origin_x + avail - rw;
         for (hints.right(), 0..) |h, i| {
             if (i > 0) rx += view.hint_gap;
             rx = drawHint(win, hint_row, rx, h);
@@ -1530,55 +1747,99 @@ fn drawHint(win: vaxis.Window, row: u16, col: u16, h: view.Hint) u16 {
     return label_col + @as(u16, @intCast(h.label.len));
 }
 
+fn drawRoundedBox(
+    win: vaxis.Window,
+    rect: view.Rect,
+    title: ?[]const u8,
+    border_style: vaxis.Style,
+    title_style: vaxis.Style,
+    clear_inside: bool,
+) void {
+    if (rect.w < 2 or rect.h < 2) return;
+    const box = win.child(.{
+        .x_off = rect.x,
+        .y_off = rect.y,
+        .width = rect.w,
+        .height = rect.h,
+    });
+    if (clear_inside) box.clear();
+
+    box.writeCell(0, 0, .{ .char = .{ .grapheme = "╭", .width = 1 }, .style = border_style });
+    var col: u16 = 1;
+    if (title) |t| {
+        const title_w: u16 = @intCast(box.gwidth(t));
+        if (title_w > 0 and title_w + 5 <= rect.w) {
+            box.writeCell(1, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = border_style });
+            box.writeCell(2, 0, .{ .char = .{ .grapheme = " ", .width = 1 }, .style = border_style });
+            printAt(box, 0, 3, t, title_style);
+            box.writeCell(3 + title_w, 0, .{
+                .char = .{ .grapheme = " ", .width = 1 },
+                .style = border_style,
+            });
+            col = 4 + title_w;
+        }
+    }
+    while (col + 1 < rect.w) : (col += 1) {
+        box.writeCell(col, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = border_style });
+    }
+    box.writeCell(rect.w - 1, 0, .{
+        .char = .{ .grapheme = "╮", .width = 1 },
+        .style = border_style,
+    });
+
+    var r: u16 = 1;
+    while (r + 1 < rect.h) : (r += 1) {
+        box.writeCell(0, r, .{ .char = .{ .grapheme = "│", .width = 1 }, .style = border_style });
+        box.writeCell(rect.w - 1, r, .{
+            .char = .{ .grapheme = "│", .width = 1 },
+            .style = border_style,
+        });
+    }
+
+    box.writeCell(0, rect.h - 1, .{
+        .char = .{ .grapheme = "╰", .width = 1 },
+        .style = border_style,
+    });
+    col = 1;
+    while (col + 1 < rect.w) : (col += 1) {
+        box.writeCell(col, rect.h - 1, .{
+            .char = .{ .grapheme = "─", .width = 1 },
+            .style = border_style,
+        });
+    }
+    box.writeCell(rect.w - 1, rect.h - 1, .{
+        .char = .{ .grapheme = "╯", .width = 1 },
+        .style = border_style,
+    });
+}
+
 fn drawKeysOverlay(win: vaxis.Window, app: *const AppState) void {
     const bindings = &view.main_key_bindings;
     const box_w: u16 = @min(win.width, 42);
     const box_h: u16 = @min(win.height, @as(u16, @intCast(bindings.len + 4)));
     if (box_w < 12 or box_h < 4) return;
 
-    const ox: u16 = (win.width - box_w) / 2;
-    const oy: u16 = (win.height - box_h) / 2;
-    const box = win.child(.{ .x_off = ox, .y_off = oy, .width = box_w, .height = box_h });
-    box.clear();
+    const rect: view.Rect = .{
+        .x = (win.width - box_w) / 2,
+        .y = (win.height - box_h) / 2,
+        .w = box_w,
+        .h = box_h,
+    };
+    drawRoundedBox(
+        win,
+        rect,
+        "Keys",
+        .{ .fg = app.palette.fg(4) },
+        app.palette.selectedStyle(),
+        true,
+    );
 
-    const border_style: vaxis.Style = .{ .fg = app.palette.fg(4) };
-    box.writeCell(0, 0, .{ .char = .{ .grapheme = "╭", .width = 1 }, .style = border_style });
-    box.writeCell(1, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = border_style });
-    printAt(box, 0, 3, "Keys", app.palette.selectedStyle());
-    var col: u16 = 8;
-    while (col + 1 < box_w) : (col += 1) {
-        box.writeCell(col, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = border_style });
-    }
-    box.writeCell(box_w - 1, 0, .{
-        .char = .{ .grapheme = "╮", .width = 1 },
-        .style = border_style,
+    const box = win.child(.{
+        .x_off = rect.x,
+        .y_off = rect.y,
+        .width = rect.w,
+        .height = rect.h,
     });
-
-    var r: u16 = 1;
-    while (r + 1 < box_h) : (r += 1) {
-        box.writeCell(0, r, .{ .char = .{ .grapheme = "│", .width = 1 }, .style = border_style });
-        box.writeCell(box_w - 1, r, .{
-            .char = .{ .grapheme = "│", .width = 1 },
-            .style = border_style,
-        });
-    }
-
-    box.writeCell(0, box_h - 1, .{
-        .char = .{ .grapheme = "╰", .width = 1 },
-        .style = border_style,
-    });
-    col = 1;
-    while (col + 1 < box_w) : (col += 1) {
-        box.writeCell(col, box_h - 1, .{
-            .char = .{ .grapheme = "─", .width = 1 },
-            .style = border_style,
-        });
-    }
-    box.writeCell(box_w - 1, box_h - 1, .{
-        .char = .{ .grapheme = "╯", .width = 1 },
-        .style = border_style,
-    });
-
     const max_items: usize = box_h -| 4;
     for (bindings[0..@min(bindings.len, max_items)], 0..) |b, i| {
         const row: u16 = 2 + @as(u16, @intCast(i));
@@ -1645,7 +1906,7 @@ fn drawScrollingList(
         const is_sel_first = if (sel_start) |s| r == s else false;
         const is_sel_any = if (sel_start) |s| r >= s and r <= sel_end else false;
 
-        if (is_sel_first) printAt(win, y, area.cursor_col, ">", selected_style);
+        if (is_sel_first) printAt(win, y, area.cursor_col, "▌", selected_style);
         if (row.text.len == 0) continue;
 
         const col = row.col orelse area.text_col;
@@ -1780,6 +2041,123 @@ fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
     drawFooter(win, app, app.activeMessage(), view.fitHistoryHints(win.width -| (layout_pad * 2)));
 }
 
+fn drawFullLists(
+    win: vaxis.Window,
+    app: *AppState,
+    model: *const view.Model,
+    ox: u16,
+    w: u16,
+    start_row: u16,
+    end_row: u16,
+) void {
+    if (end_row <= start_row or w <= 6) return;
+    const avail: usize = end_row - start_row;
+    const heading_col = ox + 2;
+    const item_col = ox + 4;
+    const right_pad = win.width -| (ox + w - 2);
+    const text_width = (ox + w - 2) -| item_col;
+
+    const todo_rows = if (model.todo.len > 0)
+        1 + model.todo.len + @intFromBool(app.todo_truncated)
+    else
+        0;
+    const done_rows = if (model.done_today.len > 0)
+        1 + model.done_today.len + @intFromBool(app.done_today_truncated)
+    else
+        0;
+
+    var todo_cap: usize = 0;
+    var done_cap: usize = 0;
+    if (todo_rows > 0 and done_rows > 0) {
+        if (avail <= 3) {
+            todo_cap = avail;
+        } else {
+            const done_reserve = @min(done_rows, @max(@as(usize, 2), avail / 3));
+            todo_cap = avail -| (done_reserve + 1);
+            const todo_used = @min(todo_rows, todo_cap);
+            done_cap = @min(done_rows, avail -| (todo_used + 1));
+        }
+    } else if (todo_rows > 0) {
+        todo_cap = avail;
+    } else if (done_rows > 0) {
+        done_cap = @min(done_rows, avail);
+    }
+
+    var row_y: u16 = start_row;
+    if (todo_cap >= 2 and model.todo.len > 0) {
+        var count_buf: [16]u8 = undefined;
+        const count_str = std.fmt.bufPrint(&count_buf, "{d}", .{model.todo.len}) catch "";
+        const count_copy = app.render_arena.allocator().dupe(u8, count_str) catch count_str;
+        printAt(win, row_y, heading_col, "Todo", .{ .bold = true });
+        printAt(win, row_y, heading_col + 6, count_copy, .{ .dim = true });
+        row_y += 1;
+
+        const body_cap = todo_cap - 1;
+        const todo_notice = app.todo_truncated and body_cap >= 2;
+        const todo_list_cap = body_cap - @intFromBool(todo_notice);
+        app.render_rows.clearRetainingCapacity();
+        for (model.todo) |item| {
+            if (!app.pushRow(.{ .text = item.title })) break;
+        }
+        const sel_idx: ?usize = if (model.selected) |s| blk: {
+            if (s.is_current) break :blk null;
+            break :blk app.selection.last_index - @as(usize, @intFromBool(model.has_task));
+        } else null;
+        const drawn = drawScrollingList(
+            win,
+            .{
+                .top = row_y,
+                .bottom = row_y + @as(u16, @intCast(todo_list_cap)),
+                .cursor_col = heading_col,
+                .text_col = item_col,
+                .right_pad = right_pad,
+            },
+            app.render_rows.items,
+            sel_idx,
+            &app.selection.scroll_offset,
+            0,
+            app.palette.selectedStyle(),
+        );
+        row_y += drawn;
+        if (todo_notice and row_y < end_row) {
+            const notice = std.fmt.comptimePrint(
+                "Showing the oldest {d}",
+                .{view.max_todo_items},
+            );
+            printAt(win, row_y, item_col, notice, .{ .dim = true });
+            row_y += 1;
+        }
+        row_y += 1;
+    }
+
+    if (done_cap >= 2 and model.done_today.len > 0 and row_y < end_row) {
+        var count_buf: [16]u8 = undefined;
+        const count_str = std.fmt.bufPrint(&count_buf, "{d}", .{model.done_today.len}) catch "";
+        const count_copy = app.render_arena.allocator().dupe(u8, count_str) catch count_str;
+        printAt(win, row_y, heading_col, "Done today", .{ .bold = true });
+        printAt(win, row_y, heading_col + 12, count_copy, .{ .dim = true });
+        row_y += 1;
+
+        const body_cap = done_cap - 1;
+        const done_notice = app.done_today_truncated and body_cap >= 2;
+        const done_item_cap = @min(model.done_today.len, body_cap - @intFromBool(done_notice));
+        const done_style = app.palette.doneTitleStyle();
+        for (model.done_today[0..done_item_cap]) |item| {
+            if (row_y >= end_row) break;
+            printAt(win, row_y, item_col, "✓ ", done_style);
+            printClipped(win, row_y, item_col + 2, text_width -| 2, item.title, done_style);
+            row_y += 1;
+        }
+        if (done_notice and row_y < end_row) {
+            const notice = std.fmt.comptimePrint(
+                "Showing the latest {d}",
+                .{view.max_done_today_items},
+            );
+            printAt(win, row_y, item_col, notice, .{ .dim = true });
+        }
+    }
+}
+
 fn drawLists(
     win: vaxis.Window,
     app: *AppState,
@@ -1857,13 +2235,15 @@ fn drawLists(
         printAt(win, row_y, layout_pad, "Done today", .{ .dim = true });
         for (model.done_today[0..done_item_cap]) |item| {
             if (row_y >= end_row) break;
+            const done_style = app.palette.doneTitleStyle();
+            printAt(win, row_y, layout_value_col, "✓ ", done_style);
             printClipped(
                 win,
                 row_y,
-                layout_value_col,
-                text_width,
+                layout_value_col + 2,
+                text_width -| 2,
                 item.title,
-                app.palette.doneTitleStyle(),
+                done_style,
             );
             row_y += 1;
         }
@@ -1877,24 +2257,33 @@ fn drawLists(
     }
 }
 
-fn drawModal(win: vaxis.Window, app: *AppState, row: u16) void {
+fn drawModalAt(
+    win: vaxis.Window,
+    app: *AppState,
+    row: u16,
+    label_col: u16,
+    value_col: u16,
+    right_col: u16,
+) void {
     switch (app.mode) {
         .main, .confirm_delete, .keys_overlay, .notes, .confirm_delete_note, .history => {},
         .new_task, .edit_title => {
             const prompt = if (app.mode == .new_task) "New task" else "Edit title";
-            printAt(win, row, layout_pad, prompt, .{ .bold = true });
+            printAt(win, row, label_col, prompt, .{ .bold = true });
 
-            const input_width = win.width -| (layout_value_col + layout_pad);
+            const input_width = right_col -| value_col;
             if (input_width > 0) {
                 const input_win = win.child(.{
-                    .x_off = layout_value_col,
+                    .x_off = value_col,
                     .y_off = row,
                     .width = input_width,
                     .height = 1,
                 });
                 app.title_input.draw(input_win);
             }
-            printAt(win, row + 1, layout_value_col, "Enter save  Esc cancel", .{ .dim = true });
+            printClipped(win, row + 1, value_col, input_width, "Enter save  Esc cancel", .{
+                .dim = true,
+            });
         },
         .edit_durations => {
             const focus_style: vaxis.Style = if (app.duration_field == .focus)
@@ -1906,19 +2295,20 @@ fn drawModal(win: vaxis.Window, app: *AppState, row: u16) void {
             else
                 .{ .dim = true };
 
-            printAt(win, row, layout_pad, "Focus (min)", focus_style);
-            printAt(win, row + 1, layout_pad, "Break (min)", rest_style);
+            printAt(win, row, label_col, "Focus (min)", focus_style);
+            printAt(win, row + 1, label_col, "Break (min)", rest_style);
 
-            const field_width: u16 = @min(win.width -| (layout_value_col + layout_pad), 12);
+            const avail_width = right_col -| value_col;
+            const field_width: u16 = @min(avail_width, 12);
             if (field_width > 0) {
                 const focus_win = win.child(.{
-                    .x_off = layout_value_col,
+                    .x_off = value_col,
                     .y_off = row,
                     .width = field_width,
                     .height = 1,
                 });
                 const rest_win = win.child(.{
-                    .x_off = layout_value_col,
+                    .x_off = value_col,
                     .y_off = row + 1,
                     .width = field_width,
                     .height = 1,
@@ -1932,9 +2322,14 @@ fn drawModal(win: vaxis.Window, app: *AppState, row: u16) void {
                     app.rest_input.draw(rest_win);
                 }
             }
-            printAt(win, row + 2, layout_value_col, "Tab switch  Enter save  Esc cancel", .{
-                .dim = true,
-            });
+            printClipped(
+                win,
+                row + 2,
+                value_col,
+                avail_width,
+                "Tab switch  Enter save  Esc cancel",
+                .{ .dim = true },
+            );
         },
     }
 }

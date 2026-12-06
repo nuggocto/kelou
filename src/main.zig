@@ -4,6 +4,7 @@ const build_options = @import("build_options");
 const vaxis = @import("vaxis");
 
 pub const bar = @import("bar.zig");
+pub const bigdigits = @import("bigdigits.zig");
 pub const cli = @import("cli.zig");
 pub const clock = @import("clock.zig");
 pub const commands = @import("commands.zig");
@@ -191,6 +192,7 @@ test "writeTuiError routes store errors to writeDbError and others to cannot sta
 }
 
 test {
+    _ = bigdigits;
     _ = cli;
     _ = commands;
     _ = editor;

@@ -237,13 +237,32 @@ and `q quit` right-aligned; narrow terminals drop low-priority hints instead of
 cutting text mid-word. Notes and History use the same fitter with `Esc back`
 right-aligned.
 
-The main screen shows **Current** (with phase and countdown on the right), an
-optional **Last note** row with the first line of the Current task's latest
-note, **Todo** (oldest first, up to 200 items, scrolled to keep the cursor
-visible), and **Done today** (completed since local midnight via
-`localtime.LocalTime.system`, up to 100 items). Todo and Done today are loaded
-into a per-reload arena that resets on every refresh, and selection stays on the
-same task id across reloads (clamping if that task disappears).
+The main screen picks between two layouts via `view.chooseLayout`:
+
+- **Full layout (60+ columns and 20+ rows).** Content is capped at 84 columns
+  and centred. Row 0 shows `kelou` on the left and the local date on the right
+  (formatted via the injected `localtime.LocalTime`). Below it sits a rounded
+  timer card (`╭╮╰╯─│`, 7 interior rows or 9 at 28+ terminal rows) whose border
+  and title take the state colour (`Ready`, `Focus`, `Break`, `Paused`,
+  `Time's up`, or `Break over`). When active or expired, `src/bigdigits.zig`
+  renders the exact string from `timer.formatRemaining` (including `H:MM:SS`
+  and `00:00`) in three-row heavy box-drawing glyphs beside the bold Current
+  title and dim latest note (or the magenta prompt on expiry), with the
+  progress bar and `of <N>m` label on the bottom interior row. `Ready` shows
+  the title, note, and a dim duration hint instead of digits.
+  `view.computeCardLayout` computes the card interior and occupied-cell
+  rectangles in one place. Below the card, bold **Todo** and **Done today** headings show dim counts, indented
+  items with `▌` on the selected row and dim green `✓` on completed tasks, and
+  a centred dim-italic daily quote above the footer.
+- **Compact layout (under 60 columns or 20 rows).** Falls back to the
+  single-column layout (`Current`, progress bar, `Last note`, `Durations`,
+  `Todo`, and `Done today`), using `▌` for selection, `✓` on completed tasks,
+  and the same fitted key hints row.
+
+Todo and Done today are loaded into a per-reload arena that resets on every
+refresh, and selection stays on the same task id across reloads (clamping if
+that task disappears). Both the timer card and the `?` overlay share
+`drawRoundedBox`.
 
 History (`h`) loads up to 300 tasks completed before local midnight
 (`Store.listCompletedBetween(0, todayStart, 300)`) into its own per-reload

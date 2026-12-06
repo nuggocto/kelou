@@ -203,6 +203,16 @@ const PtyChild = struct {
         data_home: []const u8,
         visual: ?[]const u8,
     ) !PtyChild {
+        return spawnWithSize(allocator, data_home, visual, 80, 24);
+    }
+
+    fn spawnWithSize(
+        allocator: std.mem.Allocator,
+        data_home: []const u8,
+        visual: ?[]const u8,
+        cols: u16,
+        rows: u16,
+    ) !PtyChild {
         const linux = std.os.linux;
         const flags: c_int = @bitCast(linux.O{ .ACCMODE = .RDWR, .NOCTTY = true });
         const master_fd: std.posix.fd_t = posix_openpt(flags);
@@ -214,7 +224,7 @@ const PtyChild = struct {
         if (linux.errno(slave_rc) != .SUCCESS) return error.OpenPtyFailed;
         const slave_fd: std.posix.fd_t = @intCast(slave_rc);
 
-        var ws: std.posix.winsize = .{ .row = 24, .col = 80, .xpixel = 0, .ypixel = 0 };
+        var ws: std.posix.winsize = .{ .row = rows, .col = cols, .xpixel = 0, .ypixel = 0 };
         _ = linux.ioctl(slave_fd, linux.T.IOCSWINSZ, @intFromPtr(&ws));
 
         const bin_z = try allocator.dupeSentinel(u8, test_options.kelou_bin, 0);
@@ -361,7 +371,7 @@ test "TUI under PTY adds task, starts focus, agrees with status, quits, and reop
         try writeAllFd(pty.master_fd, title ++ "\r");
         try waitForPtyText(allocator, pty.master_fd, &out, title, 2_000);
         try writeAllFd(pty.master_fd, " ");
-        try waitForPtyText(allocator, pty.master_fd, &out, "Focus  ", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "Focus", 2_000);
 
         // Adding a second task puts it in Todo without replacing Current.
         out.clearRetainingCapacity();
@@ -385,7 +395,7 @@ test "TUI under PTY adds task, starts focus, agrees with status, quits, and reop
         try waitForPtyText(allocator, pty.master_fd, &out, "Next:", 2_000);
         out.clearRetainingCapacity();
         try writeAllFd(pty.master_fd, "q");
-        try waitForPtyText(allocator, pty.master_fd, &out, "Last", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "Next:", 2_000);
 
         try writeAllFd(pty.master_fd, "Q");
         const st = try waitChildExit(pty.pid, 2_000);
@@ -414,7 +424,7 @@ test "TUI under PTY adds task, starts focus, agrees with status, quits, and reop
         defer out.deinit(allocator);
 
         try waitForPtyText(allocator, pty.master_fd, &out, title, 2_000);
-        try waitForPtyText(allocator, pty.master_fd, &out, "Focus  ", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "Focus", 2_000);
         try writeAllFd(pty.master_fd, "q");
         const st = try waitChildExit(pty.pid, 2_000);
         pty.pid = 0;
@@ -515,7 +525,7 @@ test "TUI leaves a note unchanged when the editor makes no edits" {
 
         out.clearRetainingCapacity();
         try writeAllFd(pty.master_fd, "q");
-        try waitForPtyText(allocator, pty.master_fd, &out, "Last", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "Ready", 2_000);
 
         try writeAllFd(pty.master_fd, "Q");
         const st = try waitChildExit(pty.pid, 2_000);
@@ -596,11 +606,11 @@ test "TUI ? opens the key list overlay and any key closes it without side effect
     try waitForPtyText(allocator, pty.master_fd, &out, "Keys", 2_000);
     try waitForPtyText(allocator, pty.master_fd, &out, "Enter", 2_000);
 
-    // Pressing `q` closes the overlay without quitting; `Break` (from the
-    // durations row underneath the overlay) reappears, and `a` then opens the modal.
+    // Pressing `q` closes the overlay without quitting; `focus` (from the
+    // Ready hint underneath the overlay) reappears, and `a` then opens the modal.
     out.clearRetainingCapacity();
     try writeAllFd(pty.master_fd, "q");
-    try waitForPtyText(allocator, pty.master_fd, &out, "Break", 2_000);
+    try waitForPtyText(allocator, pty.master_fd, &out, "focus", 2_000);
 
     out.clearRetainingCapacity();
     try writeAllFd(pty.master_fd, "a");
@@ -612,4 +622,57 @@ test "TUI ? opens the key list overlay and any key closes it without side effect
     const st = try waitChildExit(pty.pid, 2_000);
     pty.pid = 0;
     try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+}
+
+test "TUI uses the timer card at 80x24 and falls back to compact layout at 50x16" {
+    const linux = std.os.linux;
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(data_home);
+
+    // At 80x24: add a task, start focus -> `╭─ Focus` card; stop with `s` -> `Ready`.
+    {
+        var pty = try PtyChild.spawnWithSize(allocator, data_home, null, 80, 24);
+        defer pty.deinit();
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+
+        try waitForPtyText(allocator, pty.master_fd, &out, "Ready", 2_000);
+        try writeAllFd(pty.master_fd, "a");
+        try waitForPtyText(allocator, pty.master_fd, &out, "New task", 2_000);
+        try writeAllFd(pty.master_fd, "Card-Task\r");
+        try waitForPtyText(allocator, pty.master_fd, &out, "Card-Task", 2_000);
+
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, " ");
+        try waitForPtyText(allocator, pty.master_fd, &out, "╭─", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "Focus", 2_000);
+
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "s");
+        try waitForPtyText(allocator, pty.master_fd, &out, "Ready", 2_000);
+
+        try writeAllFd(pty.master_fd, "q");
+        const st = try waitChildExit(pty.pid, 2_000);
+        pty.pid = 0;
+        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+    }
+
+    // At 50x16: falls back to the compact layout with the `Current` row.
+    {
+        var pty = try PtyChild.spawnWithSize(allocator, data_home, null, 50, 16);
+        defer pty.deinit();
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+
+        try waitForPtyText(allocator, pty.master_fd, &out, "Current", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "Card-Task", 2_000);
+
+        try writeAllFd(pty.master_fd, "q");
+        const st = try waitChildExit(pty.pid, 2_000);
+        pty.pid = 0;
+        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+    }
 }
