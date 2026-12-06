@@ -25,7 +25,6 @@ pub fn status(
     io: std.Io,
     db_path: [:0]const u8,
     now_ms: i64,
-    open_options: OpenOptions,
     format: StatusFormat,
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
@@ -35,7 +34,7 @@ pub fn status(
     };
     if (presence == .missing) return 0;
 
-    var db = Store.open(db_path, .read_only, open_options) catch |err| switch (err) {
+    var db = Store.open(db_path, .read_only, .{}) catch |err| switch (err) {
         error.SchemaMissing => return 0,
         else => return failStatus(
             stdout,
@@ -203,7 +202,7 @@ test "status and toggle on missing or empty file exit 0 silently and create noth
 
     try std.testing.expectEqual(
         @as(u8, 0),
-        status(std.testing.io, path, now_ms, .{}, .plain, &out, &err),
+        status(std.testing.io, path, now_ms, .plain, &out, &err),
     );
     try std.testing.expectEqual(
         @as(u8, 0),
@@ -218,7 +217,7 @@ test "status and toggle on missing or empty file exit 0 silently and create noth
     empty.close(std.testing.io);
     try std.testing.expectEqual(
         @as(u8, 0),
-        status(std.testing.io, path, now_ms, .{}, .plain, &out, &err),
+        status(std.testing.io, path, now_ms, .plain, &out, &err),
     );
     try std.testing.expectEqual(
         @as(u8, 0),
@@ -252,7 +251,7 @@ test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, 
         var err = std.Io.Writer.fixed(&eb);
         try std.testing.expectEqual(
             @as(u8, 0),
-            status(std.testing.io, path, now_ms, .{}, .plain, &out, &err),
+            status(std.testing.io, path, now_ms, .plain, &out, &err),
         );
         try std.testing.expectEqualStrings("18:42 · Fix nav\n", out.buffered());
         try std.testing.expectEqual(
@@ -262,7 +261,7 @@ test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, 
         out = std.Io.Writer.fixed(&ob);
         try std.testing.expectEqual(
             @as(u8, 0),
-            status(std.testing.io, path, now_ms + 60_000, .{}, .plain, &out, &err),
+            status(std.testing.io, path, now_ms + 60_000, .plain, &out, &err),
         );
         try std.testing.expectEqualStrings("Paused · 18:42 · Fix nav\n", out.buffered());
         const resume_ms = now_ms + 60_000;
@@ -274,7 +273,7 @@ test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, 
         out = std.Io.Writer.fixed(&ob);
         try std.testing.expectEqual(
             @as(u8, 0),
-            status(std.testing.io, path, exp_ms, .{}, .plain, &out, &err),
+            status(std.testing.io, path, exp_ms, .plain, &out, &err),
         );
         try std.testing.expectEqualStrings("Time's up · Fix nav\n", out.buffered());
         try std.testing.expectEqual(
@@ -311,14 +310,14 @@ test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, 
     const want_new = "kelou: this kelou is older than the database; update kelou\n";
     try std.testing.expectEqual(
         @as(u8, 1),
-        status(std.testing.io, path, now_ms, .{}, .plain, &out, &err),
+        status(std.testing.io, path, now_ms, .plain, &out, &err),
     );
     try std.testing.expectEqualStrings(want_new, err.buffered());
     out = std.Io.Writer.fixed(&ob);
     err = std.Io.Writer.fixed(&eb);
     try std.testing.expectEqual(
         @as(u8, 1),
-        status(std.testing.io, path, now_ms, .{}, .waybar, &out, &err),
+        status(std.testing.io, path, now_ms, .waybar, &out, &err),
     );
     try std.testing.expectEqualStrings(
         "{\"text\":\"Kelou: binary is out of date\"," ++

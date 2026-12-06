@@ -585,45 +585,6 @@ test "kelou explains a newer database schema instead of printing a raw error nam
     );
 }
 
-test "TUI ? opens the key list overlay and any key closes it without side effects" {
-    const linux = std.os.linux;
-    const allocator = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
-    defer allocator.free(data_home);
-
-    var pty = try PtyChild.spawn(allocator, data_home, null);
-    defer pty.deinit();
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(allocator);
-
-    try waitForPtyText(allocator, pty.master_fd, &out, "No current task", 2_000);
-
-    // Open the overlay and verify key names from the shared binding table appear.
-    out.clearRetainingCapacity();
-    try writeAllFd(pty.master_fd, "?");
-    try waitForPtyText(allocator, pty.master_fd, &out, "Keys", 2_000);
-    try waitForPtyText(allocator, pty.master_fd, &out, "Enter", 2_000);
-
-    // Pressing `q` closes the overlay without quitting; the Ready card text
-    // covered by the overlay reappears, and `a` then opens the modal.
-    out.clearRetainingCapacity();
-    try writeAllFd(pty.master_fd, "q");
-    try waitForPtyText(allocator, pty.master_fd, &out, "Press", 2_000);
-
-    out.clearRetainingCapacity();
-    try writeAllFd(pty.master_fd, "a");
-    try waitForPtyText(allocator, pty.master_fd, &out, "New task", 2_000);
-    try writeAllFd(pty.master_fd, "Keep-Alive\r");
-    try waitForPtyText(allocator, pty.master_fd, &out, "Keep-Alive", 2_000);
-
-    try writeAllFd(pty.master_fd, "q");
-    const st = try waitChildExit(pty.pid, 2_000);
-    pty.pid = 0;
-    try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
-}
-
 test "TUI uses the timer card at 80x24 and falls back to compact layout at 50x16" {
     const linux = std.os.linux;
     const allocator = std.testing.allocator;
@@ -988,7 +949,7 @@ test "TUI compact layout at 50x16 ends a cut Current title with an ellipsis and 
     try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
 }
 
-test "TUI 80x24 footer shows every idle and running-focus hint; ? works in Notes, History, and 50x16" {
+test "TUI 80x24 footer shows every idle and running-focus hint; Notes, History, and Settings footers" {
     const linux = std.os.linux;
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -1006,8 +967,8 @@ test "TUI 80x24 footer shows every idle and running-focus hint; ? works in Notes
         _ = try db.addTask("Hint-Task", kelou.clock.Clock.fixed(&now_ms));
     }
 
-    // 1. At 80x24 idle: every idle hint appears verbatim, `?` works in Notes and
-    // History, and starting focus saves a running interval for session 2.
+    // 1. At 80x24 idle: every idle hint appears verbatim, Notes and History show
+    // their footers with `Esc/q back`, and starting focus saves a running interval.
     {
         var pty = try PtyChild.spawnWithSize(allocator, data_home, null, 80, 24);
         defer pty.deinit();
@@ -1015,55 +976,37 @@ test "TUI 80x24 footer shows every idle and running-focus hint; ? works in Notes
         defer out.deinit(allocator);
 
         const idle_needles = [_][]const u8{
-            "Space", "focus", "b", "break",   "m",   "motion", "t",     "settings",
-            "?",     "keys",  "q", "quit",    "j/k", "move",   "Enter", "pick",
-            "a",     "add",   "e", "edit",    "d",   "done",   "x",     "del",
-            "n",     "notes", "h", "history",
+            "Space", "focus",    "b", "break", "m",   "motion",
+            "t",     "settings", "q", "quit",  "j/k", "move",
+            "Enter", "pick",     "a", "add",   "e",   "edit",
+            "d",     "done",     "x", "del",   "n",   "notes",
+            "h",     "history",
         };
         for (idle_needles) |needle| {
             try waitForPtyText(allocator, pty.master_fd, &out, needle, 2_000);
         }
 
-        // Open Notes, open `?` overlay, close it back to Notes, then leave Notes.
+        // Open Notes, verify footer, then return to Main.
         out.clearRetainingCapacity();
         try writeAllFd(pty.master_fd, "n");
         try waitForPtyText(allocator, pty.master_fd, &out, "Esc/q", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "back", 2_000);
         try waitForPtyText(allocator, pty.master_fd, &out, "Notes", 2_000);
-
-        out.clearRetainingCapacity();
-        try writeAllFd(pty.master_fd, "?");
-        try waitForPtyText(allocator, pty.master_fd, &out, "Keys", 2_000);
-        try waitForPtyText(allocator, pty.master_fd, &out, "add a note", 2_000);
-        try waitForPtyText(allocator, pty.master_fd, &out, "back to main", 2_000);
-
-        // First `x` closes the overlay without acting; a second `x` runs in Notes
-        // and reports "No note selected", proving we stayed in Notes.
-        out.clearRetainingCapacity();
-        try writeAllFd(pty.master_fd, "x");
-        try std.Io.sleep(std.testing.io, .fromMilliseconds(50), .awake);
-        try std.testing.expect(std.mem.indexOf(u8, out.items, "No note selected") == null);
-        try writeAllFd(pty.master_fd, "x");
-        try waitForPtyText(allocator, pty.master_fd, &out, "No note selected", 2_000);
 
         out.clearRetainingCapacity();
         try writeAllFd(pty.master_fd, "q");
         try waitForPtyText(allocator, pty.master_fd, &out, "Ready", 2_000);
 
-        // Open History, open `?` overlay, close it with `j`, then `q` returns to Main
-        // (rather than quitting, proving we returned to History).
+        // Open History, verify footer, then return to Main.
+        // Note: on row 23 col 8, Main's dim `move` already puts dim `e` where
+        // History's dim `reopen` does, so libvaxis emits `r`, skips `e`, and emits `open`.
         out.clearRetainingCapacity();
         try writeAllFd(pty.master_fd, "h");
         try waitForPtyText(allocator, pty.master_fd, &out, "History", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "Enter", 2_000);
+        try waitForPtyText(allocator, pty.master_fd, &out, "open", 2_000);
         try waitForPtyText(allocator, pty.master_fd, &out, "Esc/q", 2_000);
-
-        out.clearRetainingCapacity();
-        try writeAllFd(pty.master_fd, "?");
-        try waitForPtyText(allocator, pty.master_fd, &out, "Keys", 2_000);
-        try waitForPtyText(allocator, pty.master_fd, &out, "reopen into Todo", 2_000);
-        try waitForPtyText(allocator, pty.master_fd, &out, "back to main", 2_000);
-
-        try writeAllFd(pty.master_fd, "j");
-        try std.Io.sleep(std.testing.io, .fromMilliseconds(50), .awake);
+        try waitForPtyText(allocator, pty.master_fd, &out, "back", 2_000);
 
         out.clearRetainingCapacity();
         try writeAllFd(pty.master_fd, "q");
@@ -1088,10 +1031,11 @@ test "TUI 80x24 footer shows every idle and running-focus hint; ? works in Notes
         defer out.deinit(allocator);
 
         const focus_needles = [_][]const u8{
-            "Space/p", "pause", "s", "stop",    "m",   "motion", "t",     "settings",
-            "?",       "keys",  "q", "quit",    "j/k", "move",   "Enter", "pick",
-            "a",       "add",   "e", "edit",    "d",   "done",   "x",     "del",
-            "n",       "notes", "h", "history",
+            "Space/p", "pause",    "s", "stop", "m",   "motion",
+            "t",       "settings", "q", "quit", "j/k", "move",
+            "Enter",   "pick",     "a", "add",  "e",   "edit",
+            "d",       "done",     "x", "del",  "n",   "notes",
+            "h",       "history",
         };
         for (focus_needles) |needle| {
             try waitForPtyText(allocator, pty.master_fd, &out, needle, 2_000);
@@ -1103,28 +1047,8 @@ test "TUI 80x24 footer shows every idle and running-focus hint; ? works in Notes
         try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
     }
 
-    // 3. At 50x16: the main `?` overlay switches to columns and still shows `q, Ctrl-C`.
-    {
-        var pty = try PtyChild.spawnWithSize(allocator, data_home, null, 50, 16);
-        defer pty.deinit();
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(allocator);
-
-        try waitForPtyText(allocator, pty.master_fd, &out, "Hint-Task", 2_000);
-
-        out.clearRetainingCapacity();
-        try writeAllFd(pty.master_fd, "?");
-        try waitForPtyText(allocator, pty.master_fd, &out, "Keys", 2_000);
-        try waitForPtyText(allocator, pty.master_fd, &out, "q, Ctrl-C", 2_000);
-
-        try writeAllFd(pty.master_fd, "\x03");
-        const st = try waitChildExit(pty.pid, 2_000);
-        pty.pid = 0;
-        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
-    }
-
-    // 4. At 60x20: Settings puts its keys in the wrapped footer (including `Esc cancel`,
-    // which was previously cut off) and replaces the main-screen footer hints.
+    // 3. At 60x20: Settings puts its keys in the wrapped footer (including `Esc cancel`)
+    // and replaces the main-screen footer hints.
     {
         var pty = try PtyChild.spawnWithSize(allocator, data_home, null, 60, 20);
         defer pty.deinit();

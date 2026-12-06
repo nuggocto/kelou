@@ -70,14 +70,8 @@ const sqlite_open_readwrite: c_int = 0x00000002;
 const sqlite_open_create: c_int = 0x00000004;
 const sqlite_open_exrescode: c_int = 0x02000000;
 
-// Fundamental column types from sqlite3.h.
-pub const ColumnType = enum(c_int) {
-    integer = 1,
-    float = 2,
-    text = 3,
-    blob = 4,
-    null_value = 5,
-};
+// SQLITE_NULL fundamental column type from sqlite3.h.
+const sqlite_null: c_int = 5;
 
 const sqlite_transient: isize = -1;
 
@@ -211,13 +205,9 @@ pub const Statement = struct {
         return sqlite3_column_int64(self.handle, col);
     }
 
-    pub fn columnType(self: *Statement, col: c_int) ColumnType {
-        std.debug.assert(col >= 0);
-        return @fromBackingInt(@intCast(sqlite3_column_type(self.handle, col)));
-    }
-
     pub fn columnIsNull(self: *Statement, col: c_int) bool {
-        return self.columnType(col) == .null_value;
+        std.debug.assert(col >= 0);
+        return sqlite3_column_type(self.handle, col) == sqlite_null;
     }
 
     /// Returns a text column slice, or `null` when the column is SQL NULL.

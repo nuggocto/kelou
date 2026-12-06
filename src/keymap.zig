@@ -29,7 +29,6 @@ pub const UiCommand = enum {
     stop,
     open_settings,
     toggle_motion,
-    show_keys,
     quit,
 };
 
@@ -61,7 +60,6 @@ pub fn mapKey(codepoint: u21, mods: Modifiers) ?UiCommand {
         's', 'S' => .stop,
         't', 'T' => .open_settings,
         'm', 'M' => .toggle_motion,
-        '?' => .show_keys,
         'q', 'Q' => .quit,
         else => null,
     };
@@ -101,9 +99,6 @@ test "mapKey handles navigation, actions, Ctrl-C, and ignores modified or unknow
         .{ .cp = 'm', .want = .toggle_motion },
         .{ .cp = 'M', .want = .toggle_motion },
         .{ .cp = 'm', .mods = .{ .ctrl = true }, .want = null },
-        .{ .cp = '?', .want = .show_keys },
-        .{ .cp = '?', .mods = .{ .shift = true }, .want = .show_keys },
-        .{ .cp = '?', .mods = .{ .ctrl = true }, .want = null },
         .{ .cp = 'q', .want = .quit },
         .{ .cp = 'Q', .mods = .{ .shift = true }, .want = .quit },
         .{ .cp = 'c', .mods = .{ .ctrl = true }, .want = .quit },

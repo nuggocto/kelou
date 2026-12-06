@@ -3,30 +3,24 @@ const builtin = @import("builtin");
 const build_options = @import("build_options");
 const vaxis = @import("vaxis");
 
-pub const bar = @import("bar.zig");
-pub const bigdigits = @import("bigdigits.zig");
-pub const cli = @import("cli.zig");
+// Modules re-exported as `pub` are referenced by `tests/cli_test.zig`.
 pub const clock = @import("clock.zig");
-pub const commands = @import("commands.zig");
-pub const editor = @import("editor.zig");
-pub const keymap = @import("keymap.zig");
 pub const localtime = @import("localtime.zig");
-pub const open = @import("open.zig");
-pub const particles = @import("particles.zig");
 pub const paths = @import("paths.zig");
-pub const quotes = @import("quotes.zig");
-pub const season = @import("season.zig");
 pub const sqlite = @import("sqlite.zig");
 pub const store = @import("store.zig");
 pub const task = @import("task.zig");
 pub const test_support = @import("test_support.zig");
-pub const timer = @import("timer.zig");
 pub const transition = @import("transition.zig");
 pub const view = @import("view.zig");
-pub const watch = @import("watch.zig");
-pub const watch_linux = @import("watch_linux.zig");
 pub const waybar = @import("waybar.zig");
+
+const cli = @import("cli.zig");
+const commands = @import("commands.zig");
+const open = @import("open.zig");
 const tui = @import("tui.zig");
+const watch = @import("watch.zig");
+const watch_linux = @import("watch_linux.zig");
 
 pub const panic = vaxis.Panic;
 
@@ -116,7 +110,7 @@ fn runStatus(
 ) u8 {
     var db_buf: [paths.max_path_bytes]u8 = undefined;
     const db_path = paths.databasePath(&db_buf, env) catch |err| return failPath(io, err);
-    return commands.status(io, db_path, clock.nowMs(io), .{}, format, stdout, stderr);
+    return commands.status(io, db_path, clock.nowMs(io), format, stdout, stderr);
 }
 
 fn runToggle(io: std.Io, env: paths.Env, stderr: *std.Io.Writer) u8 {
@@ -194,21 +188,20 @@ test "writeTuiError routes store errors to writeDbError and others to cannot sta
 }
 
 test {
-    _ = bigdigits;
+    _ = @import("bigdigits.zig");
     _ = cli;
     _ = commands;
-    _ = editor;
-    _ = keymap;
+    _ = @import("editor.zig");
+    _ = @import("keymap.zig");
     _ = localtime;
     _ = open;
-    _ = particles;
+    _ = @import("particles.zig");
     _ = paths;
-    _ = quotes;
-    _ = season;
+    _ = @import("quotes.zig");
+    _ = @import("season.zig");
     _ = sqlite;
-    _ = timer;
+    _ = @import("timer.zig");
     _ = transition;
-    _ = bar;
     _ = task;
     _ = store;
     _ = view;

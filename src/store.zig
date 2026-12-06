@@ -68,7 +68,6 @@ pub const TaskRow = struct {
 pub const NoteRow = struct {
     id: NoteId,
     body: []u8,
-    created_at_ms: i64,
     updated_at_ms: i64,
 };
 
@@ -269,7 +268,7 @@ const sql_delete_note =
     "DELETE FROM notes WHERE id = ?1 AND updated_at_ms = ?2 RETURNING id;";
 
 const sql_list_notes =
-    \\SELECT id, body, created_at_ms, updated_at_ms
+    \\SELECT id, body, updated_at_ms
     \\FROM (
     \\    SELECT id, body, created_at_ms, updated_at_ms
     \\    FROM notes
@@ -705,8 +704,7 @@ pub const Store = struct {
             try list.append(allocator, .{
                 .id = @fromBackingInt(@intCast(stmt.columnInt64(0))),
                 .body = body_copy,
-                .created_at_ms = stmt.columnInt64(2),
-                .updated_at_ms = stmt.columnInt64(3),
+                .updated_at_ms = stmt.columnInt64(2),
             });
         }
 

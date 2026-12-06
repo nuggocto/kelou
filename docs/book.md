@@ -223,9 +223,9 @@ an input keeps the case you type):
 - `d`: mark the selected task done
 - `x`: ask `Delete "<title>"? y/n`; only `y` deletes, any other key cancels
 - `n`: open the notes view for the selected task (`j`/`k` move, `a` add, `e`
-  edit, `x` delete with `y/n`, `?` keys, `Esc`/`q` back)
+  edit, `x` delete with `y/n`, `Esc`/`q` back)
 - `h`: open History (tasks completed before today, grouped by local day;
-  `j`/`k` move, `Enter` reopen into Todo, `?` keys, `Esc`/`q` back)
+  `j`/`k` move, `Enter` reopen into Todo, `Esc`/`q` back)
 - `Space`: start focus when idle, expired, or on a break; pause or resume focus
 - `p`: pause or resume the active interval (focus or break)
 - `b`: start a break
@@ -235,8 +235,6 @@ an input keeps the case you type):
   `Enter` saves all three, `Esc` cancels)
 - `m`: turn seasonal card motion on or off (persisted in SQLite, shows
   `Motion on` or `Motion off` in the message row)
-- `?`: open a centred overlay listing every key binding for the current view
-  (works in Main, Notes, and History; any key closes it)
 - `q` or `Ctrl-C`: quit
 
 The footer key hints wrap into fixed-capacity rows via pure functions in
@@ -247,20 +245,16 @@ the main screen, Group A puts state-accurate timer keys (`Space/p pause` and
 focus; `Space focus`, `p pause`, `s stop` during running break; `Space focus`,
 `p resume`, `s stop` during paused break; `Space focus`, `b break`, `s stop`
 when expired; `Space focus`, `b break` when idle), then `m motion` and
-`t settings`, with `? keys` and `q quit` right-aligned on row 1; Group B starts
+`t settings`, with `q quit` right-aligned on row 1; Group B starts
 on a new row with `j/k move` through `h history`. At 80 columns this takes two
 rows; on narrower terminals the footer grows and the lists yield rows (with Todo
 keeping priority over Done today). Notes and History use the same wrapper with
-`? keys` and `Esc/q back` right-aligned on row 1. While a form or delete
+`Esc/q back` right-aligned on row 1. While a form or delete
 confirmation is open (`new_task`, `edit_title`, `edit_settings`,
 `confirm_delete`, `confirm_delete_note`), the footer replaces the underlying
 view's hints with that mode's keys (`fitTitleInputHints`, `fitSettingsHints`,
 `fitConfirmDeleteHints`) and right-aligned `Ctrl-C quit`, with no inline hint
-line under the form. `view.computeKeysOverlayLayout`
-lays out the `?` overlay for `main_key_bindings`, `notes_key_bindings`, or
-`history_key_bindings`, choosing one column with full descriptions when it fits,
-then adding columns, then switching to short labels so every binding stays
-inside the screen down to 40×12.
+line under the form.
 
 The main screen picks between two layouts via `view.chooseLayout`:
 
@@ -286,8 +280,7 @@ The main screen picks between two layouts via `view.chooseLayout`:
 
 Todo and Done today are loaded into a per-reload arena that resets on every
 refresh, and selection stays on the same task id across reloads (clamping if
-that task disappears). Both the timer card and the `?` overlay share
-`drawRoundedBox`. The timer card title and note, the compact `Current` and
+that task disappears). The timer card title and note, the compact `Current` and
 `Last note` rows, Todo, Done today, History rows, and note lines (before their
 timestamp) all cut to fit on a grapheme boundary and end with `…` through
 `truncateWithEllipsis` into the per-frame render arena. Text that fits stays

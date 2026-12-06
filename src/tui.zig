@@ -244,7 +244,6 @@ const AppState = struct {
     done_today_truncated: bool = false,
     selection: view.Selection = .{},
     mode: Mode = .main,
-    keys_overlay: bool = false,
     edit_task: ?TaskTarget = null,
     edit_title_buf: [task.max_title_bytes]u8 = undefined,
     edit_title_len: usize = 0,
@@ -365,7 +364,6 @@ const AppState = struct {
         self.db_id = null;
 
         self.mode = .main;
-        self.keys_overlay = false;
         self.edit_task = null;
         self.confirm_delete = null;
         self.notes_task = null;
@@ -417,7 +415,6 @@ const AppState = struct {
 
     fn leaveNotesView(self: *AppState, msg: ?[]const u8) void {
         self.mode = .main;
-        self.keys_overlay = false;
         self.notes_task = null;
         self.confirm_delete_note = null;
         self.notes = &.{};
@@ -694,10 +691,6 @@ const AppState = struct {
 
     fn handleKey(self: *AppState, key: vaxis.Key, win_width: u16, win_height: u16) !KeyResult {
         if (key.matches('c', .{ .ctrl = true })) return .quit;
-        if (self.keys_overlay) {
-            if (!key.isModifier()) self.keys_overlay = false;
-            return .none;
-        }
 
         return switch (self.mode) {
             .main => self.handleMainKey(key),
@@ -788,10 +781,6 @@ const AppState = struct {
             .stop => self.applyAction(.stop),
             .open_settings => self.openSettingsForm(),
             .toggle_motion => self.toggleMotion(),
-            .show_keys => {
-                self.setStaticMessage(null);
-                self.keys_overlay = true;
-            },
         }
         return .none;
     }
@@ -866,10 +855,6 @@ const AppState = struct {
                     .updated_at_ms = note.updated_at_ms,
                 } } };
             },
-            '?' => {
-                self.setStaticMessage(null);
-                self.keys_overlay = true;
-            },
             'x', 'X' => {
                 if (self.notes.len == 0) {
                     self.setStaticMessage("No note selected");
@@ -925,10 +910,6 @@ const AppState = struct {
             'k', 'K', keymap.key_up => {
                 self.history_index -|= 1;
                 self.setStaticMessage(null);
-            },
-            '?' => {
-                self.setStaticMessage(null);
-                self.keys_overlay = true;
             },
             keymap.key_enter => {
                 if (self.history_rows.len == 0) return .none;
@@ -1489,14 +1470,12 @@ fn drawAndRender(
                 drawMainCompact(win, app, &model);
             },
         }
-        if (app.keys_overlay) drawKeysOverlay(win, app);
         // Render while `model` is still on the stack: libvaxis cells borrow the
         // slices passed to `win.print` until `vx.render` flushes them.
         try vx.render(tty.writer());
         return;
     }
 
-    if (app.keys_overlay) drawKeysOverlay(win, app);
     try vx.render(tty.writer());
 }
 
@@ -1614,7 +1593,6 @@ fn drawTimerCard(
         view.cardTitle(model.state),
         app.palette.cardBorderStyle(model.state),
         app.palette.stateStyle(model.state),
-        false,
     );
 
     if (model.countdownText()) |cd| {
@@ -1865,7 +1843,6 @@ const ListRow = struct {
     continuation: bool = false,
     prefix: []const u8 = "",
     right_text: []const u8 = "",
-    right_style: vaxis.Style = .{ .dim = true },
 };
 
 fn printAt(win: vaxis.Window, row: u16, col: u16, text: []const u8, style: vaxis.Style) void {
@@ -1965,12 +1942,10 @@ fn drawFooterAt(
             x = drawHint(win, y, x, h);
         }
 
-        const rw: u16 = @intCast(row.rightWidth());
-        if (rw > 0 and rw <= avail) {
-            var rx: u16 = origin_x + avail - rw;
-            for (row.right(), 0..) |h, i| {
-                if (i > 0) rx += view.hint_gap;
-                rx = drawHint(win, y, rx, h);
+        if (row.right) |h| {
+            const rw: u16 = @intCast(h.width());
+            if (rw <= avail) {
+                _ = drawHint(win, y, origin_x + avail - rw, h);
             }
         }
     }
@@ -1986,10 +1961,9 @@ fn drawHint(win: vaxis.Window, row: u16, col: u16, h: view.Hint) u16 {
 fn drawRoundedBox(
     win: vaxis.Window,
     rect: view.Rect,
-    title: ?[]const u8,
+    title: []const u8,
     border_style: vaxis.Style,
     title_style: vaxis.Style,
-    clear_inside: bool,
 ) void {
     if (rect.w < 2 or rect.h < 2) return;
     const box = win.child(.{
@@ -1998,22 +1972,19 @@ fn drawRoundedBox(
         .width = rect.w,
         .height = rect.h,
     });
-    if (clear_inside) box.clear();
 
     box.writeCell(0, 0, .{ .char = .{ .grapheme = "╭", .width = 1 }, .style = border_style });
     var col: u16 = 1;
-    if (title) |t| {
-        const title_w: u16 = @intCast(box.gwidth(t));
-        if (title_w > 0 and title_w + 5 <= rect.w) {
-            box.writeCell(1, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = border_style });
-            box.writeCell(2, 0, .{ .char = .{ .grapheme = " ", .width = 1 }, .style = border_style });
-            printAt(box, 0, 3, t, title_style);
-            box.writeCell(3 + title_w, 0, .{
-                .char = .{ .grapheme = " ", .width = 1 },
-                .style = border_style,
-            });
-            col = 4 + title_w;
-        }
+    const title_w: u16 = @intCast(box.gwidth(title));
+    if (title_w > 0 and title_w + 5 <= rect.w) {
+        box.writeCell(1, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = border_style });
+        box.writeCell(2, 0, .{ .char = .{ .grapheme = " ", .width = 1 }, .style = border_style });
+        printAt(box, 0, 3, title, title_style);
+        box.writeCell(3 + title_w, 0, .{
+            .char = .{ .grapheme = " ", .width = 1 },
+            .style = border_style,
+        });
+        col = 4 + title_w;
     }
     while (col + 1 < rect.w) : (col += 1) {
         box.writeCell(col, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = border_style });
@@ -2047,30 +2018,6 @@ fn drawRoundedBox(
         .char = .{ .grapheme = "╯", .width = 1 },
         .style = border_style,
     });
-}
-
-fn drawKeysOverlay(win: vaxis.Window, app: *const AppState) void {
-    const bindings: []const view.KeyBinding = switch (app.mode) {
-        .notes, .confirm_delete_note => &view.notes_key_bindings,
-        .history => &view.history_key_bindings,
-        else => &view.main_key_bindings,
-    };
-    const layout = view.computeKeysOverlayLayout(bindings, win.width, win.height);
-    if (layout.box.w < 10 or layout.box.h < 3) return;
-
-    drawRoundedBox(
-        win,
-        layout.box,
-        "Keys",
-        .{ .fg = app.palette.fg(4) },
-        app.palette.selectedStyle(),
-        true,
-    );
-
-    for (layout.items()) |item| {
-        printAt(win, item.y, item.x, item.key, .{ .bold = true });
-        printClipped(win, item.y, item.label_x, item.label_max_w, item.text, .{ .dim = true });
-    }
 }
 
 fn drawScrollingList(
@@ -2150,7 +2097,7 @@ fn drawScrollingList(
             const rw: u16 = @intCast(win.gwidth(row.right_text));
             if (avail_w >= rw + 2 + min_note_text_cols_for_ts) {
                 text_w = avail_w - rw - 2;
-                printAt(win, y, row_right - rw, row.right_text, row.right_style);
+                printAt(win, y, row_right - rw, row.right_text, .{ .dim = true });
             }
         }
         const display_text = truncateWithEllipsis(win, alloc, row.text, text_w);
@@ -2163,7 +2110,6 @@ fn drawScrollingList(
 const min_note_text_cols_for_ts: u16 = 10;
 
 const SubviewFrame = struct {
-    ox: u16,
     w: u16,
     header_row: u16,
     header_left: u16,
@@ -2192,7 +2138,6 @@ fn subviewFrame(win_width: u16, win_height: u16, hint_rows: u16) SubviewFrame {
     const hint_row = win_height -| rows;
     const msg_row = hint_row -| 1;
     return .{
-        .ox = ox,
         .w = w,
         .header_row = 0,
         .header_left = ox + 1,
@@ -2300,7 +2245,6 @@ fn drawNotesView(win: vaxis.Window, app: *AppState, now_ms: i64) void {
                     .selectable = first,
                     .continuation = !first,
                     .right_text = if (first) ts_copy else "",
-                    .right_style = .{ .dim = true },
                 })) break :outer;
                 first = false;
             }

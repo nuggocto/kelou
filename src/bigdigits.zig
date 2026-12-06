@@ -31,8 +31,6 @@ const colon_glyph: Glyph = .{ " ", "•", "•" };
 pub const Rendered = struct {
     row_bufs: [height][max_row_bytes]u8 = undefined,
     row_lens: [height]usize = .{ 0, 0, 0 },
-    /// Visual column width (identical across all three rows).
-    cols: u16 = 0,
 
     pub fn row(self: *const Rendered, index: usize) []const u8 {
         std.debug.assert(index < height);
@@ -61,7 +59,6 @@ pub fn render(text: []const u8) Rendered {
     std.debug.assert(text.len > 0 and text.len <= timer.max_formatted_len);
 
     var out: Rendered = .{};
-    var cols: usize = 0;
 
     for (text, 0..) |ch, i| {
         const glyph: Glyph = switch (ch) {
@@ -69,7 +66,6 @@ pub fn render(text: []const u8) Rendered {
             ':' => colon_glyph,
             else => unreachable,
         };
-        const gw: usize = if (ch == ':') colon_width else digit_width;
 
         for (0..height) |r| {
             var pos = out.row_lens[r];
@@ -81,11 +77,8 @@ pub fn render(text: []const u8) Rendered {
             @memcpy(out.row_bufs[r][pos..][0..seg.len], seg);
             out.row_lens[r] = pos + seg.len;
         }
-        if (i > 0) cols += glyph_gap;
-        cols += gw;
     }
 
-    out.cols = @intCast(cols);
     return out;
 }
 
@@ -121,7 +114,6 @@ test "render matches timer.formatRemaining for MM:SS, H:MM:SS, 3:00:00, and 00:0
 
         const rendered = render(formatted);
         try std.testing.expectEqual(c.want_cols, displayWidth(formatted));
-        try std.testing.expectEqual(c.want_cols, rendered.cols);
 
         for (0..height) |r| {
             const line = rendered.row(r);
