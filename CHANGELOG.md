@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.2 - 2026-12-07
+
+Remove the `?` key list overlay and clean up unused code.
+
+- Removed the `?` key list overlay because every active key now shows in the
+  footer; pressing `?` does nothing on the main screen, in Notes, or in
+  History.
+- Footers now show `q quit` on the right on the main screen and `Esc/q back`
+  on the right in Notes and History.
+- Removed unused internal code across the codebase with no change in behaviour.
+
 ## 0.2.1 - 2026-12-06
 
 Show every key in the footer and make `?` work in every view.
