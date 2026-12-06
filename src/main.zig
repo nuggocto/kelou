@@ -14,6 +14,7 @@ pub const localtime = @import("localtime.zig");
 pub const open = @import("open.zig");
 pub const paths = @import("paths.zig");
 pub const quotes = @import("quotes.zig");
+pub const season = @import("season.zig");
 pub const sqlite = @import("sqlite.zig");
 pub const store = @import("store.zig");
 pub const task = @import("task.zig");
@@ -201,6 +202,7 @@ test {
     _ = open;
     _ = paths;
     _ = quotes;
+    _ = season;
     _ = sqlite;
     _ = timer;
     _ = transition;

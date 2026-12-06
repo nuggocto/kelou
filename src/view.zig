@@ -63,7 +63,7 @@ pub const main_key_bindings = [_]KeyBinding{
     .{ .id = .delete_task, .key = "x", .label = "del", .description = "delete task" },
     .{ .id = .open_notes, .key = "n", .label = "notes", .description = "view and edit notes" },
     .{ .id = .open_history, .key = "h", .label = "history", .description = "open History" },
-    .{ .id = .settings, .key = "t", .label = "settings", .description = "edit durations" },
+    .{ .id = .settings, .key = "t", .label = "settings", .description = "settings: durations, seasons" },
     .{ .id = .show_keys, .key = "?", .label = "keys", .description = "show this key list" },
     .{ .id = .quit, .key = "q", .label = "quit", .description = "quit" },
 };

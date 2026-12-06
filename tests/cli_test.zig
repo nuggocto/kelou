@@ -571,7 +571,7 @@ test "kelou explains a newer database schema instead of printing a raw error nam
     {
         var raw = try kelou.sqlite.Db.open(db_path, .read_write);
         defer raw.close();
-        try raw.exec("PRAGMA user_version = 3;");
+        try raw.exec("PRAGMA user_version = 4;");
     }
 
     const res = try runKelou(allocator, data_home, &.{});
@@ -671,6 +671,87 @@ test "TUI uses the timer card at 80x24 and falls back to compact layout at 50x16
         try waitForPtyText(allocator, pty.master_fd, &out, "Card-Task", 2_000);
 
         try writeAllFd(pty.master_fd, "q");
+        const st = try waitChildExit(pty.pid, 2_000);
+        pty.pid = 0;
+        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+    }
+}
+
+test "TUI Settings persists Southern seasons across restart and Esc cancels changes" {
+    const linux = std.os.linux;
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(data_home);
+
+    // Open Settings, move to Seasons, switch to Southern with Right arrow, save, and quit.
+    {
+        var pty = try PtyChild.spawn(allocator, data_home, null);
+        defer pty.deinit();
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+
+        try waitForPtyText(allocator, pty.master_fd, &out, "Ready", 2_000);
+
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "t");
+        try waitForPtyText(allocator, pty.master_fd, &out, "Northern", 2_000);
+
+        // Move Focus -> Break -> Seasons, switch Northern -> Southern, save, and quit.
+        // Note: "Northern" -> "Southern" keeps 'o' and "thern" in place, so libvaxis
+        // only redraws 'S' and 'u'; the full "Southern" check happens on reopen below.
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "\t\t\x1b[C");
+        try waitForPtyText(allocator, pty.master_fd, &out, "u", 2_000);
+
+        try writeAllFd(pty.master_fd, "\r");
+        try writeAllFd(pty.master_fd, "q");
+        const st = try waitChildExit(pty.pid, 2_000);
+        pty.pid = 0;
+        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+    }
+
+    // Reopen, check Southern persisted, switch to Northern then Esc to cancel, and quit.
+    {
+        var pty = try PtyChild.spawn(allocator, data_home, null);
+        defer pty.deinit();
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+
+        try waitForPtyText(allocator, pty.master_fd, &out, "Ready", 2_000);
+
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "t");
+        try waitForPtyText(allocator, pty.master_fd, &out, "Southern", 2_000);
+
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "\t\t\x1b[C");
+        try waitForPtyText(allocator, pty.master_fd, &out, "N", 2_000);
+
+        // Esc cancels without saving; use Ctrl-C next so Esc + q cannot merge into Alt-q.
+        try writeAllFd(pty.master_fd, "\x1b");
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(50), .awake);
+        try writeAllFd(pty.master_fd, "q");
+        const st = try waitChildExit(pty.pid, 2_000);
+        pty.pid = 0;
+        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+    }
+
+    // Reopen again and verify Southern is still saved.
+    {
+        var pty = try PtyChild.spawn(allocator, data_home, null);
+        defer pty.deinit();
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+
+        try waitForPtyText(allocator, pty.master_fd, &out, "Ready", 2_000);
+
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "t");
+        try waitForPtyText(allocator, pty.master_fd, &out, "Southern", 2_000);
+
+        try writeAllFd(pty.master_fd, "\x03");
         const st = try waitChildExit(pty.pid, 2_000);
         pty.pid = 0;
         try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
