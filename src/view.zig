@@ -265,6 +265,49 @@ pub const max_full_width: u16 = 84;
 pub const tall_card_min_height: u16 = 28;
 pub const card_top_row: u16 = 2;
 
+pub const ListSplit = struct {
+    todo: usize = 0,
+    done: usize = 0,
+};
+
+/// Splits `avail` rows between Todo and Done today, giving Todo priority so
+/// Todo is never hidden to make room for Done today. Each visible section gets
+/// at least `min_section` rows (2 in full layout for heading + item, 1 in
+/// compact layout), with one blank separator row when both are shown.
+pub fn splitListRows(
+    avail: usize,
+    todo_rows: usize,
+    done_rows: usize,
+    min_section: usize,
+) ListSplit {
+    std.debug.assert(min_section >= 1);
+    const has_todo = todo_rows > 0;
+    const has_done = done_rows > 0;
+    if (!has_todo and !has_done) return .{};
+
+    if (has_todo and !has_done) {
+        if (avail < min_section) return .{};
+        return .{ .todo = @min(todo_rows, avail) };
+    }
+    if (!has_todo and has_done) {
+        if (avail < min_section) return .{};
+        return .{ .done = @min(done_rows, avail) };
+    }
+
+    if (avail < min_section) return .{};
+    if (avail < min_section * 2 + 1) {
+        return .{ .todo = @min(todo_rows, avail) };
+    }
+
+    const max_done_reserve = avail - (min_section + 1);
+    const desired_done = @min(done_rows, @max(min_section, avail / 3));
+    const done_reserve = @min(desired_done, max_done_reserve);
+    const todo_cap = @min(todo_rows, avail - (done_reserve + 1));
+    const remaining = avail -| (todo_cap + 1);
+    const done_cap = if (remaining >= min_section) @min(done_rows, remaining) else 0;
+    return .{ .todo = todo_cap, .done = done_cap };
+}
+
 pub const LayoutKind = enum {
     full,
     compact,
@@ -1448,4 +1491,42 @@ test "chooseLayout switches at 60x20 and computeCardLayout keeps occupied cells 
             try std.testing.expect(card.isOccupied(dp.x + dp.w - 1, dp.y + 2));
         }
     }
+}
+
+test "splitListRows prioritizes Todo over Done today and never exceeds avail" {
+    const sizes = [_][2]usize{
+        .{ 0, 0 },
+        .{ 0, 2 },
+        .{ 2, 0 },
+        .{ 2, 2 },
+        .{ 3, 2 },
+        .{ 5, 4 },
+        .{ 20, 15 },
+    };
+
+    for ([_]usize{ 1, 2 }) |min_sec| {
+        for (sizes) |pair| {
+            const todo_rows = pair[0];
+            const done_rows = pair[1];
+            var avail: usize = 0;
+            while (avail <= 30) : (avail += 1) {
+                const split = splitListRows(avail, todo_rows, done_rows, min_sec);
+                const gap: usize = if (split.todo > 0 and split.done > 0) 1 else 0;
+                try std.testing.expect(split.todo + split.done + gap <= avail);
+                try std.testing.expect(split.todo <= todo_rows);
+                try std.testing.expect(split.done <= done_rows);
+                if (todo_rows >= min_sec and avail >= min_sec) {
+                    try std.testing.expect(split.todo >= min_sec);
+                }
+                if (split.done > 0) {
+                    try std.testing.expect(split.done >= min_sec);
+                }
+            }
+        }
+    }
+
+    // Regression case: 60x20 full layout (avail = 4) with 2 Todo items + 1 Done item
+    // must show Todo (3 rows) and drop Done today rather than hiding Todo.
+    try std.testing.expectEqual(ListSplit{ .todo = 3, .done = 0 }, splitListRows(4, 3, 2, 2));
+    try std.testing.expectEqual(ListSplit{ .todo = 2, .done = 2 }, splitListRows(5, 3, 2, 2));
 }

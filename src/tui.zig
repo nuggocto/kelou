@@ -1478,14 +1478,26 @@ fn drawTimerCard(
         app.palette.selectedStyle()
     else
         .{ .bold = true };
-    printClipped(win, card.title_y, card.title_x, card.title_max_w, model.task_text, title_style);
+    const title_text = truncateWithEllipsis(
+        win,
+        app.render_arena.allocator(),
+        model.task_text,
+        card.title_max_w,
+    );
+    printClipped(win, card.title_y, card.title_x, card.title_max_w, title_text, title_style);
 
     if (sub_text) |sub| {
         const sub_style: vaxis.Style = if (is_expired)
             .{ .fg = app.palette.fg(5) }
         else
             .{ .dim = true };
-        printClipped(win, card.sub_y, card.sub_x, card.sub_max_w, sub, sub_style);
+        const sub_display = truncateWithEllipsis(
+            win,
+            app.render_arena.allocator(),
+            sub,
+            card.sub_max_w,
+        );
+        printClipped(win, card.sub_y, card.sub_x, card.sub_max_w, sub_display, sub_style);
     }
 
     if (model.state == .idle) {
@@ -1667,6 +1679,35 @@ fn printClipped(
     if (width == 0) return;
     const child = win.child(.{ .x_off = col, .y_off = row, .width = width, .height = 1 });
     _ = child.print(&.{.{ .text = text, .style = style }}, .{ .wrap = .none });
+}
+
+fn truncateWithEllipsis(
+    win: vaxis.Window,
+    alloc: std.mem.Allocator,
+    text: []const u8,
+    max_cols: u16,
+) []const u8 {
+    if (max_cols == 0) return "";
+    if (win.gwidth(text) <= max_cols) return text;
+    if (max_cols == 1) return "…";
+
+    const budget = max_cols - 1;
+    var used: u16 = 0;
+    var cut: usize = 0;
+    var iter = vaxis.unicode.graphemeIterator(text);
+    while (iter.next()) |g| {
+        const w = win.gwidth(g.bytes(text));
+        if (used + w > budget) break;
+        used += w;
+        cut = g.start + g.len;
+    }
+
+    const prefix = std.mem.trimEnd(u8, text[0..cut], " ");
+    const ellipsis = "…";
+    const out = alloc.alloc(u8, prefix.len + ellipsis.len) catch return text[0..cut];
+    @memcpy(out[0..prefix.len], prefix);
+    @memcpy(out[prefix.len..], ellipsis);
+    return out;
 }
 
 fn drawProgressBar(
@@ -2066,22 +2107,9 @@ fn drawFullLists(
     else
         0;
 
-    var todo_cap: usize = 0;
-    var done_cap: usize = 0;
-    if (todo_rows > 0 and done_rows > 0) {
-        if (avail <= 3) {
-            todo_cap = avail;
-        } else {
-            const done_reserve = @min(done_rows, @max(@as(usize, 2), avail / 3));
-            todo_cap = avail -| (done_reserve + 1);
-            const todo_used = @min(todo_rows, todo_cap);
-            done_cap = @min(done_rows, avail -| (todo_used + 1));
-        }
-    } else if (todo_rows > 0) {
-        todo_cap = avail;
-    } else if (done_rows > 0) {
-        done_cap = @min(done_rows, avail);
-    }
+    const split = view.splitListRows(avail, todo_rows, done_rows, 2);
+    const todo_cap = split.todo;
+    const done_cap = split.done;
 
     var row_y: u16 = start_row;
     if (todo_cap >= 2 and model.todo.len > 0) {
@@ -2170,24 +2198,11 @@ fn drawLists(
     const text_width = win.width -| (layout_value_col + layout_pad);
     if (text_width == 0) return;
 
-    var todo_cap: usize = 0;
-    var done_cap: usize = 0;
     const todo_rows = model.todo.len + @intFromBool(app.todo_truncated);
     const done_rows = model.done_today.len + @intFromBool(app.done_today_truncated);
-    if (model.todo.len > 0 and model.done_today.len > 0) {
-        if (avail <= 2) {
-            todo_cap = avail;
-        } else {
-            const done_reserve = @min(done_rows, @max(@as(usize, 1), avail / 3));
-            todo_cap = avail -| (done_reserve + 1);
-            const todo_used = @min(todo_rows, todo_cap);
-            done_cap = @min(done_rows, avail -| (todo_used + 1));
-        }
-    } else if (model.todo.len > 0) {
-        todo_cap = avail;
-    } else if (model.done_today.len > 0) {
-        done_cap = @min(done_rows, avail);
-    }
+    const split = view.splitListRows(avail, todo_rows, done_rows, 1);
+    const todo_cap = split.todo;
+    const done_cap = split.done;
 
     var row_y: u16 = start_row;
     if (todo_cap > 0) {
