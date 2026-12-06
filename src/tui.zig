@@ -42,7 +42,6 @@ const Mode = enum {
     edit_title,
     edit_settings,
     confirm_delete,
-    keys_overlay,
     notes,
     confirm_delete_note,
     history,
@@ -245,6 +244,7 @@ const AppState = struct {
     done_today_truncated: bool = false,
     selection: view.Selection = .{},
     mode: Mode = .main,
+    keys_overlay: bool = false,
     edit_task: ?TaskTarget = null,
     edit_title_buf: [task.max_title_bytes]u8 = undefined,
     edit_title_len: usize = 0,
@@ -365,6 +365,7 @@ const AppState = struct {
         self.db_id = null;
 
         self.mode = .main;
+        self.keys_overlay = false;
         self.edit_task = null;
         self.confirm_delete = null;
         self.notes_task = null;
@@ -416,6 +417,7 @@ const AppState = struct {
 
     fn leaveNotesView(self: *AppState, msg: ?[]const u8) void {
         self.mode = .main;
+        self.keys_overlay = false;
         self.notes_task = null;
         self.confirm_delete_note = null;
         self.notes = &.{};
@@ -692,13 +694,13 @@ const AppState = struct {
 
     fn handleKey(self: *AppState, key: vaxis.Key, win_width: u16, win_height: u16) !KeyResult {
         if (key.matches('c', .{ .ctrl = true })) return .quit;
+        if (self.keys_overlay) {
+            if (!key.isModifier()) self.keys_overlay = false;
+            return .none;
+        }
 
         return switch (self.mode) {
             .main => self.handleMainKey(key),
-            .keys_overlay => {
-                if (!key.isModifier()) self.mode = .main;
-                return .none;
-            },
             .new_task, .edit_title => try self.handleTitleInputKey(key),
             .edit_settings => try self.handleSettingsInputKey(key),
             .confirm_delete => self.handleConfirmDeleteKey(key),
@@ -788,7 +790,7 @@ const AppState = struct {
             .toggle_motion => self.toggleMotion(),
             .show_keys => {
                 self.setStaticMessage(null);
-                self.mode = .keys_overlay;
+                self.keys_overlay = true;
             },
         }
         return .none;
@@ -830,7 +832,8 @@ const AppState = struct {
                     'j', 'J', keymap.key_down => 1,
                     else => -1,
                 };
-                const frame = subviewFrame(win_width, win_height);
+                const hints = view.fitNotesHints(subviewFooterWidth(win_width, win_height));
+                const frame = subviewFrame(win_width, win_height, hints.height());
                 const visible_rows: usize = subviewListEnd(frame, self.notes_truncated) -|
                     frame.list_start;
                 const selected_lines: usize = if (self.notes.len > 0)
@@ -862,6 +865,10 @@ const AppState = struct {
                     .id = note.id,
                     .updated_at_ms = note.updated_at_ms,
                 } } };
+            },
+            '?' => {
+                self.setStaticMessage(null);
+                self.keys_overlay = true;
             },
             'x', 'X' => {
                 if (self.notes.len == 0) {
@@ -918,6 +925,10 @@ const AppState = struct {
             'k', 'K', keymap.key_up => {
                 self.history_index -|= 1;
                 self.setStaticMessage(null);
+            },
+            '?' => {
+                self.setStaticMessage(null);
+                self.keys_overlay = true;
             },
             keymap.key_enter => {
                 if (self.history_rows.len == 0) return .none;
@@ -1456,38 +1467,36 @@ fn drawAndRender(
     const now_ms = clock.nowMs(app.io);
     if (app.mode == .notes or app.mode == .confirm_delete_note) {
         drawNotesView(win, app, now_ms);
-        try vx.render(tty.writer());
-        return;
-    }
-    if (app.mode == .history) {
+    } else if (app.mode == .history) {
         drawHistoryView(win, app);
+    } else {
+        const model = view.build(
+            app.loaded.snapshot,
+            app.loaded.durations,
+            app.currentTitle(),
+            app.latestNote(),
+            app.todo,
+            app.done_today,
+            &app.selection,
+            now_ms,
+            app.activeMessage(),
+        );
+
+        switch (view.chooseLayout(win.width, win.height)) {
+            .full => drawMainFull(win, app, &model, now_ms, step_particles),
+            .compact => {
+                app.syncParticles(now_ms, model.state, null, false);
+                drawMainCompact(win, app, &model);
+            },
+        }
+        if (app.keys_overlay) drawKeysOverlay(win, app);
+        // Render while `model` is still on the stack: libvaxis cells borrow the
+        // slices passed to `win.print` until `vx.render` flushes them.
         try vx.render(tty.writer());
         return;
     }
 
-    const model = view.build(
-        app.loaded.snapshot,
-        app.loaded.durations,
-        app.currentTitle(),
-        app.latestNote(),
-        app.todo,
-        app.done_today,
-        &app.selection,
-        now_ms,
-        app.activeMessage(),
-    );
-
-    switch (view.chooseLayout(win.width, win.height)) {
-        .full => drawMainFull(win, app, &model, now_ms, step_particles),
-        .compact => {
-            app.syncParticles(now_ms, model.state, null, false);
-            drawMainCompact(win, app, &model);
-        },
-    }
-    if (app.mode == .keys_overlay) drawKeysOverlay(win, app);
-
-    // Render while `model` is still on the stack: libvaxis cells borrow the
-    // slices passed to `win.print` until `vx.render` flushes them.
+    if (app.keys_overlay) drawKeysOverlay(win, app);
     try vx.render(tty.writer());
 }
 
@@ -1515,20 +1524,35 @@ fn drawMainFull(
     app.syncParticles(now_ms, model.state, card.particle_area, step_particles);
     if (app.loaded.motion_enabled) drawParticles(win, app, &card);
 
-    const hint_row = win.height -| 1;
-    const msg_row = win.height -| 2;
+    const hint_avail: usize = w -| 2;
+    const hints = view.fitMainHints(model.state, hint_avail);
+    const hint_rows = @max(@as(u16, 1), hints.height());
+    const hint_top = win.height -| hint_rows;
+    const msg_row = hint_top -| 1;
     const quote_row = msg_row -| 1;
     const modal_rows = activeModalRows(app.mode);
-    const modal_start = quote_row -| modal_rows;
     const list_start = card.outer.y + card.outer.h + 1;
-    const list_end = if (modal_rows > 0) modal_start -| 1 else quote_row -| 1;
 
-    drawFullLists(win, app, model, ox, w, list_start, list_end);
-    if (modal_rows > 0 and modal_start >= list_start) {
-        drawModalAt(win, app, modal_start, ox + 2, ox + 16, ox + w - 2);
+    var draw_quote = false;
+    if (modal_rows > 0) {
+        const modal_end = if (quote_row >= list_start + modal_rows) quote_row else msg_row;
+        const modal_start = modal_end -| modal_rows;
+        const list_end = modal_start -| 1;
+        _ = drawFullLists(win, app, model, ox, w, list_start, list_end);
+        if (modal_start >= list_start -| 1) {
+            drawModalAt(win, app, modal_start, ox + 2, ox + 16, ox + w - 2);
+        }
+        draw_quote = quote_row >= modal_start + modal_rows;
+    } else {
+        // Keep the quote row reserved when lists have comfortable room; on tight
+        // full heights (like 60x20 with a 4-row wrapped footer), let Todo use
+        // those rows and draw the quote only if the lists leave it free.
+        const list_end = if (quote_row >= list_start + 4) quote_row -| 1 else msg_row;
+        const lists_end = drawFullLists(win, app, model, ox, w, list_start, list_end);
+        draw_quote = quote_row >= list_start and (lists_end == list_start or quote_row > lists_end);
     }
 
-    if (quote_row >= list_start) {
+    if (draw_quote) {
         const quote = app.quoteLine();
         const max_q = w -| 2;
         const q_w: u16 = @min(@as(u16, @intCast(win.gwidth(quote))), max_q);
@@ -1536,15 +1560,14 @@ fn drawMainFull(
         printClipped(win, quote_row, q_col, max_q, quote, .{ .dim = true, .italic = true });
     }
 
-    const hint_avail: usize = w -| 2;
     drawFooterAt(
         win,
         app,
         if (model.message.len > 0) model.message else null,
-        view.fitMainHints(model.state, hint_avail),
+        hints,
         ox + 1,
         w -| 2,
-        hint_row,
+        hint_top,
         msg_row,
     );
 }
@@ -1769,17 +1792,25 @@ fn drawMainCompact(win: vaxis.Window, app: *AppState, model: *const view.Model) 
     printAt(win, next_row, layout_value_col, model.durationsText(), .{ .dim = true });
     next_row += 2;
 
-    const msg_row = win.height -| 3;
+    const hint_width: usize = win.width -| 2;
+    const hints = view.fitMainHints(model.state, hint_width);
+    const hint_rows = @max(@as(u16, 1), hints.height());
+    const hint_top = win.height -| hint_rows;
+    const msg_row = hint_top -| 1;
     const quote_row = msg_row -| 1;
     const modal_rows = activeModalRows(app.mode);
-    const modal_start = quote_row -| modal_rows;
+    const modal_end = if (modal_rows > 0 and quote_row >= next_row + modal_rows)
+        quote_row
+    else
+        msg_row;
+    const modal_start = modal_end -| modal_rows;
     const list_end = if (modal_rows > 0) modal_start -| 1 else quote_row -| 1;
 
     drawLists(win, app, model, next_row, list_end);
     if (modal_rows > 0 and modal_start > 3) {
         drawModalAt(win, app, modal_start, layout_pad, layout_value_col, win.width -| layout_pad);
     }
-    if (quote_row > next_row) {
+    if (quote_row > next_row and (modal_rows == 0 or quote_row >= modal_start + modal_rows)) {
         printClipped(
             win,
             quote_row,
@@ -1789,18 +1820,21 @@ fn drawMainCompact(win: vaxis.Window, app: *AppState, model: *const view.Model) 
             .{ .dim = true, .italic = true },
         );
     }
-    const hint_width: usize = win.width -| (layout_pad * 2);
-    drawFooter(
+    drawFooterAt(
         win,
         app,
         if (model.message.len > 0) model.message else null,
-        view.fitMainHints(model.state, hint_width),
+        hints,
+        1,
+        win.width -| 2,
+        hint_top,
+        msg_row,
     );
 }
 
 fn activeModalRows(mode: Mode) u16 {
     return switch (mode) {
-        .main, .confirm_delete, .keys_overlay, .notes, .confirm_delete_note, .history => 0,
+        .main, .confirm_delete, .notes, .confirm_delete_note, .history => 0,
         .new_task, .edit_title => 3,
         .edit_settings => 4,
     };
@@ -1894,54 +1928,41 @@ fn drawProgressBar(
     }
 }
 
-fn drawFooter(
-    win: vaxis.Window,
-    app: *const AppState,
-    message: ?[]const u8,
-    hints: view.FittedHints,
-) void {
-    drawFooterAt(
-        win,
-        app,
-        message,
-        hints,
-        layout_pad,
-        win.width -| (layout_pad * 2),
-        win.height -| 2,
-        win.height -| 3,
-    );
-}
-
 fn drawFooterAt(
     win: vaxis.Window,
     app: *const AppState,
     message: ?[]const u8,
-    hints: view.FittedHints,
+    hints: view.WrappedHints,
     origin_x: u16,
     avail: u16,
-    hint_row: u16,
+    hint_top: u16,
     msg_row: u16,
 ) void {
     if (message) |msg| {
-        if (msg.len > 0 and msg_row > 2) {
+        if (msg.len > 0 and msg_row > 1) {
             const style = app.palette.messageStyle(app.isDeleteConfirm());
             printClipped(win, msg_row, origin_x, avail, msg, style);
         }
     }
     if (win.height <= 2 or avail == 0) return;
 
-    var x: u16 = origin_x;
-    for (hints.left(), 0..) |h, i| {
-        if (i > 0) x += view.hint_gap;
-        x = drawHint(win, hint_row, x, h);
-    }
+    for (hints.rows(), 0..) |row, ri| {
+        const y = hint_top + @as(u16, @intCast(ri));
+        if (y >= win.height) break;
 
-    const rw: u16 = @intCast(hints.rightWidth());
-    if (rw > 0 and rw <= avail) {
-        var rx: u16 = origin_x + avail - rw;
-        for (hints.right(), 0..) |h, i| {
-            if (i > 0) rx += view.hint_gap;
-            rx = drawHint(win, hint_row, rx, h);
+        var x: u16 = origin_x;
+        for (row.left(), 0..) |h, i| {
+            if (i > 0) x += view.hint_gap;
+            x = drawHint(win, y, x, h);
+        }
+
+        const rw: u16 = @intCast(row.rightWidth());
+        if (rw > 0 and rw <= avail) {
+            var rx: u16 = origin_x + avail - rw;
+            for (row.right(), 0..) |h, i| {
+                if (i > 0) rx += view.hint_gap;
+                rx = drawHint(win, y, rx, h);
+            }
         }
     }
 }
@@ -2020,37 +2041,26 @@ fn drawRoundedBox(
 }
 
 fn drawKeysOverlay(win: vaxis.Window, app: *const AppState) void {
-    const bindings = &view.main_key_bindings;
-    const box_w: u16 = @min(win.width, 42);
-    const box_h: u16 = @min(win.height, @as(u16, @intCast(bindings.len + 4)));
-    if (box_w < 12 or box_h < 4) return;
-
-    const rect: view.Rect = .{
-        .x = (win.width - box_w) / 2,
-        .y = (win.height - box_h) / 2,
-        .w = box_w,
-        .h = box_h,
+    const bindings: []const view.KeyBinding = switch (app.mode) {
+        .notes, .confirm_delete_note => &view.notes_key_bindings,
+        .history => &view.history_key_bindings,
+        else => &view.main_key_bindings,
     };
+    const layout = view.computeKeysOverlayLayout(bindings, win.width, win.height);
+    if (layout.box.w < 10 or layout.box.h < 3) return;
+
     drawRoundedBox(
         win,
-        rect,
+        layout.box,
         "Keys",
         .{ .fg = app.palette.fg(4) },
         app.palette.selectedStyle(),
         true,
     );
 
-    const box = win.child(.{
-        .x_off = rect.x,
-        .y_off = rect.y,
-        .width = rect.w,
-        .height = rect.h,
-    });
-    const max_items: usize = box_h -| 4;
-    for (bindings[0..@min(bindings.len, max_items)], 0..) |b, i| {
-        const row: u16 = 2 + @as(u16, @intCast(i));
-        printClipped(box, row, 3, 7, b.key, .{ .bold = true });
-        printClipped(box, row, 11, box_w -| 13, b.description, .{ .dim = true });
+    for (layout.items()) |item| {
+        printAt(win, item.y, item.x, item.key, .{ .bold = true });
+        printClipped(win, item.y, item.label_x, item.label_max_w, item.text, .{ .dim = true });
     }
 }
 
@@ -2159,12 +2169,19 @@ const SubviewFrame = struct {
     footer_width: u16,
 };
 
-fn subviewFrame(win_width: u16, win_height: u16) SubviewFrame {
+fn subviewFooterWidth(win_width: u16, win_height: u16) u16 {
+    const is_full = view.chooseLayout(win_width, win_height) == .full;
+    const w = if (is_full) view.contentWidth(win_width) else win_width;
+    return w -| 2;
+}
+
+fn subviewFrame(win_width: u16, win_height: u16, hint_rows: u16) SubviewFrame {
     const is_full = view.chooseLayout(win_width, win_height) == .full;
     const w = if (is_full) view.contentWidth(win_width) else win_width;
     const ox = if (is_full) view.contentOriginX(win_width) else 0;
-    const hint_row = if (is_full) win_height -| 1 else win_height -| 2;
-    const msg_row = if (is_full) win_height -| 2 else win_height -| 3;
+    const rows = @max(@as(u16, 1), hint_rows);
+    const hint_row = win_height -| rows;
+    const msg_row = hint_row -| 1;
     return .{
         .ox = ox,
         .w = w,
@@ -2228,7 +2245,8 @@ fn drawNotesHeader(win: vaxis.Window, app: *AppState, frame: SubviewFrame) void 
 }
 
 fn drawNotesView(win: vaxis.Window, app: *AppState, now_ms: i64) void {
-    const frame = subviewFrame(win.width, win.height);
+    const hints = view.fitNotesHints(subviewFooterWidth(win.width, win.height));
+    const frame = subviewFrame(win.width, win.height, hints.height());
     drawNotesHeader(win, app, frame);
 
     const notice_row = frame.msg_row -| 1;
@@ -2304,7 +2322,7 @@ fn drawNotesView(win: vaxis.Window, app: *AppState, now_ms: i64) void {
         win,
         app,
         app.activeMessage(),
-        view.fitNotesHints(frame.footer_width),
+        hints,
         frame.footer_left,
         frame.footer_width,
         frame.hint_row,
@@ -2313,7 +2331,8 @@ fn drawNotesView(win: vaxis.Window, app: *AppState, now_ms: i64) void {
 }
 
 fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
-    const frame = subviewFrame(win.width, win.height);
+    const hints = view.fitHistoryHints(subviewFooterWidth(win.width, win.height));
+    const frame = subviewFrame(win.width, win.height, hints.height());
     const header_avail = frame.header_right -| frame.header_left;
     printClipped(win, frame.header_row, frame.header_left, header_avail, "kelou › History", .{
         .dim = true,
@@ -2380,7 +2399,7 @@ fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
         win,
         app,
         app.activeMessage(),
-        view.fitHistoryHints(frame.footer_width),
+        hints,
         frame.footer_left,
         frame.footer_width,
         frame.hint_row,
@@ -2396,8 +2415,8 @@ fn drawFullLists(
     w: u16,
     start_row: u16,
     end_row: u16,
-) void {
-    if (end_row <= start_row or w <= 6) return;
+) u16 {
+    if (end_row <= start_row or w <= 6) return start_row;
     const avail: usize = end_row - start_row;
     const heading_col = ox + 2;
     const item_col = ox + 4;
@@ -2418,6 +2437,7 @@ fn drawFullLists(
     const done_cap = split.done;
 
     var row_y: u16 = start_row;
+    var drawn_end: u16 = start_row;
     if (todo_cap >= 2 and model.todo.len > 0) {
         var count_buf: [16]u8 = undefined;
         const count_str = std.fmt.bufPrint(&count_buf, "{d}", .{model.todo.len}) catch "";
@@ -2462,6 +2482,7 @@ fn drawFullLists(
             printAt(win, row_y, item_col, notice, .{ .dim = true });
             row_y += 1;
         }
+        drawn_end = row_y;
         row_y += 1;
     }
 
@@ -2496,8 +2517,11 @@ fn drawFullLists(
                 .{view.max_done_today_items},
             );
             printAt(win, row_y, item_col, notice, .{ .dim = true });
+            row_y += 1;
         }
+        drawn_end = row_y;
     }
+    return drawn_end;
 }
 
 fn drawLists(
@@ -2603,7 +2627,7 @@ fn drawModalAt(
     right_col: u16,
 ) void {
     switch (app.mode) {
-        .main, .confirm_delete, .keys_overlay, .notes, .confirm_delete_note, .history => {},
+        .main, .confirm_delete, .notes, .confirm_delete_note, .history => {},
         .new_task, .edit_title => {
             const prompt = if (app.mode == .new_task) "New task" else "Edit title";
             printAt(win, row, label_col, prompt, .{ .bold = true });

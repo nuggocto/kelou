@@ -223,9 +223,9 @@ an input keeps the case you type):
 - `d`: mark the selected task done
 - `x`: ask `Delete "<title>"? y/n`; only `y` deletes, any other key cancels
 - `n`: open the notes view for the selected task (`j`/`k` move, `a` add, `e`
-  edit, `x` delete with `y/n`, `Esc`/`q` back)
+  edit, `x` delete with `y/n`, `?` keys, `Esc`/`q` back)
 - `h`: open History (tasks completed before today, grouped by local day;
-  `j`/`k` move, `Enter` reopen into Todo, `Esc`/`q` back)
+  `j`/`k` move, `Enter` reopen into Todo, `?` keys, `Esc`/`q` back)
 - `Space`: start focus when idle, expired, or on a break; pause or resume focus
 - `p`: pause or resume the active interval (focus or break)
 - `b`: start a break
@@ -235,17 +235,27 @@ an input keeps the case you type):
   `Enter` saves all three, `Esc` cancels)
 - `m`: turn seasonal card motion on or off (persisted in SQLite, shows
   `Motion on` or `Motion off` in the message row)
-- `?`: open a centred overlay listing all key bindings (any key closes it)
+- `?`: open a centred overlay listing every key binding for the current view
+  (works in Main, Notes, and History; any key closes it)
 - `q` or `Ctrl-C`: quit
 
-The footer key hints row is fitted to the terminal width by pure functions in
-`src/view.zig` (`fitMainHints`, `fitNotesHints`, `fitHistoryHints`) using the
-same `main_key_bindings` table that backs the `?` overlay. Keys draw bold and
-labels dim, separated by three spaces. On the main screen, state-specific timer
-keys come first, followed by remaining actions in priority order, with `? keys`
-and `q quit` right-aligned; narrow terminals drop low-priority hints instead of
-cutting text mid-word. Notes and History use the same fitter with `Esc back`
-right-aligned.
+The footer key hints wrap into fixed-capacity rows via pure functions in
+`src/view.zig` (`fitMainHints`, `fitNotesHints`, `fitHistoryHints`) without
+dropping any hint. Keys draw bold and labels dim, separated by three spaces. On
+the main screen, Group A puts state-accurate timer keys (`Space/p pause` and
+`s stop` during running focus; `Space/p resume` and `s stop` during paused
+focus; `Space focus`, `p pause`, `s stop` during running break; `Space focus`,
+`p resume`, `s stop` during paused break; `Space focus`, `b break`, `s stop`
+when expired; `Space focus`, `b break` when idle), then `m motion` and
+`t settings`, with `? keys` and `q quit` right-aligned on row 1; Group B starts
+on a new row with `j/k move` through `h history`. At 80 columns this takes two
+rows; on narrower terminals the footer grows and the lists yield rows (with Todo
+keeping priority over Done today). Notes and History use the same wrapper with
+`? keys` and `Esc/q back` right-aligned on row 1. `view.computeKeysOverlayLayout`
+lays out the `?` overlay for `main_key_bindings`, `notes_key_bindings`, or
+`history_key_bindings`, choosing one column with full descriptions when it fits,
+then adding columns, then switching to short labels so every binding stays
+inside the screen down to 40×12.
 
 The main screen picks between two layouts via `view.chooseLayout`:
 
