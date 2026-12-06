@@ -98,7 +98,7 @@ Letters work in either case. Titles keep the case you type.
 | `?` | Show every key |
 | `q`, `Ctrl-C` | Quit |
 
-The timer card shows falling snow, petals, fireflies, or leaves for the current
+The timer card shows snow, petals, fireflies, or leaves for the current
 season (Northern by default; switch to Southern in Settings). Motion pauses with
 the timer and stops when the terminal loses focus.
 
