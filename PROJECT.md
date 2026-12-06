@@ -29,15 +29,28 @@ AUR, and the Nix flake.
 ## First useful day
 
 ```text
-Current       Fix keyboard navigation                 Focus  18:42
-Last note     Next: check Tab on an empty list.
+ kelou                                                                Sun 6 Dec
 
-Todo          Write the import example
-              Reply to the packaging issue
+╭─ Focus ──────────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│      ╻ ┏━┓   ╻ ╻ ╺━┓                                                         │
+│      ┃ ┣━┫ • ┗━┫ ┏━┛      Fix keyboard navigation                            │
+│      ╹ ┗━┛ •   ╹ ┗━╸      Next: check Tab on an empty list.                  │
+│                                                                              │
+│                                                                              │
+│  ━━━━━━━━━━━━━━━━━─────────────────────────────────────────────────  of 25m  │
+╰──────────────────────────────────────────────────────────────────────────────╯
 
-Done today    Reproduce the empty-list bug
+  Todo  2
+  ▌ Write the import example
+    Reply to the packaging issue
 
-              "One thing at a time."                  Quote of the day
+  Done today  1
+    ✓ Reproduce the empty-list bug
+
+                             "One thing at a time."
+
+ Space pause   b break   s stop   d done   a add   n notes      ? keys   q quit
 ```
 
 1. Open `kelou`. Yesterday's unfinished task and last note are still
@@ -151,15 +164,113 @@ keys):
 | `e` | Edit the selected task's title in place |
 | `x` | Delete the selected task |
 | `n` | View and edit notes for the selected task |
-| `t` | Edit the focus and break durations in minutes |
+| `t` | Open Settings: Focus (min), Break (min) and Seasons (Northern or Southern) |
+| `m` | Turn seasonal motion on or off (remembered) |
 | `h` | Open History |
+| `?` | Show all keys |
 | `q`, `Ctrl-C` | Quit |
 
 `a` adds a task to Todo; if there is no Current task, the new task becomes
 Current.
 
+In Settings (`t`), `Tab`, `Up` and `Down` move between Focus, Break and
+Seasons. `Left`, `Right` or `Space` switch Seasons between Northern and
+Southern. `Enter` saves all three settings and `Esc` cancels. Focus and break
+durations still validate as whole numbers from 1 to 180 minutes.
+
 Letter shortcuts work in either case, so Shift and Caps Lock don't matter.
 Typing a title or note keeps the case you type.
+
+### Layout
+
+The TUI uses the **full layout** when the terminal is at least 60 columns wide
+and 20 rows tall. On smaller terminals it falls back to the **compact layout**:
+the single-column layout with no card and no seasonal motion, still using the
+fitted key hints row at the bottom.
+
+In the full layout, content is capped at 84 columns and centred horizontally:
+
+- **Header row.** `kelou` dim on the left and the local date dim on the right
+  (for example `Sun 6 Dec`).
+- **Timer card.** A rounded box (`╭╮╰╯─│`) whose border and top-left title take
+  the state colour: `Focus`, `Break`, `Paused`, `Time's up`, or `Ready` (dim)
+  when idle. Interior height is 7 rows, or 9 rows when the terminal has 28 or
+  more rows.
+  - While an interval is running or paused, the countdown renders in three-row
+    digits built from heavy box-drawing characters in the state colour. The
+    digits draw the exact string the shared countdown formatter produces,
+    including the `H:MM:SS` form for an hour or more (up to `3:00:00`), so the
+    card and the bar always agree. Beside the digits sit the Current title in
+    bold and the latest note dim below it.
+  - The last interior row holds the progress bar (same elapsed/remaining fill
+    rule) with a dim `of <N>m` label on the right (for example `of 25m`).
+  - `Ready` shows the Current title, the latest note, and a dim hint on the
+    bottom interior row using the saved durations (`Space starts a 25 min focus
+    · b a 5 min break`), with no digits.
+  - `Time's up` shows `00:00` and, under the title, `b for a break, Space for
+    another focus` in magenta.
+  - When Current is selected, its title is blue and bold with a blue `▌` in
+    front.
+  - When there is no Current task, the `Ready` card keeps the placeholder
+    `No current task. Press a to add one.`
+- **Sections.** `Todo` and `Done today` headings are bold, each followed by a
+  dim item count. Items are indented. The selected row draws a blue bold `▌`
+  and blue bold text. Done items begin with a dim green `✓`. The existing
+  truncation notices (`Showing the latest ...`) stay as they are.
+- **Quote.** Centred, dim italic, near the bottom above the footer (or the
+  existing `Add quotes to ...` hint or over-64 KiB warning).
+- **Key hints row.** Shows only the keys that apply in the current timer state:
+  - Running focus: `Space pause`, `b break`, `s stop`.
+  - Running break: `Space focus`, `p pause`, `s stop`.
+  - Paused: `Space resume`, `s stop`.
+  - Idle or expired: `Space focus`, `b break`.
+
+  After those come, in priority order: `d done`, `a add`, `n notes`,
+  `m motion`, `t settings`, `h history`, `e edit`, `x del`. Each key is bold
+  and its label is dim. `? keys` and `q quit` always stay right-aligned. When
+  the row is too narrow, hints drop from the low-priority end; a hint is never
+  cut mid-word.
+- **`?` overlay.** A centred rounded box listing every key binding. Any key
+  closes it.
+- **Notes view.** Opens with a breadcrumb header `kelou › <task title> › Notes`
+  and the note count on the right. Each note shows a dim timestamp on the right
+  formatted from `updated_at_ms`: `today 14:02`, `yesterday 09:10`,
+  `Thu 4 Dec 09:15`, adding the year for earlier years.
+- **History view.** Opens with the header `kelou › History`. Tasks group under
+  day headings: `Yesterday`, then `Thu 4 Dec`, adding the year for earlier
+  years (`Today` never appears because History only lists tasks completed
+  before today). Each task row begins with `✓`.
+
+### Seasons
+
+The active season comes from the local calendar date and the Seasons setting.
+Northern (the default) maps Dec–Feb to winter, Mar–May to spring, Jun–Aug to
+summer, and Sep–Nov to autumn. Southern shifts by six months: Dec–Feb summer,
+Mar–May autumn, Jun–Aug winter, and Sep–Nov spring. The TUI checks the season
+again at local midnight alongside the quote and Done today.
+
+Particles move only inside the timer card interior, above the progress bar row,
+and only in empty cells. They never draw over the digits, task title, note, or
+bar. There are at most 48 particles, scaled to about 5.5% of the interior
+cells. Every particle draws dim, except summer fireflies at their brightest.
+
+| Season | Characters | Colours | Motion |
+| --- | --- | --- | --- |
+| Winter | `* · •` | default (7), some cyan (6) | slow fall, slight drift |
+| Spring | `° ' ,` | magenta (5), some green (2) | fall with a sideways flutter |
+| Summer | `· •` | yellow (3) | fireflies drift upward and fade |
+| Autumn | `, ~ '` | yellow (3) and red (1) | fall while swaying |
+
+Particles animate during `Ready`, `Focus`, `Break`, and `Time's up`. They
+freeze in place while `Paused` and hide when motion is off (`m`). Updates stop
+while the terminal reports lost focus (libvaxis `focus_out`/`focus_in`, where
+the terminal supports it). The compact layout draws no particles.
+
+Motion steps on the existing 250 ms TUI tick with no extra wake-ups and no
+per-tick allocation. Randomness comes from an injected seeded generator so
+tests can replay any sequence. See
+`docs/decisions/0005-seasonal-motion-on-the-tui-tick.md`. Under `NO_COLOR`,
+particles keep their characters and drop their colours.
 
 ### Colours
 
@@ -170,17 +281,22 @@ dim, and italic.
 
 | Element | Style |
 | --- | --- |
-| State, top right | Focus running: red (1), bold. Break running: green (2), bold. Paused (either phase): yellow (3), bold. Time's up / Break over: magenta (5), bold. Idle: dim. |
-| Selection cursor `>` and selected row (main lists, Notes, History) | Blue (4), bold |
+| Card border, title, big digits, and compact state | Focus running: red (1). Break running: green (2). Paused (either phase): yellow (3). Time's up / Break over: magenta (5). Ready / Idle: dim. Card title and compact state are bold (except Ready / Idle). |
+| Selection cursor `▌` and selected row (Current title, Todo, Notes, History) | Blue (4), bold |
+| Section headings (`Todo`, `Done today`) | Bold heading, dim count |
+| Header (`kelou`, local date, Notes/History breadcrumbs) | Dim |
+| Key hints row | Bold key, dim label |
 | Footer message row | Yellow (3), bold for delete confirmations (`y/n`); red (1), bold for other messages |
-| Done today titles | Green (2), dim |
+| Done items (`✓` and title) | Green (2), dim |
 | Daily quote | Dim italic (no colour) |
+| Seasonal particles | As in the Seasons table; dim except summer fireflies at their brightest |
 
-While an interval is running or paused (not idle, not expired), a one-row
-progress bar sits directly under Current, spanning from the value column to the
-right margin. Elapsed cells draw `━` in the state colour (default foreground
-under `NO_COLOR`); remaining cells draw dim `─`. Fill uses the same remaining
-time as the countdown clock.
+In the full layout, a one-row progress bar sits on the bottom interior row of
+the card whenever the timer is running, paused, or expired (filled across its
+width when expired). In the compact layout, it sits directly under Current
+while an interval is running or paused. Elapsed cells draw `━` in the state
+colour (default foreground under `NO_COLOR`); remaining cells draw dim `─`.
+Fill uses the same remaining time as the countdown clock.
 
 ### Storage
 
@@ -229,6 +345,14 @@ cascading on delete, 1 to 4096 byte UTF-8 body, `created_at_ms`, and
 Migrating from version 1 stamps existing tasks with the migration time, so any
 unfinished tasks left over from version 1 appear in Todo. The Current task
 cannot be completed.
+
+Schema version 3 adds `motion_enabled` (`0` or `1`, default `1`) and
+`southern_seasons` (`0` or `1`, default `0`) to `state`, each with a `CHECK`
+constraint. The TUI migrates 2 → 3 (and 1 → 2 → 3) in one transaction when it
+opens. `kelou status`, `kelou toggle`, and the watcher keep their existing
+older/newer schema behaviour: they never migrate, report "open kelou to upgrade
+the database" on an older schema, and report that this binary is out of date on
+a newer schema.
 
 ### The watcher
 
@@ -420,6 +544,7 @@ After notes land in `0.0.2`, try this on a Linux desktop:
 | 1. Timer across workspaces (`0.0.1`) | Zig 0.17.1 package, hand-written SQLite bindings, versioned schema, libvaxis TUI, Current task, editable focus/break durations, pause/resume and a Waybar watcher. | Close the TUI, restart the bar midway through focus, then reopen the TUI. Both agree on the task and deadline. |
 | 2. Daily workflow (`0.0.2`) | Todo, task notes, Done today, History and daily quotes. | A `0.0.1` database opens with its Current task and timer intact. Reopen yesterday's completed task with its notes intact. Midnight changes the quote and today's list without disturbing a running timer. |
 | 3. Linux release (`0.1.0`) | GitHub release with an x86_64 binary tarball and checksum, `PKGBUILD` for the AUR package `kelou-bin`, flake package, and a Waybar example and an Omarchy Shell example. | On Arch, install `kelou-bin` from the AUR, and install through Nix, following the README. Run the release binary from its tarball. On native Arch with Hyprland and on Omarchy, open the TUI from the bar and pause from another workspace. |
+| 4. TUI design (`0.2.0`) | Rounded timer card with big digits, centred 84-column full layout and compact fallback, fitted key hints and `?` overlay, Settings with Seasons, seasonal card motion, and Notes/History timestamps and headers. | At 80×24 the full layout shows the card and all key hints without cutting any. Switching Seasons to Southern in December shows fireflies instead of snow, and the setting survives a restart. `m` turns motion off and that also survives a restart. |
 
 The first release is done when it can carry a real day's work without a
 second timer, a scratch file for the next step, or a terminal kept visible.
