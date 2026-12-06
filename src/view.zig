@@ -259,6 +259,259 @@ pub const max_day_heading_bytes: usize = 24;
 pub const max_delete_prompt_bytes: usize = 96;
 const max_prompt_title_bytes: usize = 40;
 
+pub const min_full_width: u16 = 60;
+pub const min_full_height: u16 = 20;
+pub const max_full_width: u16 = 84;
+pub const tall_card_min_height: u16 = 28;
+pub const card_top_row: u16 = 2;
+
+pub const ListSplit = struct {
+    todo: usize = 0,
+    done: usize = 0,
+};
+
+/// Splits `avail` rows between Todo and Done today, giving Todo priority so
+/// Todo is never hidden to make room for Done today. Each visible section gets
+/// at least `min_section` rows (2 in full layout for heading + item, 1 in
+/// compact layout), with one blank separator row when both are shown.
+pub fn splitListRows(
+    avail: usize,
+    todo_rows: usize,
+    done_rows: usize,
+    min_section: usize,
+) ListSplit {
+    std.debug.assert(min_section >= 1);
+    const has_todo = todo_rows > 0;
+    const has_done = done_rows > 0;
+    if (!has_todo and !has_done) return .{};
+
+    if (has_todo and !has_done) {
+        if (avail < min_section) return .{};
+        return .{ .todo = @min(todo_rows, avail) };
+    }
+    if (!has_todo and has_done) {
+        if (avail < min_section) return .{};
+        return .{ .done = @min(done_rows, avail) };
+    }
+
+    if (avail < min_section) return .{};
+    if (avail < min_section * 2 + 1) {
+        return .{ .todo = @min(todo_rows, avail) };
+    }
+
+    const max_done_reserve = avail - (min_section + 1);
+    const desired_done = @min(done_rows, @max(min_section, avail / 3));
+    const done_reserve = @min(desired_done, max_done_reserve);
+    const todo_cap = @min(todo_rows, avail - (done_reserve + 1));
+    const remaining = avail -| (todo_cap + 1);
+    const done_cap = if (remaining >= min_section) @min(done_rows, remaining) else 0;
+    return .{ .todo = todo_cap, .done = done_cap };
+}
+
+pub const LayoutKind = enum {
+    full,
+    compact,
+};
+
+pub fn chooseLayout(width: u16, height: u16) LayoutKind {
+    return if (width >= min_full_width and height >= min_full_height) .full else .compact;
+}
+
+pub fn contentWidth(width: u16) u16 {
+    return @min(width, max_full_width);
+}
+
+pub fn contentOriginX(width: u16) u16 {
+    return (width - contentWidth(width)) / 2;
+}
+
+pub fn cardInteriorHeight(height: u16) u16 {
+    return if (height >= tall_card_min_height) 9 else 7;
+}
+
+pub fn cardTitle(state: timer.State) []const u8 {
+    return switch (state) {
+        .idle => "Ready",
+        .focus_running => "Focus",
+        .rest_running => "Break",
+        .focus_paused, .rest_paused => "Paused",
+        .focus_expired => "Time's up",
+        .rest_expired => "Break over",
+    };
+}
+
+/// Formats the header date (for example `Sun 6 Dec`) using the injected
+/// local-time conversion so tests remain deterministic.
+pub fn formatHeaderDate(
+    buf: *[max_day_heading_bytes]u8,
+    now_ms: i64,
+    lt: localtime.LocalTime,
+) []const u8 {
+    const day_num = lt.dayNumber(now_ms);
+    const year = localtime.civilFromDays(day_num).year;
+    return formatDayHeading(buf, day_num, year);
+}
+
+pub const Rect = struct {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+
+    pub fn contains(self: Rect, px: u16, py: u16) bool {
+        return px >= self.x and px < self.x + self.w and
+            py >= self.y and py < self.y + self.h;
+    }
+
+    pub fn inside(self: Rect, outer: Rect) bool {
+        if (self.w == 0 or self.h == 0) return true;
+        return self.x >= outer.x and self.y >= outer.y and
+            self.x + self.w <= outer.x + outer.w and
+            self.y + self.h <= outer.y + outer.h;
+    }
+};
+
+pub const max_card_occupied_rects: usize = 5;
+
+pub const CardLayout = struct {
+    outer: Rect,
+    /// Interior cells inside the rounded border (`w = outer.w - 2`, `h = interior_h`).
+    interior: Rect,
+    /// Area inside `interior` above the bottom bar/hint row where particles may move.
+    particle_area: Rect,
+    digits_pos: ?struct { x: u16, y: u16, w: u16 } = null,
+    title_x: u16,
+    title_y: u16,
+    title_max_w: u16,
+    cursor_x: ?u16 = null,
+    sub_x: u16,
+    sub_y: u16,
+    sub_max_w: u16,
+    bottom_y: u16,
+    bar_x: u16,
+    bar_w: u16,
+    label_x: u16,
+    occupied_buf: [max_card_occupied_rects]Rect = undefined,
+    occupied_len: usize = 0,
+
+    pub fn occupied(self: *const CardLayout) []const Rect {
+        return self.occupied_buf[0..self.occupied_len];
+    }
+
+    pub fn isOccupied(self: *const CardLayout, x: u16, y: u16) bool {
+        for (self.occupied()) |r| {
+            if (r.contains(x, y)) return true;
+        }
+        return false;
+    }
+
+    fn addOccupied(self: *CardLayout, rect: Rect) void {
+        if (rect.w == 0 or rect.h == 0) return;
+        const x0 = @max(rect.x, self.interior.x);
+        const y0 = @max(rect.y, self.interior.y);
+        const x1 = @min(rect.x + rect.w, self.interior.x + self.interior.w);
+        const y1 = @min(rect.y + rect.h, self.interior.y + self.interior.h);
+        if (x1 <= x0 or y1 <= y0) return;
+        std.debug.assert(self.occupied_len < max_card_occupied_rects);
+        self.occupied_buf[self.occupied_len] = .{
+            .x = x0,
+            .y = y0,
+            .w = x1 - x0,
+            .h = y1 - y0,
+        };
+        self.occupied_len += 1;
+    }
+};
+
+pub const CardInputs = struct {
+    term_w: u16,
+    term_h: u16,
+    digits_cols: u16,
+    title_cols: u16,
+    sub_cols: u16,
+    label_cols: u16,
+    current_selected: bool,
+};
+
+/// Computes the full-layout timer card geometry and the occupied cells inside
+/// its interior so rendering and seasonal particles share one layout calculation.
+pub fn computeCardLayout(in: CardInputs) CardLayout {
+    std.debug.assert(chooseLayout(in.term_w, in.term_h) == .full);
+
+    const w = contentWidth(in.term_w);
+    const ox = contentOriginX(in.term_w);
+    const interior_h = cardInteriorHeight(in.term_h);
+    const outer: Rect = .{ .x = ox, .y = card_top_row, .w = w, .h = interior_h + 2 };
+    const interior: Rect = .{ .x = ox + 1, .y = card_top_row + 1, .w = w - 2, .h = interior_h };
+    const particle_area: Rect = .{
+        .x = interior.x,
+        .y = interior.y,
+        .w = interior.w,
+        .h = interior_h - 1,
+    };
+
+    const bottom_y = interior.y + interior_h - 1;
+    const d_top = interior.y + (interior_h - 1 - 3) / 2;
+    const dx = ox + 5;
+    const right_edge = ox + w - 3;
+
+    const has_digits = in.digits_cols > 0;
+    const text_x: u16 = if (has_digits) dx + in.digits_cols + 6 else dx;
+    const text_max_w: u16 = right_edge -| text_x;
+    const cursor_x: ?u16 = if (in.current_selected and text_x >= interior.x + 2)
+        text_x - 2
+    else
+        null;
+
+    const bar_x = ox + 3;
+    const label_x = right_edge -| in.label_cols;
+    const bar_w = label_x -| (bar_x + 2);
+
+    var layout: CardLayout = .{
+        .outer = outer,
+        .interior = interior,
+        .particle_area = particle_area,
+        .digits_pos = if (has_digits) .{ .x = dx, .y = d_top, .w = in.digits_cols } else null,
+        .title_x = text_x,
+        .title_y = d_top + 1,
+        .title_max_w = text_max_w,
+        .cursor_x = cursor_x,
+        .sub_x = text_x,
+        .sub_y = d_top + 2,
+        .sub_max_w = text_max_w,
+        .bottom_y = bottom_y,
+        .bar_x = bar_x,
+        .bar_w = bar_w,
+        .label_x = label_x,
+    };
+
+    if (has_digits) {
+        layout.addOccupied(.{
+            .x = dx - 1,
+            .y = d_top,
+            .w = in.digits_cols + 2,
+            .h = 3,
+        });
+    }
+
+    const title_vis = @min(in.title_cols, text_max_w);
+    if (cursor_x) |cx| {
+        layout.addOccupied(.{ .x = cx, .y = layout.title_y, .w = title_vis + 2, .h = 1 });
+    } else if (title_vis > 0) {
+        layout.addOccupied(.{ .x = text_x, .y = layout.title_y, .w = title_vis, .h = 1 });
+    }
+
+    const sub_vis = @min(in.sub_cols, text_max_w);
+    if (sub_vis > 0) {
+        layout.addOccupied(.{ .x = text_x, .y = layout.sub_y, .w = sub_vis, .h = 1 });
+    }
+
+    // Reserve the entire bottom interior row (progress bar + label, or Ready hint).
+    layout.addOccupied(.{ .x = interior.x, .y = bottom_y, .w = interior.w, .h = 1 });
+
+    return layout;
+}
+
 const weekday_names = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
 const month_names = [_][]const u8{
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -535,11 +788,21 @@ pub const Model = struct {
     todo: []const store.TaskRow,
     done_today: []const store.TaskRow,
     selected: ?SelectedTask,
+    focus_minutes: u16,
+    rest_minutes: u16,
+    interval_minutes: u16 = 0,
+    countdown_buf: [timer.max_formatted_len]u8 = undefined,
+    countdown_len: usize = 0,
     status_buf: [32]u8 = undefined,
     status_len: usize = 0,
     durations_buf: [48]u8 = undefined,
     durations_len: usize = 0,
     message: []const u8,
+
+    pub fn countdownText(self: *const Model) ?[]const u8 {
+        if (self.countdown_len == 0) return null;
+        return self.countdown_buf[0..self.countdown_len];
+    }
 
     pub fn statusText(self: *const Model) []const u8 {
         return self.status_buf[0..self.status_len];
@@ -549,6 +812,18 @@ pub const Model = struct {
         return self.durations_buf[0..self.durations_len];
     }
 };
+
+pub fn formatReadyHint(buf: *[64]u8, focus_min: u16, rest_min: u16) []const u8 {
+    return writeFixed(
+        buf,
+        "Space starts a {d} min focus · b a {d} min break",
+        .{ focus_min, rest_min },
+    );
+}
+
+pub fn formatIntervalLabel(buf: *[16]u8, minutes: u16) []const u8 {
+    return writeFixed(buf, "of {d}m", .{minutes});
+}
 
 /// Computes how many of `width` cells are filled for `elapsed_ms` out of
 /// `interval_ms`, rounding to the nearest cell and clamping to `[0, width]`.
@@ -622,6 +897,14 @@ pub fn build(
         .idle, .focus_expired, .rest_expired => null,
     };
 
+    const focus_min: u16 = @intCast(@divExact(durations.focus_ms, timer.ms_per_minute));
+    const rest_min: u16 = @intCast(@divExact(durations.rest_ms, timer.ms_per_minute));
+    const interval_min: u16 = switch (snapshot.timer) {
+        .idle => 0,
+        .running => |r| @intCast(@divExact(r.interval_ms, timer.ms_per_minute)),
+        .paused => |p| @intCast(@divExact(p.interval_ms, timer.ms_per_minute)),
+    };
+
     var model: Model = .{
         .state = state,
         .progress = progress,
@@ -631,39 +914,33 @@ pub fn build(
         .todo = todo,
         .done_today = done_today,
         .selected = selection.resolve(snapshot.current, current_title, null, todo),
+        .focus_minutes = focus_min,
+        .rest_minutes = rest_min,
+        .interval_minutes = interval_min,
         .message = message orelse "",
     };
 
-    var time_buf: [timer.max_formatted_len]u8 = undefined;
+    const countdown_slice: []const u8 = switch (state) {
+        .idle => "",
+        .focus_running, .focus_paused, .rest_running, .rest_paused => timer.formatRemaining(
+            &model.countdown_buf,
+            remaining_ms,
+        ),
+        .focus_expired, .rest_expired => timer.formatRemaining(&model.countdown_buf, 0),
+    };
+    model.countdown_len = countdown_slice.len;
+
     const status_slice = switch (state) {
         .idle => writeFixed(&model.status_buf, "Idle", .{}),
-        .focus_running => writeFixed(
-            &model.status_buf,
-            "Focus  {s}",
-            .{timer.formatRemaining(&time_buf, remaining_ms)},
-        ),
-        .focus_paused => writeFixed(
-            &model.status_buf,
-            "Paused  {s}",
-            .{timer.formatRemaining(&time_buf, remaining_ms)},
-        ),
+        .focus_running => writeFixed(&model.status_buf, "Focus  {s}", .{countdown_slice}),
+        .focus_paused => writeFixed(&model.status_buf, "Paused  {s}", .{countdown_slice}),
         .focus_expired => writeFixed(&model.status_buf, "Time's up", .{}),
-        .rest_running => writeFixed(
-            &model.status_buf,
-            "Break  {s}",
-            .{timer.formatRemaining(&time_buf, remaining_ms)},
-        ),
-        .rest_paused => writeFixed(
-            &model.status_buf,
-            "Paused  Break  {s}",
-            .{timer.formatRemaining(&time_buf, remaining_ms)},
-        ),
+        .rest_running => writeFixed(&model.status_buf, "Break  {s}", .{countdown_slice}),
+        .rest_paused => writeFixed(&model.status_buf, "Paused  Break  {s}", .{countdown_slice}),
         .rest_expired => writeFixed(&model.status_buf, "Break over", .{}),
     };
     model.status_len = status_slice.len;
 
-    const focus_min = @divExact(durations.focus_ms, timer.ms_per_minute);
-    const rest_min = @divExact(durations.rest_ms, timer.ms_per_minute);
     const durations_slice = writeFixed(
         &model.durations_buf,
         "Focus {d}m · Break {d}m",
@@ -1148,4 +1425,108 @@ test "fitNotesHints and fitHistoryHints keep Esc back and never overflow width" 
         if (w >= min_back_w) try std.testing.expectEqualDeep(&want_back, h.right());
         try std.testing.expectEqualDeep(full_hist.left()[0..h.left().len], h.left());
     }
+}
+
+test "chooseLayout switches at 60x20 and computeCardLayout keeps occupied cells inside interior" {
+    try std.testing.expectEqual(LayoutKind.compact, chooseLayout(59, 20));
+    try std.testing.expectEqual(LayoutKind.compact, chooseLayout(60, 19));
+    try std.testing.expectEqual(LayoutKind.full, chooseLayout(60, 20));
+    try std.testing.expectEqual(LayoutKind.full, chooseLayout(80, 24));
+    try std.testing.expectEqual(@as(u16, 84), contentWidth(120));
+    try std.testing.expectEqual(@as(u16, 18), contentOriginX(120));
+    try std.testing.expectEqual(@as(u16, 7), cardInteriorHeight(27));
+    try std.testing.expectEqual(@as(u16, 9), cardInteriorHeight(28));
+
+    const cases = [_]CardInputs{
+        .{
+            .term_w = 80,
+            .term_h = 24,
+            .digits_cols = 17,
+            .title_cols = 23,
+            .sub_cols = 33,
+            .label_cols = 6,
+            .current_selected = true,
+        },
+        .{
+            .term_w = 60,
+            .term_h = 20,
+            .digits_cols = 23,
+            .title_cols = 50,
+            .sub_cols = 40,
+            .label_cols = 7,
+            .current_selected = false,
+        },
+        .{
+            .term_w = 100,
+            .term_h = 30,
+            .digits_cols = 0,
+            .title_cols = 20,
+            .sub_cols = 30,
+            .label_cols = 0,
+            .current_selected = true,
+        },
+    };
+
+    for (cases) |c| {
+        const card = computeCardLayout(c);
+        for (card.occupied()) |rect| {
+            try std.testing.expect(rect.inside(card.interior));
+        }
+        // Bottom row is always occupied.
+        try std.testing.expect(card.isOccupied(card.interior.x, card.bottom_y));
+        try std.testing.expect(card.isOccupied(
+            card.interior.x + card.interior.w - 1,
+            card.bottom_y,
+        ));
+        // Title cell (and cursor if selected) is covered.
+        if (card.title_max_w > 0) {
+            try std.testing.expect(card.isOccupied(card.title_x, card.title_y));
+        }
+        if (card.cursor_x) |cx| {
+            try std.testing.expect(card.isOccupied(cx, card.title_y));
+        }
+        // All three digit rows are covered when digits are shown.
+        if (card.digits_pos) |dp| {
+            try std.testing.expect(card.isOccupied(dp.x, dp.y));
+            try std.testing.expect(card.isOccupied(dp.x + dp.w - 1, dp.y + 2));
+        }
+    }
+}
+
+test "splitListRows prioritizes Todo over Done today and never exceeds avail" {
+    const sizes = [_][2]usize{
+        .{ 0, 0 },
+        .{ 0, 2 },
+        .{ 2, 0 },
+        .{ 2, 2 },
+        .{ 3, 2 },
+        .{ 5, 4 },
+        .{ 20, 15 },
+    };
+
+    for ([_]usize{ 1, 2 }) |min_sec| {
+        for (sizes) |pair| {
+            const todo_rows = pair[0];
+            const done_rows = pair[1];
+            var avail: usize = 0;
+            while (avail <= 30) : (avail += 1) {
+                const split = splitListRows(avail, todo_rows, done_rows, min_sec);
+                const gap: usize = if (split.todo > 0 and split.done > 0) 1 else 0;
+                try std.testing.expect(split.todo + split.done + gap <= avail);
+                try std.testing.expect(split.todo <= todo_rows);
+                try std.testing.expect(split.done <= done_rows);
+                if (todo_rows >= min_sec and avail >= min_sec) {
+                    try std.testing.expect(split.todo >= min_sec);
+                }
+                if (split.done > 0) {
+                    try std.testing.expect(split.done >= min_sec);
+                }
+            }
+        }
+    }
+
+    // Regression case: 60x20 full layout (avail = 4) with 2 Todo items + 1 Done item
+    // must show Todo (3 rows) and drop Done today rather than hiding Todo.
+    try std.testing.expectEqual(ListSplit{ .todo = 3, .done = 0 }, splitListRows(4, 3, 2, 2));
+    try std.testing.expectEqual(ListSplit{ .todo = 2, .done = 2 }, splitListRows(5, 3, 2, 2));
 }
