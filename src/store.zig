@@ -12,7 +12,7 @@ const Snapshot = transition.Snapshot;
 const TaskId = transition.TaskId;
 const Timer = timer_mod.Timer;
 
-pub const schema_version: i64 = 2;
+pub const schema_version: i64 = 3;
 pub const default_busy_timeout_ms: c_int = 2000;
 
 pub const OpenMode = sqlite.OpenMode;
@@ -28,7 +28,7 @@ pub const OpenOptions = struct {
     clock: ?clock.Clock = null,
 };
 
-pub const Error = sqlite.Error || task.TextError || error{
+pub const Error = sqlite.Error || task.TextError || timer_mod.Durations.Error || error{
     SchemaMissing,
     SchemaTooOld,
     SchemaTooNew,
@@ -48,6 +48,8 @@ pub const Loaded = struct {
     durations: Durations,
     title_len: ?usize,
     current_created_at_ms: ?i64 = null,
+    motion_enabled: bool = true,
+    southern_seasons: bool = false,
 
     pub fn currentTitle(self: Loaded, title_buf: *const [task.max_title_bytes]u8) ?[]const u8 {
         const len = self.title_len orelse return null;
@@ -176,6 +178,13 @@ const sql_create_indexes_v2 =
     \\CREATE INDEX idx_tasks_completed_at_ms ON tasks(completed_at_ms);
 ;
 
+const sql_migrate_v3_add_motion =
+    "ALTER TABLE state ADD COLUMN motion_enabled INTEGER NOT NULL DEFAULT 1 " ++
+    "CHECK (motion_enabled IN (0, 1));";
+const sql_migrate_v3_add_southern =
+    "ALTER TABLE state ADD COLUMN southern_seasons INTEGER NOT NULL DEFAULT 0 " ++
+    "CHECK (southern_seasons IN (0, 1));";
+
 const sql_load_state =
     \\SELECT
     \\    s.current_task_id,
@@ -188,7 +197,9 @@ const sql_load_state =
     \\    s.rest_minutes,
     \\    t.title,
     \\    t.completed_at_ms,
-    \\    t.created_at_ms
+    \\    t.created_at_ms,
+    \\    s.motion_enabled,
+    \\    s.southern_seasons
     \\FROM state s
     \\LEFT JOIN tasks t ON t.id = s.current_task_id
     \\WHERE s.id = 1;
@@ -224,8 +235,8 @@ const sql_reopen_task =
     "UPDATE tasks SET completed_at_ms = NULL " ++
     "WHERE id = ?1 AND created_at_ms = ?2 AND completed_at_ms IS NOT NULL RETURNING id;";
 const sql_delete_task = "DELETE FROM tasks WHERE id = ?1;";
-const sql_update_durations =
-    "UPDATE state SET focus_minutes = ?1, rest_minutes = ?2 WHERE id = 1;";
+const sql_update_settings =
+    "UPDATE state SET focus_minutes = ?1, rest_minutes = ?2, southern_seasons = ?3 WHERE id = 1;";
 
 const sql_list_todo =
     \\SELECT t.id, t.title, t.created_at_ms, t.completed_at_ms
@@ -350,6 +361,9 @@ pub const Store = struct {
             break :blk raw_title.len;
         } else null;
 
+        const motion_enabled = try parseBoolFlag(stmt.columnInt64(11));
+        const southern_seasons = try parseBoolFlag(stmt.columnInt64(12));
+
         return .{
             .snapshot = .{
                 .timer = timer,
@@ -358,6 +372,8 @@ pub const Store = struct {
             .durations = durations,
             .title_len = title_len,
             .current_created_at_ms = current_created_at_ms,
+            .motion_enabled = motion_enabled,
+            .southern_seasons = southern_seasons,
         };
     }
 
@@ -716,22 +732,26 @@ pub const Store = struct {
         return buf[0..raw_body.len];
     }
 
-    pub fn setDurations(self: *Store, durations: Durations) Error!void {
-        timer_mod.assertValidInterval(durations.focus_ms);
-        timer_mod.assertValidInterval(durations.rest_ms);
-
-        const focus_minutes = @divExact(durations.focus_ms, timer_mod.ms_per_minute);
-        const rest_minutes = @divExact(durations.rest_ms, timer_mod.ms_per_minute);
+    /// Validates durations and saves Focus, Break, and Seasons together in one
+    /// BEGIN IMMEDIATE transaction without touching the timer.
+    pub fn setSettings(
+        self: *Store,
+        focus_minutes: u16,
+        rest_minutes: u16,
+        southern_seasons: bool,
+    ) Error!void {
+        _ = try Durations.initMinutes(focus_minutes, rest_minutes);
 
         var tx = try Transaction.begin(&self.db);
         defer tx.rollbackUnlessCommitted();
 
         {
-            var stmt = try self.db.prepare(sql_update_durations);
+            var stmt = try self.db.prepare(sql_update_settings);
             defer stmt.finalize();
 
             try stmt.bindInt64(1, focus_minutes);
             try stmt.bindInt64(2, rest_minutes);
+            try stmt.bindInt64(3, @intFromBool(southern_seasons));
             if (try stmt.step() != .done) return error.SqliteFailed;
         }
 
@@ -816,6 +836,12 @@ fn applyMigrationV2(db: *sqlite.Db, now_ms: i64) sqlite.Error!void {
     try db.exec("PRAGMA user_version = 2;");
 }
 
+fn applyMigrationV3(db: *sqlite.Db) sqlite.Error!void {
+    try db.exec(sql_migrate_v3_add_motion);
+    try db.exec(sql_migrate_v3_add_southern);
+    try db.exec("PRAGMA user_version = 3;");
+}
+
 fn migrate(db: *sqlite.Db, time_source: clock.Clock) Error!void {
     var tx = try Transaction.beginMigration(db);
     defer tx.rollbackUnlessCommitted();
@@ -831,6 +857,11 @@ fn migrate(db: *sqlite.Db, time_source: clock.Clock) Error!void {
     if (version < 2) {
         try applyMigrationV2(db, time_source.nowMs());
         version = 2;
+    }
+
+    if (version < 3) {
+        try applyMigrationV3(db);
+        version = 3;
     }
 
     std.debug.assert(version == schema_version);
@@ -870,6 +901,14 @@ fn readTaskRows(
     }
 
     return list.toOwnedSlice(allocator);
+}
+
+fn parseBoolFlag(raw: i64) Error!bool {
+    return switch (raw) {
+        0 => false,
+        1 => true,
+        else => error.CorruptState,
+    };
 }
 
 fn parseDurations(focus_raw: i64, rest_raw: i64) Error!Durations {
@@ -1047,7 +1086,7 @@ fn deleteTaskRow(db: *sqlite.Db, task_id: TaskId) sqlite.Error!void {
     if (try stmt.step() != .done) return error.SqliteFailed;
 }
 
-test "missing path creates nothing; create initializes schema 2" {
+test "missing path creates nothing; create initializes schema 3 with defaults" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
@@ -1068,9 +1107,11 @@ test "missing path creates nothing; create initializes schema 2" {
     try std.testing.expectEqual(@as(?TaskId, null), loaded.snapshot.current);
     try std.testing.expectEqual(Durations.defaults, loaded.durations);
     try std.testing.expectEqual(@as(?[]const u8, null), loaded.currentTitle(&buf));
+    try std.testing.expect(loaded.motion_enabled);
+    try std.testing.expect(!loaded.southern_seasons);
 }
 
-test "v1 database migrates to v2 keeping Current, running timer, and Todo tasks" {
+test "v1 database migrates to v3 keeping Current, running timer, durations, and Todo tasks" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const path = try test_support.dbPath(std.testing.allocator, &tmp, "v1.db");
@@ -1084,6 +1125,7 @@ test "v1 database migrates to v2 keeping Current, running timer, and Todo tasks"
         try applyMigrationV1(&raw);
         try raw.exec("INSERT INTO tasks (title) VALUES ('Active task');");
         try raw.exec("INSERT INTO tasks (title) VALUES ('Leftover todo');");
+        try raw.exec("UPDATE state SET focus_minutes = 40, rest_minutes = 10 WHERE id = 1;");
         var stmt = try raw.prepare(sql_update_snapshot);
         defer stmt.finalize();
         try stmt.bindInt64(1, 1);
@@ -1100,13 +1142,16 @@ test "v1 database migrates to v2 keeping Current, running timer, and Todo tasks"
     const migrate_ms: i64 = 1_700_000_900_000;
     var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&migrate_ms) });
     defer s.close();
-    try std.testing.expectEqual(@as(i64, 2), try readUserVersion(&s.db));
+    try std.testing.expectEqual(@as(i64, 3), try readUserVersion(&s.db));
 
     var buf: [task.max_title_bytes]u8 = undefined;
     const loaded = try s.load(&buf);
     try std.testing.expectEqual(@as(?TaskId, @fromBackingInt(1)), loaded.snapshot.current);
     try std.testing.expectEqualStrings("Active task", loaded.currentTitle(&buf).?);
     try std.testing.expectEqual(deadline_ms, loaded.snapshot.timer.running.deadline_ms);
+    try std.testing.expectEqual(try Durations.initMinutes(40, 10), loaded.durations);
+    try std.testing.expect(loaded.motion_enabled);
+    try std.testing.expect(!loaded.southern_seasons);
 
     const todo = try s.listTodo(std.testing.allocator, 10);
     defer freeTaskRows(std.testing.allocator, todo);
@@ -1114,6 +1159,103 @@ test "v1 database migrates to v2 keeping Current, running timer, and Todo tasks"
     try std.testing.expectEqualStrings("Leftover todo", todo[0].title);
     try std.testing.expectEqual(migrate_ms, todo[0].created_at_ms);
     try std.testing.expectEqual(@as(?i64, null), todo[0].completed_at_ms);
+}
+
+test "v2 database migrates to v3 keeping tasks, notes, durations, and timer intact" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "v2.db");
+    defer std.testing.allocator.free(path);
+
+    const t0: i64 = 1_700_000_000_000;
+    const deadline_ms = t0 + 1_500_000;
+    {
+        var raw = try sqlite.Db.open(path, .create);
+        defer raw.close();
+        try raw.exec("PRAGMA foreign_keys = ON;");
+        try applyMigrationV1(&raw);
+        try applyMigrationV2(&raw, t0);
+        try raw.exec("INSERT INTO tasks (title, created_at_ms) VALUES ('V2 current', 1700000000000);");
+        try raw.exec(
+            "INSERT INTO notes (task_id, body, created_at_ms, updated_at_ms) " ++
+                "VALUES (1, 'Keep this note', 1700000000000, 1700000000000);",
+        );
+        try raw.exec("UPDATE state SET focus_minutes = 50, rest_minutes = 15 WHERE id = 1;");
+        var stmt = try raw.prepare(sql_update_snapshot);
+        defer stmt.finalize();
+        try stmt.bindInt64(1, 1);
+        try stmt.bindText(2, "running");
+        try stmt.bindText(3, "focus");
+        try stmt.bindInt64(4, deadline_ms);
+        try stmt.bindNull(5);
+        try stmt.bindInt64(6, Durations.defaults.focus_ms);
+        try std.testing.expectEqual(sqlite.StepResult.done, try stmt.step());
+    }
+
+    try std.testing.expectError(error.SchemaTooOld, Store.open(path, .read_only, .{}));
+
+    var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&t0) });
+    defer s.close();
+    try std.testing.expectEqual(@as(i64, 3), try readUserVersion(&s.db));
+
+    var buf: [task.max_title_bytes]u8 = undefined;
+    const loaded = try s.load(&buf);
+    try std.testing.expectEqualStrings("V2 current", loaded.currentTitle(&buf).?);
+    try std.testing.expectEqual(deadline_ms, loaded.snapshot.timer.running.deadline_ms);
+    try std.testing.expectEqual(try Durations.initMinutes(50, 15), loaded.durations);
+    try std.testing.expect(loaded.motion_enabled);
+    try std.testing.expect(!loaded.southern_seasons);
+
+    var nbuf: [task.max_note_bytes]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "Keep this note",
+        (try s.latestNote(@fromBackingInt(1), &nbuf)).?,
+    );
+}
+
+test "setSettings saves durations and seasons atomically without touching timer, and rejects invalid durations" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "settings.db");
+    defer std.testing.allocator.free(path);
+
+    const t0: i64 = 1_700_000_000_000;
+    const clk = clock.Clock.fixed(&t0);
+    var s = try Store.open(path, .create, .{ .clock = clk });
+    defer s.close();
+
+    _ = try s.addTask("Focus task", clk);
+    const started = try s.apply(.start_focus, clk);
+    const running_timer = started.changed.snapshot.timer;
+
+    // Invalid duration saves nothing, including Seasons.
+    try std.testing.expectError(error.InvalidDuration, s.setSettings(0, 5, true));
+    try std.testing.expectError(error.InvalidDuration, s.setSettings(25, 181, true));
+    var buf: [task.max_title_bytes]u8 = undefined;
+    {
+        const loaded = try s.load(&buf);
+        try std.testing.expectEqual(Durations.defaults, loaded.durations);
+        try std.testing.expect(!loaded.southern_seasons);
+        try std.testing.expectEqual(running_timer, loaded.snapshot.timer);
+    }
+
+    // Saving Southern persists and leaves the running timer untouched.
+    try s.setSettings(45, 10, true);
+    {
+        const loaded = try s.load(&buf);
+        try std.testing.expectEqual(try Durations.initMinutes(45, 10), loaded.durations);
+        try std.testing.expect(loaded.southern_seasons);
+        try std.testing.expectEqual(running_timer, loaded.snapshot.timer);
+    }
+
+    // Saving Northern again switches back cleanly.
+    try s.setSettings(25, 5, false);
+    {
+        const loaded = try s.load(&buf);
+        try std.testing.expectEqual(Durations.defaults, loaded.durations);
+        try std.testing.expect(!loaded.southern_seasons);
+        try std.testing.expectEqual(running_timer, loaded.snapshot.timer);
+    }
 }
 
 test "round trip, mark_done, reopenTask, todo order, and read_only rejection" {
@@ -1152,7 +1294,7 @@ test "round trip, mark_done, reopenTask, todo order, and read_only rejection" {
     try std.testing.expectEqualStrings("Fix nav", (try r.load(&buf)).currentTitle(&buf).?);
     try std.testing.expectError(
         error.ReadOnly,
-        r.setDurations(try Durations.initMinutes(30, 10)),
+        r.setSettings(30, 10, false),
     );
 
     // mark_done stops focus, clears Current, and moves task to completed list.
@@ -1309,7 +1451,11 @@ test "schema missing, older, and newer rejected on open and already-open load" {
     try std.testing.expectError(error.SchemaTooOld, Store.open(path, .read_only, .{}));
     try std.testing.expectError(error.SchemaTooOld, r.load(&buf));
 
-    try w.db.exec("PRAGMA user_version = 3;");
+    try w.db.exec("PRAGMA user_version = 2;");
+    try std.testing.expectError(error.SchemaTooOld, Store.open(path, .read_only, .{}));
+    try std.testing.expectError(error.SchemaTooOld, r.load(&buf));
+
+    try w.db.exec("PRAGMA user_version = 4;");
     try std.testing.expectError(error.SchemaTooNew, Store.open(path, .read_only, .{}));
     try std.testing.expectError(error.SchemaTooNew, r.load(&buf));
 }
@@ -1487,10 +1633,10 @@ test "writes recheck schema version after acquiring BEGIN IMMEDIATE" {
     );
     try std.testing.expectError(
         error.SchemaTooNew,
-        s.setDurations(try Durations.initMinutes(50, 10)),
+        s.setSettings(50, 10, true),
     );
 
-    try other.exec("PRAGMA user_version = 2;");
+    try other.exec("PRAGMA user_version = 3;");
     var buf: [task.max_title_bytes]u8 = undefined;
     const loaded = try s.load(&buf);
     try std.testing.expectEqualStrings("Keep me", loaded.currentTitle(&buf).?);

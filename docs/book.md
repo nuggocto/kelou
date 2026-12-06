@@ -68,18 +68,22 @@ the declarations in one file avoids fetching `translate-c` for offline Arch and
 Nix builds, and the adapter tests call every declared function to catch ABI
 mismatches.
 
-`src/store.zig` manages schema version 2 across three tables: `tasks` (id,
+`src/store.zig` manages schema version 3 across three tables: `tasks` (id,
 byte-bounded UTF-8 title, `created_at_ms`, and nullable positive
 `completed_at_ms`), `notes` (`task_id` with `ON DELETE CASCADE`, 1 to 4096 byte
 UTF-8 body, `created_at_ms`, and `updated_at_ms`), and a single-row `state`
-table (`CHECK (id = 1)`) storing `current_task_id`, the timer columns, and
-focus/rest minute preferences. Indexes cover `notes(task_id)` and
-`tasks(completed_at_ms)`. Migrating a version 1 database runs 1 → 2 inside one
-`BEGIN IMMEDIATE` transaction, stamping existing rows with the migration time
-from the injected clock so leftover unfinished tasks show up in Todo. Table
-`CHECK` constraints enforce valid timer shapes and note bounds in SQLite, and
-`Store.load` validates every column (including that Current is unfinished) and
-returns `error.CorruptState` instead of asserting on disk data.
+table (`CHECK (id = 1)`) storing `current_task_id`, the timer columns,
+focus/rest minute preferences, `motion_enabled` (`0` or `1`, default `1`), and
+`southern_seasons` (`0` or `1`, default `0`). Indexes cover `notes(task_id)`
+and `tasks(completed_at_ms)`. Migrating an older database runs 1 → 2 → 3 (or
+2 → 3) inside one `BEGIN IMMEDIATE` transaction, stamping existing version 1
+rows with the migration time from the injected clock so leftover unfinished
+tasks show up in Todo. Table `CHECK` constraints enforce valid timer shapes,
+settings flags, and note bounds in SQLite, and `Store.load` validates every
+column (including that Current is unfinished) and returns `error.CorruptState`
+instead of asserting on disk data. `Store.setSettings` validates durations and
+updates Focus, Break, and Seasons together inside one `BEGIN IMMEDIATE`
+transaction without touching the timer.
 
 List queries (`listTodo`, `listCompletedBetween`, `listNotes`) take an
 allocator and an explicit row limit; `latestNote` copies the newest note
@@ -224,7 +228,9 @@ an input keeps the case you type):
 - `p`: pause or resume the active interval (focus or break)
 - `b`: start a break
 - `s`: stop the active timer
-- `t`: edit focus and break durations in minutes (`Tab` switches fields)
+- `t`: open Settings (`Focus (min)`, `Break (min)`, and `Seasons`: `Northern`
+  or `Southern`; `Tab`/`Up`/`Down` move, `Left`/`Right`/`Space` switch Seasons,
+  `Enter` saves all three, `Esc` cancels)
 - `?`: open a centred overlay listing all key bindings (any key closes it)
 - `q` or `Ctrl-C`: quit
 
@@ -262,7 +268,10 @@ The main screen picks between two layouts via `view.chooseLayout`:
 Todo and Done today are loaded into a per-reload arena that resets on every
 refresh, and selection stays on the same task id across reloads (clamping if
 that task disappears). Both the timer card and the `?` overlay share
-`drawRoundedBox`.
+`drawRoundedBox`. `src/season.zig` computes the calendar season (`winter`,
+`spring`, `summer`, `autumn`) from the local month via `localtime.LocalTime`
+and the `southern_seasons` setting, shifting Northern seasons by six months
+when `Southern` is selected.
 
 History (`h`) loads up to 300 tasks completed before local midnight
 (`Store.listCompletedBetween(0, todayStart, 300)`) into its own per-reload

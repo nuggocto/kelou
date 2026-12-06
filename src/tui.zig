@@ -36,7 +36,7 @@ const Mode = enum {
     main,
     new_task,
     edit_title,
-    edit_durations,
+    edit_settings,
     confirm_delete,
     keys_overlay,
     notes,
@@ -44,9 +44,10 @@ const Mode = enum {
     history,
 };
 
-const DurationField = enum {
+const SettingsField = enum {
     focus,
     rest,
+    seasons,
 };
 
 const TaskTarget = struct {
@@ -259,7 +260,8 @@ const AppState = struct {
     title_input: vaxis.widgets.TextInput,
     focus_input: vaxis.widgets.TextInput,
     rest_input: vaxis.widgets.TextInput,
-    duration_field: DurationField = .focus,
+    settings_field: SettingsField = .focus,
+    settings_southern: bool = false,
 
     fn init(
         io: std.Io,
@@ -678,7 +680,7 @@ const AppState = struct {
                 return .none;
             },
             .new_task, .edit_title => try self.handleTitleInputKey(key),
-            .edit_durations => try self.handleDurationInputKey(key),
+            .edit_settings => try self.handleSettingsInputKey(key),
             .confirm_delete => self.handleConfirmDeleteKey(key),
             .notes => self.handleNotesKey(key, win_height),
             .confirm_delete_note => self.handleConfirmDeleteNoteKey(key),
@@ -762,7 +764,7 @@ const AppState = struct {
             .pause_resume => self.applyAction(.toggle),
             .start_break => self.applyAction(.start_break),
             .stop => self.applyAction(.stop),
-            .edit_durations => self.openDurationForm(),
+            .open_settings => self.openSettingsForm(),
             .show_keys => {
                 self.setStaticMessage(null);
                 self.mode = .keys_overlay;
@@ -907,7 +909,7 @@ const AppState = struct {
         return .none;
     }
 
-    fn openDurationForm(self: *AppState) void {
+    fn openSettingsForm(self: *AppState) void {
         var buf: [16]u8 = undefined;
         const focus_min = @divExact(self.loaded.durations.focus_ms, timer.ms_per_minute);
         const rest_min = @divExact(self.loaded.durations.rest_ms, timer.ms_per_minute);
@@ -920,9 +922,10 @@ const AppState = struct {
         self.rest_input.clearRetainingCapacity();
         self.rest_input.insertSliceAtCursor(rest_str) catch return;
 
-        self.duration_field = .focus;
+        self.settings_southern = self.loaded.southern_seasons;
+        self.settings_field = .focus;
         self.setStaticMessage(null);
-        self.mode = .edit_durations;
+        self.mode = .edit_settings;
     }
 
     fn handleTitleInputKey(self: *AppState, key: vaxis.Key) !KeyResult {
@@ -985,14 +988,26 @@ const AppState = struct {
         return .none;
     }
 
-    fn handleDurationInputKey(self: *AppState, key: vaxis.Key) !KeyResult {
+    fn handleSettingsInputKey(self: *AppState, key: vaxis.Key) !KeyResult {
         if (key.matches(vaxis.Key.escape, .{})) {
             self.mode = .main;
             self.setStaticMessage(null);
             return .none;
         }
-        if (key.matches(vaxis.Key.tab, .{})) {
-            self.duration_field = if (self.duration_field == .focus) .rest else .focus;
+        if (key.matches(vaxis.Key.tab, .{}) or key.matches(vaxis.Key.down, .{})) {
+            self.settings_field = switch (self.settings_field) {
+                .focus => .rest,
+                .rest => .seasons,
+                .seasons => .focus,
+            };
+            return .none;
+        }
+        if (key.matches(vaxis.Key.tab, .{ .shift = true }) or key.matches(vaxis.Key.up, .{})) {
+            self.settings_field = switch (self.settings_field) {
+                .focus => .seasons,
+                .rest => .focus,
+                .seasons => .rest,
+            };
             return .none;
         }
         if (key.matches(vaxis.Key.enter, .{})) {
@@ -1002,12 +1017,18 @@ const AppState = struct {
             defer self.allocator.free(rest_raw);
 
             const durations = view.parseDurationForm(focus_raw, rest_raw) catch {
+                self.focus_input.insertSliceAtCursor(focus_raw) catch {};
+                self.rest_input.insertSliceAtCursor(rest_raw) catch {};
                 self.setStaticMessage("Durations must be whole minutes from 1 to 180");
                 return .none;
             };
 
+            const focus_min: u16 = @intCast(@divExact(durations.focus_ms, timer.ms_per_minute));
+            const rest_min: u16 = @intCast(@divExact(durations.rest_ms, timer.ms_per_minute));
             const db = self.requireDb() orelse return .none;
-            db.setDurations(durations) catch |err| {
+            db.setSettings(focus_min, rest_min, self.settings_southern) catch |err| {
+                self.focus_input.insertSliceAtCursor(focus_raw) catch {};
+                self.rest_input.insertSliceAtCursor(rest_raw) catch {};
                 self.setStaticMessage(storeErrorMessage(err));
                 return .none;
             };
@@ -1017,11 +1038,18 @@ const AppState = struct {
             return .none;
         }
 
-        const active = switch (self.duration_field) {
-            .focus => &self.focus_input,
-            .rest => &self.rest_input,
-        };
-        try active.update(.{ .key_press = key });
+        switch (self.settings_field) {
+            .focus => try self.focus_input.update(.{ .key_press = key }),
+            .rest => try self.rest_input.update(.{ .key_press = key }),
+            .seasons => {
+                if (key.matches(vaxis.Key.left, .{}) or
+                    key.matches(vaxis.Key.right, .{}) or
+                    key.matches(' ', .{}))
+                {
+                    self.settings_southern = !self.settings_southern;
+                }
+            },
+        }
         return .none;
     }
 };
@@ -1640,7 +1668,7 @@ fn activeModalRows(mode: Mode) u16 {
     return switch (mode) {
         .main, .confirm_delete, .keys_overlay, .notes, .confirm_delete_note, .history => 0,
         .new_task, .edit_title => 3,
-        .edit_durations => 4,
+        .edit_settings => 4,
     };
 }
 
@@ -2300,18 +2328,24 @@ fn drawModalAt(
                 .dim = true,
             });
         },
-        .edit_durations => {
-            const focus_style: vaxis.Style = if (app.duration_field == .focus)
-                .{ .bold = true }
-            else
-                .{ .dim = true };
-            const rest_style: vaxis.Style = if (app.duration_field == .rest)
-                .{ .bold = true }
-            else
-                .{ .dim = true };
-
-            printAt(win, row, label_col, "Focus (min)", focus_style);
-            printAt(win, row + 1, label_col, "Break (min)", rest_style);
+        .edit_settings => {
+            const fields = [_]struct { field: SettingsField, label: []const u8 }{
+                .{ .field = .focus, .label = "Focus (min)" },
+                .{ .field = .rest, .label = "Break (min)" },
+                .{ .field = .seasons, .label = "Seasons" },
+            };
+            for (fields, 0..) |f, idx| {
+                const y = row + @as(u16, @intCast(idx));
+                const sel = app.settings_field == f.field;
+                if (sel) printAt(win, y, label_col, "▌", app.palette.selectedStyle());
+                printAt(
+                    win,
+                    y,
+                    label_col + 2,
+                    f.label,
+                    if (sel) app.palette.selectedStyle() else .{ .dim = true },
+                );
+            }
 
             const avail_width = right_col -| value_col;
             const field_width: u16 = @min(avail_width, 12);
@@ -2328,21 +2362,32 @@ fn drawModalAt(
                     .width = field_width,
                     .height = 1,
                 });
-                // Draw the active field last so libvaxis places the terminal cursor in it.
-                if (app.duration_field == .focus) {
+                // Draw the active text field last so libvaxis places the cursor in it.
+                if (app.settings_field == .focus) {
                     app.rest_input.draw(rest_win);
                     app.focus_input.draw(focus_win);
                 } else {
                     app.focus_input.draw(focus_win);
                     app.rest_input.draw(rest_win);
                 }
+                if (app.settings_field == .seasons) win.hideCursor();
             }
+
+            const season_label = if (app.settings_southern) "‹ Southern ›" else "‹ Northern ›";
             printClipped(
                 win,
                 row + 2,
                 value_col,
                 avail_width,
-                "Tab switch  Enter save  Esc cancel",
+                season_label,
+                if (app.settings_field == .seasons) .{ .bold = true } else .{},
+            );
+            printClipped(
+                win,
+                row + 3,
+                value_col,
+                avail_width,
+                "Tab/↑↓ next  ←/→ switch  Enter save  Esc cancel",
                 .{ .dim = true },
             );
         },
@@ -2393,6 +2438,7 @@ fn storeErrorMessage(err: ReloadError) []const u8 {
         error.ControlChar,
         error.InvalidUtf8,
         => |title_err| titleErrorMessage(title_err),
+        error.InvalidDuration => "Durations must be whole minutes from 1 to 180",
         error.TaskChanged => "That task changed in another window",
         error.TaskNotFound => "That task no longer exists",
         error.TaskCompleted => "That task is already done",
