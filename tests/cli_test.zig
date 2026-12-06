@@ -757,3 +757,71 @@ test "TUI Settings persists Southern seasons across restart and Esc cancels chan
         try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
     }
 }
+
+test "TUI m key toggles motion, shows status message, and persists across restart" {
+    const linux = std.os.linux;
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(data_home);
+    const db_path = try std.fmt.allocPrintSentinel(allocator, "{s}/kelou/kelou.db", .{data_home}, 0);
+    defer allocator.free(db_path);
+
+    // Press `m`: shows `Motion off`, quit, and confirm `motion_enabled` is false in SQLite.
+    {
+        var pty = try PtyChild.spawn(allocator, data_home, null);
+        defer pty.deinit();
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+
+        try waitForPtyText(allocator, pty.master_fd, &out, "Ready", 2_000);
+
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "m");
+        try waitForPtyText(allocator, pty.master_fd, &out, "Motion off", 2_000);
+
+        try writeAllFd(pty.master_fd, "q");
+        const st = try waitChildExit(pty.pid, 2_000);
+        pty.pid = 0;
+        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+    }
+
+    var title_buf: [kelou.task.max_title_bytes]u8 = undefined;
+    {
+        var s = try Store.open(db_path, .read_only, .{});
+        defer s.close();
+        try std.testing.expect(!(try s.load(&title_buf)).motion_enabled);
+    }
+
+    // Reopen on the same database: motion stays off until `m` turns it back on.
+    {
+        var pty = try PtyChild.spawn(allocator, data_home, null);
+        defer pty.deinit();
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+
+        try waitForPtyText(allocator, pty.master_fd, &out, "Ready", 2_000);
+
+        {
+            var s = try Store.open(db_path, .read_only, .{});
+            defer s.close();
+            try std.testing.expect(!(try s.load(&title_buf)).motion_enabled);
+        }
+
+        out.clearRetainingCapacity();
+        try writeAllFd(pty.master_fd, "m");
+        try waitForPtyText(allocator, pty.master_fd, &out, "Motion on", 2_000);
+
+        try writeAllFd(pty.master_fd, "q");
+        const st = try waitChildExit(pty.pid, 2_000);
+        pty.pid = 0;
+        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+    }
+
+    {
+        var s = try Store.open(db_path, .read_only, .{});
+        defer s.close();
+        try std.testing.expect((try s.load(&title_buf)).motion_enabled);
+    }
+}

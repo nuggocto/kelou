@@ -83,7 +83,9 @@ settings flags, and note bounds in SQLite, and `Store.load` validates every
 column (including that Current is unfinished) and returns `error.CorruptState`
 instead of asserting on disk data. `Store.setSettings` validates durations and
 updates Focus, Break, and Seasons together inside one `BEGIN IMMEDIATE`
-transaction without touching the timer.
+transaction without touching the timer. `Store.setMotion` saves `motion_enabled`
+in one `BEGIN IMMEDIATE` transaction without touching the timer or other
+settings.
 
 List queries (`listTodo`, `listCompletedBetween`, `listNotes`) take an
 allocator and an explicit row limit; `latestNote` copies the newest note
@@ -231,6 +233,8 @@ an input keeps the case you type):
 - `t`: open Settings (`Focus (min)`, `Break (min)`, and `Seasons`: `Northern`
   or `Southern`; `Tab`/`Up`/`Down` move, `Left`/`Right`/`Space` switch Seasons,
   `Enter` saves all three, `Esc` cancels)
+- `m`: turn seasonal card motion on or off (persisted in SQLite, shows
+  `Motion on` or `Motion off` in the message row)
 - `?`: open a centred overlay listing all key bindings (any key closes it)
 - `q` or `Ctrl-C`: quit
 
@@ -271,7 +275,20 @@ that task disappears). Both the timer card and the `?` overlay share
 `drawRoundedBox`. `src/season.zig` computes the calendar season (`winter`,
 `spring`, `summer`, `autumn`) from the local month via `localtime.LocalTime`
 and the `southern_seasons` setting, shifting Northern seasons by six months
-when `Southern` is selected.
+when `Southern` is selected. `src/particles.zig` runs the seasonal particle
+field in a fixed 48-slot array with no heap allocation, seeded once at startup
+from the clock. Particles scale to about 5.5% of the card interior above the
+progress bar (capped at 48), step on the existing 250 ms TUI tick, and filter
+through `particles.drawableCell` against `CardLayout.occupied` so they never
+cover digits, titles, notes, hints, or the bar. The TUI enables DEC private mode
+1004 (`\x1b[?1004h`) for `focus_in`/`focus_out` events without enabling mouse
+tracking, and disables it on exit and while handing the terminal to an external
+note editor. Particles animate in Ready, Focus, Break, and expired states,
+freeze while Paused or unfocused (assuming focused if the terminal never reports
+focus), hide when motion is off (`m`) or in the compact layout, reset when the
+season, card interior size, or motion toggle changes, and drop colours while
+keeping characters under `NO_COLOR`. See
+`docs/decisions/0005-seasonal-motion-on-the-tui-tick.md`.
 
 History (`h`) loads up to 300 tasks completed before local midnight
 (`Store.listCompletedBetween(0, todayStart, 300)`) into its own per-reload

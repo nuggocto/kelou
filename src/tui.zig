@@ -8,8 +8,10 @@ const editor = @import("editor.zig");
 const keymap = @import("keymap.zig");
 const localtime = @import("localtime.zig");
 const open = @import("open.zig");
+const particles = @import("particles.zig");
 const paths = @import("paths.zig");
 const quotes = @import("quotes.zig");
+const season = @import("season.zig");
 const store = @import("store.zig");
 const task = @import("task.zig");
 const timer = @import("timer.zig");
@@ -28,6 +30,8 @@ comptime {
 const Event = union(enum) {
     key_press: vaxis.Key,
     winsize: vaxis.Winsize,
+    focus_in,
+    focus_out,
     tick,
     quit,
 };
@@ -73,6 +77,9 @@ const KeyResult = union(enum) {
 
 const query_timeout = std.Io.Duration.fromMilliseconds(250);
 const poll_interval_ms: i32 = 250;
+// DEC private mode 1004: report focus_in / focus_out without enabling mouse tracking.
+const focus_reporting_set = "\x1b[?1004h";
+const focus_reporting_reset = "\x1b[?1004l";
 const layout_pad: u16 = 2;
 const layout_value_col: u16 = layout_pad + 14;
 const layout_cursor_col: u16 = layout_value_col - 2;
@@ -198,6 +205,14 @@ const Palette = struct {
     fn doneTitleStyle(self: Palette) vaxis.Style {
         return .{ .fg = self.fg(2), .dim = true };
     }
+
+    fn particleStyle(self: Palette, color_index: u8, dim: bool) vaxis.Style {
+        const color: vaxis.Color = if (!self.use_color or color_index == 7)
+            .default
+        else
+            .{ .index = color_index };
+        return .{ .fg = color, .dim = dim };
+    }
 };
 
 const AppState = struct {
@@ -262,6 +277,12 @@ const AppState = struct {
     rest_input: vaxis.widgets.TextInput,
     settings_field: SettingsField = .focus,
     settings_southern: bool = false,
+    prng: std.Random.DefaultPrng,
+    particles: particles.Field = .{},
+    particle_season: ?season.Season = null,
+    particle_area: ?view.Rect = null,
+    particles_motion_was_on: bool = false,
+    terminal_focused: bool = true,
 
     fn init(
         io: std.Io,
@@ -287,6 +308,7 @@ const AppState = struct {
             .title_input = vaxis.widgets.TextInput.init(allocator),
             .focus_input = vaxis.widgets.TextInput.init(allocator),
             .rest_input = vaxis.widgets.TextInput.init(allocator),
+            .prng = std.Random.DefaultPrng.init(@bitCast(clock.nowMs(io))),
         };
         errdefer self.deinit();
         self.db = try store.Store.open(
@@ -765,6 +787,7 @@ const AppState = struct {
             .start_break => self.applyAction(.start_break),
             .stop => self.applyAction(.stop),
             .open_settings => self.openSettingsForm(),
+            .toggle_motion => self.toggleMotion(),
             .show_keys => {
                 self.setStaticMessage(null);
                 self.mode = .keys_overlay;
@@ -926,6 +949,64 @@ const AppState = struct {
         self.settings_field = .focus;
         self.setStaticMessage(null);
         self.mode = .edit_settings;
+    }
+
+    fn toggleMotion(self: *AppState) void {
+        const db = self.requireDb() orelse return;
+        const next = !self.loaded.motion_enabled;
+        db.setMotion(next) catch |err| {
+            self.setStaticMessage(storeErrorMessage(err));
+            return;
+        };
+        self.reload() catch |err| {
+            self.setStaticMessage(storeErrorMessage(err));
+            return;
+        };
+        self.setStaticMessage(if (next) "Motion on" else "Motion off");
+    }
+
+    fn syncParticles(
+        self: *AppState,
+        now_ms: i64,
+        state: timer.State,
+        area: ?view.Rect,
+        step_now: bool,
+    ) void {
+        const interior = area orelse {
+            self.particle_area = null;
+            self.particles_motion_was_on = self.loaded.motion_enabled;
+            return;
+        };
+        if (!self.loaded.motion_enabled) {
+            self.particles_motion_was_on = false;
+            return;
+        }
+
+        const active_season = season.seasonAt(
+            now_ms,
+            localtime.LocalTime.system,
+            self.loaded.southern_seasons,
+        );
+        const area_changed = if (self.particle_area) |prev|
+            !prev.eql(interior)
+        else
+            true;
+        if (!self.particles_motion_was_on or
+            self.particle_season != active_season or
+            area_changed)
+        {
+            self.particles.reset(active_season, interior, self.prng.random());
+            self.particle_season = active_season;
+            self.particle_area = interior;
+            self.particles_motion_was_on = true;
+            return;
+        }
+
+        if (step_now and
+            particles.shouldStep(state, self.loaded.motion_enabled, self.terminal_focused))
+        {
+            self.particles.step(self.prng.random());
+        }
     }
 
     fn handleTitleInputKey(self: *AppState, key: vaxis.Key) !KeyResult {
@@ -1161,6 +1242,8 @@ pub fn run(
     }
 
     try vx.enterAltScreen(tty.writer());
+    try enableFocusReporting(tty.writer());
+    defer disableFocusReporting(tty.writer());
     try vx.setTitle(tty.writer(), open.window_title);
     try vx.queryTerminal(tty.writer(), query_timeout);
 
@@ -1172,6 +1255,8 @@ pub fn run(
 
         switch (event) {
             .quit => break,
+            .focus_in => app.terminal_focused = true,
+            .focus_out => app.terminal_focused = false,
             .key_press => |key| {
                 const res = try app.handleKey(key, vx.window().height);
                 switch (res) {
@@ -1188,18 +1273,28 @@ pub fn run(
                         action,
                     ),
                 }
-                try drawAndRender(&vx, &tty, &app);
+                try drawAndRender(&vx, &tty, &app, false);
             },
             .winsize => |ws| {
                 try vx.resize(allocator, tty.writer(), ws);
-                try drawAndRender(&vx, &tty, &app);
+                try drawAndRender(&vx, &tty, &app, false);
             },
             .tick => {
                 app.syncOnTick();
-                try drawAndRender(&vx, &tty, &app);
+                try drawAndRender(&vx, &tty, &app, true);
             },
         }
     }
+}
+
+fn enableFocusReporting(writer: *std.Io.Writer) !void {
+    try writer.writeAll(focus_reporting_set);
+    try writer.flush();
+}
+
+fn disableFocusReporting(writer: *std.Io.Writer) void {
+    writer.writeAll(focus_reporting_reset) catch return;
+    writer.flush() catch {};
 }
 
 fn editorEnv(env_map: *const std.process.Environ.Map) editor.Env {
@@ -1249,6 +1344,7 @@ fn runNoteEditor(
     const had_in_band_resize = vx.state.in_band_resize;
     // Hand the terminal back to cooked mode while the external editor runs.
     loop.stop();
+    disableFocusReporting(tty.writer());
     vx.resetState(tty.writer()) catch {};
     // Use Linux kernel tcsetattr ioctl to match libvaxis's kernel termios struct.
     _ = linux.tcsetattr(tty.fd.handle, .FLUSH, &tty.termios);
@@ -1258,6 +1354,8 @@ fn runNoteEditor(
     // Always restore raw mode, alt screen, resize reporting, and event loop.
     _ = try vaxis.Tty.makeRaw(tty.fd.handle);
     try vx.enterAltScreen(tty.writer());
+    try enableFocusReporting(tty.writer());
+    app.terminal_focused = true;
     try vx.setTitle(tty.writer(), open.window_title);
     // resetState turned off mode 2048 and Loop uninstalled SIGWINCH when in-band
     // resize was first detected, so re-enable mode 2048 (and detected keyboard/
@@ -1339,7 +1437,12 @@ fn runNoteEditor(
     }
 }
 
-fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
+fn drawAndRender(
+    vx: *vaxis.Vaxis,
+    tty: *vaxis.Tty,
+    app: *AppState,
+    step_particles: bool,
+) !void {
     _ = app.render_arena.reset(.retain_capacity);
     const win = vx.window();
     win.clear();
@@ -1370,8 +1473,11 @@ fn drawAndRender(vx: *vaxis.Vaxis, tty: *vaxis.Tty, app: *AppState) !void {
     );
 
     switch (view.chooseLayout(win.width, win.height)) {
-        .full => drawMainFull(win, app, &model, now_ms),
-        .compact => drawMainCompact(win, app, &model),
+        .full => drawMainFull(win, app, &model, now_ms, step_particles),
+        .compact => {
+            app.syncParticles(now_ms, model.state, null, false);
+            drawMainCompact(win, app, &model);
+        },
     }
     if (app.mode == .keys_overlay) drawKeysOverlay(win, app);
 
@@ -1385,6 +1491,7 @@ fn drawMainFull(
     app: *AppState,
     model: *const view.Model,
     now_ms: i64,
+    step_particles: bool,
 ) void {
     const w = view.contentWidth(win.width);
     const ox = view.contentOriginX(win.width);
@@ -1400,6 +1507,8 @@ fn drawMainFull(
     }
 
     const card = drawTimerCard(win, app, model);
+    app.syncParticles(now_ms, model.state, card.particle_area, step_particles);
+    if (app.loaded.motion_enabled) drawParticles(win, app, &card);
 
     const hint_row = win.height -| 1;
     const msg_row = win.height -| 2;
@@ -1566,6 +1675,16 @@ fn drawTimerCard(
     }
 
     return card;
+}
+
+fn drawParticles(win: vaxis.Window, app: *const AppState, card: *const view.CardLayout) void {
+    for (app.particles.slice()) |p| {
+        const dc = particles.drawableCell(p, card) orelse continue;
+        win.writeCell(dc.x, dc.y, .{
+            .char = .{ .grapheme = dc.glyph, .width = 1 },
+            .style = app.palette.particleStyle(dc.color_index, dc.dim),
+        });
+    }
 }
 
 fn drawMainCompact(win: vaxis.Window, app: *AppState, model: *const view.Model) void {

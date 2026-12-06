@@ -39,6 +39,7 @@ pub const KeyBinding = struct {
         open_notes,
         open_history,
         settings,
+        toggle_motion,
         show_keys,
         quit,
     };
@@ -64,6 +65,7 @@ pub const main_key_bindings = [_]KeyBinding{
     .{ .id = .open_notes, .key = "n", .label = "notes", .description = "view and edit notes" },
     .{ .id = .open_history, .key = "h", .label = "history", .description = "open History" },
     .{ .id = .settings, .key = "t", .label = "settings", .description = "settings: durations, seasons" },
+    .{ .id = .toggle_motion, .key = "m", .label = "motion", .description = "motion on or off" },
     .{ .id = .show_keys, .key = "?", .label = "keys", .description = "show this key list" },
     .{ .id = .quit, .key = "q", .label = "quit", .description = "quit" },
 };
@@ -212,6 +214,7 @@ pub fn fitMainHints(state: timer.State, max_width: usize) FittedHints {
         .mark_done,
         .new_task,
         .open_notes,
+        .toggle_motion,
         .settings,
         .open_history,
         .edit_title,
@@ -368,6 +371,11 @@ pub const Rect = struct {
         return self.x >= outer.x and self.y >= outer.y and
             self.x + self.w <= outer.x + outer.w and
             self.y + self.h <= outer.y + outer.h;
+    }
+
+    pub fn eql(self: Rect, other: Rect) bool {
+        return self.x == other.x and self.y == other.y and
+            self.w == other.w and self.h == other.h;
     }
 };
 
@@ -1368,6 +1376,7 @@ test "fitMainHints matches state hints, preserves priority order, and never over
         .{ .key = "d", .label = "done" },
         .{ .key = "a", .label = "add" },
         .{ .key = "n", .label = "notes" },
+        .{ .key = "m", .label = "motion" },
         .{ .key = "t", .label = "settings" },
         .{ .key = "h", .label = "history" },
         .{ .key = "e", .label = "edit" },
