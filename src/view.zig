@@ -40,18 +40,6 @@ pub const HintRow = struct {
         return hintsWidth(self.left());
     }
 
-    pub fn rightWidth(self: *const HintRow) usize {
-        return if (self.right) |h| h.width() else 0;
-    }
-
-    pub fn totalWidth(self: *const HintRow) usize {
-        const lw = self.leftWidth();
-        const rw = self.rightWidth();
-        if (lw == 0) return rw;
-        if (rw == 0) return lw;
-        return lw + hint_gap + rw;
-    }
-
     fn appendLeft(self: *HintRow, item: Hint) void {
         std.debug.assert(self.left_len < max_hints_per_row);
         self.left_buf[self.left_len] = item;
@@ -382,13 +370,6 @@ pub const Rect = struct {
     pub fn contains(self: Rect, px: u16, py: u16) bool {
         return px >= self.x and px < self.x + self.w and
             py >= self.y and py < self.y + self.h;
-    }
-
-    pub fn inside(self: Rect, outer: Rect) bool {
-        if (self.w == 0 or self.h == 0) return true;
-        return self.x >= outer.x and self.y >= outer.y and
-            self.x + self.w <= outer.x + outer.w and
-            self.y + self.h <= outer.y + outer.h;
     }
 
     pub fn eql(self: Rect, other: Rect) bool {
@@ -1447,6 +1428,14 @@ test "progressFill computes 0%, 50%, 100%, narrow rounding, and width 0" {
     }
 }
 
+fn hintRowWidth(row: *const HintRow) usize {
+    const lw = row.leftWidth();
+    const rw = if (row.right) |h| h.width() else 0;
+    if (lw == 0) return rw;
+    if (rw == 0) return lw;
+    return lw + hint_gap + rw;
+}
+
 test "fitMainHints keeps every applicable hint in group order without overflowing" {
     const StateExpect = struct { state: timer.State, state_hints: []const Hint };
     const states = [_]StateExpect{
@@ -1547,7 +1536,7 @@ test "fitMainHints keeps every applicable hint in group order without overflowin
             var gn: usize = 0;
             var group_b_starts_new_row = false;
             for (wrapped.rows(), 0..) |row, ri| {
-                try std.testing.expect(row.totalWidth() <= w);
+                try std.testing.expect(hintRowWidth(&row) <= w);
                 if (ri > 0) try std.testing.expectEqual(@as(?Hint, null), row.right);
                 if (gn == group_a_len and ri > 0 and row.left().len > 0) {
                     group_b_starts_new_row = true;
@@ -1582,7 +1571,7 @@ test "fitNotesHints and fitHistoryHints wrap without dropping and keep Esc/q bac
         var got_n: [8]Hint = undefined;
         var ni: usize = 0;
         for (n.rows()) |row| {
-            try std.testing.expect(row.totalWidth() <= w);
+            try std.testing.expect(hintRowWidth(&row) <= w);
             for (row.left()) |h| {
                 got_n[ni] = h;
                 ni += 1;
@@ -1595,7 +1584,7 @@ test "fitNotesHints and fitHistoryHints wrap without dropping and keep Esc/q bac
         var got_h: [8]Hint = undefined;
         var hi: usize = 0;
         for (h.rows()) |row| {
-            try std.testing.expect(row.totalWidth() <= w);
+            try std.testing.expect(hintRowWidth(&row) <= w);
             for (row.left()) |item| {
                 got_h[hi] = item;
                 hi += 1;
@@ -1644,7 +1633,7 @@ test "form and delete confirmation footers wrap without dropping and right-align
             var got: [8]Hint = undefined;
             var n: usize = 0;
             for (wrapped.rows(), 0..) |row, ri| {
-                try std.testing.expect(row.totalWidth() <= w);
+                try std.testing.expect(hintRowWidth(&row) <= w);
                 if (ri > 0) try std.testing.expectEqual(@as(?Hint, null), row.right);
                 for (row.left()) |h| {
                     got[n] = h;
@@ -1659,6 +1648,13 @@ test "form and delete confirmation footers wrap without dropping and right-align
     try std.testing.expectEqual(@as(usize, 1), fitSettingsHints(78).rows().len);
     try std.testing.expectEqual(@as(usize, 2), fitSettingsHints(58).rows().len);
     try std.testing.expectEqual(@as(usize, 2), fitSettingsHints(48).rows().len);
+}
+
+fn rectInside(inner: Rect, outer: Rect) bool {
+    if (inner.w == 0 or inner.h == 0) return true;
+    return inner.x >= outer.x and inner.y >= outer.y and
+        inner.x + inner.w <= outer.x + outer.w and
+        inner.y + inner.h <= outer.y + outer.h;
 }
 
 test "chooseLayout switches at 60x20 and computeCardLayout keeps occupied cells inside interior" {
@@ -1704,7 +1700,7 @@ test "chooseLayout switches at 60x20 and computeCardLayout keeps occupied cells 
     for (cases) |c| {
         const card = computeCardLayout(c);
         for (card.occupied()) |rect| {
-            try std.testing.expect(rect.inside(card.interior));
+            try std.testing.expect(rectInside(rect, card.interior));
         }
         // Bottom row is always occupied.
         try std.testing.expect(card.isOccupied(card.interior.x, card.bottom_y));

@@ -4,6 +4,8 @@ const paths = @import("paths.zig");
 const task = @import("task.zig");
 
 pub const max_read_bytes: usize = task.max_note_bytes + 64;
+pub const max_command_bytes: usize = 4096;
+const script_suffix = " \"$1\"";
 
 pub const Env = struct {
     visual: ?[]const u8 = null,
@@ -104,23 +106,24 @@ pub fn createTempFile(
     return error.CreateTempFailed;
 }
 
-/// Runs `$EDITOR_CMD "$1"` through `sh`, inheriting the terminal.
-/// Passing the path as `$1` avoids splicing filenames into the command string
-/// while allowing `$EDITOR_CMD` to include arguments such as `code --wait`.
+/// Runs `<command> "$1"` through `sh`, inheriting the terminal.
+/// Passing the editor command as the script body lets `sh` honour quotes and
+/// arguments inside `$VISUAL`/`$EDITOR` (for example `emacsclient -a ""`),
+/// while passing the temp file as positional `$1` avoids splicing filenames
+/// into the command string. Returns `error.CommandTooLong` if `command`
+/// exceeds `max_command_bytes`.
 pub fn runEditor(
     io: std.Io,
-    allocator: std.mem.Allocator,
     base_env: *const std.process.Environ.Map,
     command: []const u8,
     file_path: []const u8,
 ) !bool {
-    var child_env = try base_env.clone(allocator);
-    defer child_env.deinit();
-    try child_env.put("EDITOR_CMD", command);
+    var script_buf: [max_command_bytes + script_suffix.len]u8 = undefined;
+    const script = try buildScript(&script_buf, command);
 
     var child = try std.process.spawn(io, .{
-        .argv = &.{ "sh", "-c", "$EDITOR_CMD \"$1\"", "sh", file_path },
-        .environ_map = &child_env,
+        .argv = &.{ "sh", "-c", script, "sh", file_path },
+        .environ_map = base_env,
         .stdin = .inherit,
         .stdout = .inherit,
         .stderr = .inherit,
@@ -130,6 +133,16 @@ pub fn runEditor(
         .exited => |code| code == 0,
         else => false,
     };
+}
+
+fn buildScript(
+    buf: *[max_command_bytes + script_suffix.len]u8,
+    command: []const u8,
+) error{CommandTooLong}![]const u8 {
+    if (command.len > max_command_bytes) return error.CommandTooLong;
+    @memcpy(buf[0..command.len], command);
+    @memcpy(buf[command.len..][0..script_suffix.len], script_suffix);
+    return buf[0 .. command.len + script_suffix.len];
 }
 
 /// Reads back the edited temp file with a bounded cap slightly above 4 KiB,
@@ -238,4 +251,57 @@ test "createTempFile writes initial text to a unique 0600 file" {
     var read_buf: [max_read_bytes]u8 = undefined;
     const res = try readEditedFile(std.testing.io, path1, &read_buf);
     try std.testing.expectEqualStrings("Note body", res.ok);
+}
+
+test "runEditor honours quotes inside the editor command, preserves $1, and bounds command length" {
+    const test_support = @import("test_support.zig");
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(dir);
+
+    {
+        const f = try tmp.dir.createFile(std.testing.io, "fake-editor.sh", .{
+            .permissions = .fromMode(0o755),
+        });
+        defer f.close(std.testing.io);
+        const stub =
+            "#!/bin/sh\n" ++
+            "for arg in \"$@\"; do\n" ++
+            "  printf '<%s>\\n' \"$arg\"\n" ++
+            "done > \"$OUT_LOG\"\n";
+        try f.writeStreamingAll(std.testing.io, stub);
+    }
+
+    const log_path = try std.fmt.allocPrint(allocator, "{s}/argv.log", .{dir});
+    defer allocator.free(log_path);
+    const note_path = try std.fmt.allocPrint(allocator, "{s}/note with space.txt", .{dir});
+    defer allocator.free(note_path);
+    const cmd = try std.fmt.allocPrint(
+        allocator,
+        "'{s}/fake-editor.sh' -a \"\" --flag",
+        .{dir},
+    );
+    defer allocator.free(cmd);
+
+    var env_map: std.process.Environ.Map = .init(allocator);
+    defer env_map.deinit();
+    try env_map.put("PATH", "/usr/local/bin:/usr/bin:/bin");
+    try env_map.put("OUT_LOG", log_path);
+
+    const ok = try runEditor(std.testing.io, &env_map, cmd, note_path);
+    try std.testing.expect(ok);
+
+    const log = try tmp.dir.readFileAlloc(std.testing.io, "argv.log", allocator, .limited(4096));
+    defer allocator.free(log);
+    const expected = try std.fmt.allocPrint(allocator, "<-a>\n<>\n<--flag>\n<{s}>\n", .{note_path});
+    defer allocator.free(expected);
+    try std.testing.expectEqualStrings(expected, log);
+
+    const too_long: [max_command_bytes + 1]u8 = @splat('x');
+    try std.testing.expectError(
+        error.CommandTooLong,
+        runEditor(std.testing.io, &env_map, &too_long, note_path),
+    );
 }

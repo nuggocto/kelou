@@ -1346,7 +1346,7 @@ fn runNoteEditor(
     // Use Linux kernel tcsetattr ioctl to match libvaxis's kernel termios struct.
     _ = linux.tcsetattr(tty.fd.handle, .FLUSH, &tty.termios);
 
-    const exited_ok = editor.runEditor(io, allocator, env_map, cmd, temp_path) catch false;
+    const exited_ok = editor.runEditor(io, env_map, cmd, temp_path) catch false;
 
     // Always restore raw mode, alt screen, resize reporting, and event loop.
     _ = try vaxis.Tty.makeRaw(tty.fd.handle);
@@ -1493,11 +1493,12 @@ fn drawMainFull(
     printAt(win, 0, ox + 1, "kelou", .{ .dim = true });
     var date_buf: [view.max_day_heading_bytes]u8 = undefined;
     const raw_date = view.formatHeaderDate(&date_buf, now_ms, localtime.LocalTime.system);
-    const date_str = app.render_arena.allocator().dupe(u8, raw_date) catch raw_date;
-    const date_w: u16 = @intCast(win.gwidth(date_str));
-    if (w > date_w + 2) {
-        printAt(win, 0, ox + w - 1 - date_w, date_str, .{ .dim = true });
-    }
+    if (app.render_arena.allocator().dupe(u8, raw_date)) |date_str| {
+        const date_w: u16 = @intCast(win.gwidth(date_str));
+        if (w > date_w + 2) {
+            printAt(win, 0, ox + w - 1 - date_w, date_str, .{ .dim = true });
+        }
+    } else |_| {}
 
     const card = drawTimerCard(win, app, model);
     app.syncParticles(now_ms, model.state, card.particle_area, step_particles);
@@ -1600,7 +1601,7 @@ fn drawTimerCard(
         const dp = card.digits_pos.?;
         const dig_style = app.palette.cardDigitsStyle(model.state);
         for (0..bigdigits.height) |r| {
-            const copy = app.render_arena.allocator().dupe(u8, rendered.row(r)) catch rendered.row(r);
+            const copy = app.render_arena.allocator().dupe(u8, rendered.row(r)) catch continue;
             printClipped(
                 win,
                 dp.y + @as(u16, @intCast(r)),
@@ -1650,8 +1651,9 @@ fn drawTimerCard(
             model.focus_minutes,
             model.rest_minutes,
         );
-        const copy = app.render_arena.allocator().dupe(u8, ready_hint) catch ready_hint;
-        printClipped(win, card.bottom_y, card.title_x, card.title_max_w, copy, .{ .dim = true });
+        if (app.render_arena.allocator().dupe(u8, ready_hint)) |copy| {
+            printClipped(win, card.bottom_y, card.title_x, card.title_max_w, copy, .{ .dim = true });
+        } else |_| {}
     } else {
         if (card.bar_w > 0) {
             const filled: u16 = if (model.progress) |p|
@@ -1668,15 +1670,16 @@ fn drawTimerCard(
             );
         }
         if (interval_label.len > 0) {
-            const copy = app.render_arena.allocator().dupe(u8, interval_label) catch interval_label;
-            printClipped(
-                win,
-                card.bottom_y,
-                card.label_x,
-                card.interior.x + card.interior.w -| card.label_x,
-                copy,
-                .{ .dim = true },
-            );
+            if (app.render_arena.allocator().dupe(u8, interval_label)) |copy| {
+                printClipped(
+                    win,
+                    card.bottom_y,
+                    card.label_x,
+                    card.interior.x + card.interior.w -| card.label_x,
+                    copy,
+                    .{ .dim = true },
+                );
+            } else |_| {}
         }
     }
 
@@ -2167,7 +2170,7 @@ fn drawNotesHeader(win: vaxis.Window, app: *AppState, frame: SubviewFrame) void 
     const raw_count = view.formatNoteCount(&count_buf, app.notes.len);
     const count_str = alloc.dupe(u8, raw_count) catch "";
     const count_w: u16 = @intCast(count_str.len);
-    const show_count = header_avail >= count_w + 2;
+    const show_count = count_w > 0 and header_avail >= count_w + 2;
     const left_budget = if (show_count) header_avail - (count_w + 2) else header_avail;
 
     const prefix = "kelou › ";
@@ -2396,11 +2399,15 @@ fn drawFullLists(
     var row_y: u16 = start_row;
     var drawn_end: u16 = start_row;
     if (todo_cap >= 2 and model.todo.len > 0) {
-        var count_buf: [16]u8 = undefined;
-        const count_str = std.fmt.bufPrint(&count_buf, "{d}", .{model.todo.len}) catch "";
-        const count_copy = app.render_arena.allocator().dupe(u8, count_str) catch count_str;
-        printAt(win, row_y, heading_col, "Todo", .{ .bold = true });
-        printAt(win, row_y, heading_col + 6, count_copy, .{ .dim = true });
+        drawSectionHeading(
+            win,
+            app.render_arena.allocator(),
+            row_y,
+            heading_col,
+            "Todo",
+            2,
+            model.todo.len,
+        );
         row_y += 1;
 
         const body_cap = todo_cap - 1;
@@ -2444,11 +2451,15 @@ fn drawFullLists(
     }
 
     if (done_cap >= 2 and model.done_today.len > 0 and row_y < end_row) {
-        var count_buf: [16]u8 = undefined;
-        const count_str = std.fmt.bufPrint(&count_buf, "{d}", .{model.done_today.len}) catch "";
-        const count_copy = app.render_arena.allocator().dupe(u8, count_str) catch count_str;
-        printAt(win, row_y, heading_col, "Done today", .{ .bold = true });
-        printAt(win, row_y, heading_col + 12, count_copy, .{ .dim = true });
+        drawSectionHeading(
+            win,
+            app.render_arena.allocator(),
+            row_y,
+            heading_col,
+            "Done today",
+            2,
+            model.done_today.len,
+        );
         row_y += 1;
 
         const body_cap = done_cap - 1;
@@ -2481,6 +2492,24 @@ fn drawFullLists(
     return drawn_end;
 }
 
+fn drawSectionHeading(
+    win: vaxis.Window,
+    alloc: std.mem.Allocator,
+    row: u16,
+    col: u16,
+    heading: []const u8,
+    count_gap: u16,
+    count: usize,
+) void {
+    printAt(win, row, col, heading, .{ .bold = true });
+    var count_buf: [16]u8 = undefined;
+    const count_str = std.fmt.bufPrint(&count_buf, "{d}", .{count}) catch return;
+    const count_copy = alloc.dupe(u8, count_str) catch return;
+    printAt(win, row, col + @as(u16, @intCast(heading.len)) + count_gap, count_copy, .{
+        .dim = true,
+    });
+}
+
 fn drawLists(
     win: vaxis.Window,
     app: *AppState,
@@ -2503,7 +2532,15 @@ fn drawLists(
     if (todo_cap > 0) {
         const todo_notice = app.todo_truncated and todo_cap >= 2;
         const todo_list_cap = todo_cap - @intFromBool(todo_notice);
-        printAt(win, row_y, layout_pad, "Todo", .{ .bold = true });
+        drawSectionHeading(
+            win,
+            app.render_arena.allocator(),
+            row_y,
+            layout_pad,
+            "Todo",
+            2,
+            model.todo.len,
+        );
         app.render_rows.clearRetainingCapacity();
         for (model.todo) |item| {
             if (!app.pushRow(.{ .text = item.title })) break;
@@ -2543,7 +2580,17 @@ fn drawLists(
     if (done_cap > 0 and row_y < end_row) {
         const done_notice = app.done_today_truncated and done_cap >= 2;
         const done_item_cap = @min(model.done_today.len, done_cap - @intFromBool(done_notice));
-        printAt(win, row_y, layout_pad, "Done today", .{ .dim = true });
+        // Compact label column leaves 3 cells between "Done today" (cols 2..11)
+        // and the `✓ ` item column (col 16), so a 1-cell gap fits up to "100".
+        drawSectionHeading(
+            win,
+            app.render_arena.allocator(),
+            row_y,
+            layout_pad,
+            "Done today",
+            1,
+            model.done_today.len,
+        );
         const done_title_w = text_width -| 2;
         for (model.done_today[0..done_item_cap]) |item| {
             if (row_y >= end_row) break;
