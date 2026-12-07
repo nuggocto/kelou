@@ -205,6 +205,7 @@ test {
     _ = transition;
     _ = task;
     _ = store;
+    _ = tui;
     _ = view;
     _ = waybar;
     _ = watch;

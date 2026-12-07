@@ -1126,8 +1126,6 @@ const AppState = struct {
             defer self.allocator.free(rest_raw);
 
             const durations = view.parseDurationForm(focus_raw, rest_raw) catch {
-                self.focus_input.insertSliceAtCursor(focus_raw) catch {};
-                self.rest_input.insertSliceAtCursor(rest_raw) catch {};
                 self.setStaticMessage("Durations must be whole minutes from 1 to 180");
                 return .none;
             };
@@ -1136,8 +1134,6 @@ const AppState = struct {
             const rest_min: u16 = @intCast(@divExact(durations.rest_ms, timer.ms_per_minute));
             const db = self.requireDb() orelse return .none;
             db.setSettings(focus_min, rest_min, self.settings_southern) catch |err| {
-                self.focus_input.insertSliceAtCursor(focus_raw) catch {};
-                self.rest_input.insertSliceAtCursor(rest_raw) catch {};
                 self.setStaticMessage(storeErrorMessage(err));
                 return .none;
             };
@@ -2864,4 +2860,122 @@ fn storeErrorMessage(err: ReloadError) []const u8 {
         error.Corrupt, error.CorruptState => "Database is damaged",
         else => "Database error",
     };
+}
+
+const test_support = @import("test_support.zig");
+
+const TestApp = struct {
+    tmp: std.testing.TmpDir,
+    dir_path: [:0]u8,
+    db_path: [:0]u8,
+    app: AppState,
+
+    fn init(allocator: std.mem.Allocator) !TestApp {
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+
+        const dir_path = try test_support.dbPath(allocator, &tmp, "kelou");
+        errdefer allocator.free(dir_path);
+
+        const db_path = try std.fmt.allocPrintSentinel(allocator, "{s}/kelou.db", .{dir_path}, 0);
+        errdefer allocator.free(db_path);
+
+        _ = try ensurePrivateDataDir(std.testing.io, dir_path);
+        var app = try AppState.init(
+            std.testing.io,
+            allocator,
+            Palette.init("1"),
+            dir_path,
+            db_path,
+            null,
+            "~/.config/kelou/quotes.txt",
+        );
+        errdefer app.deinit();
+
+        return .{
+            .tmp = tmp,
+            .dir_path = dir_path,
+            .db_path = db_path,
+            .app = app,
+        };
+    }
+
+    fn deinit(self: *TestApp, allocator: std.mem.Allocator) void {
+        self.app.deinit();
+        allocator.free(self.db_path);
+        allocator.free(self.dir_path);
+        self.tmp.cleanup();
+    }
+};
+
+fn sendSettingsAscii(app: *AppState, text: []const u8) !void {
+    for (text, 0..) |ch, i| {
+        _ = try app.handleSettingsInputKey(.{
+            .codepoint = ch,
+            .text = text[i .. i + 1],
+        });
+    }
+}
+
+test "settings form keeps typed fields intact after invalid save" {
+    const allocator = std.testing.allocator;
+    var ctx = try TestApp.init(allocator);
+    defer ctx.deinit(allocator);
+
+    ctx.app.openSettingsForm();
+    try std.testing.expectEqual(Mode.edit_settings, ctx.app.mode);
+
+    // Clear default "25" in Focus and type "200", leaving Break at "5".
+    _ = try ctx.app.handleSettingsInputKey(.{ .codepoint = vaxis.Key.backspace });
+    _ = try ctx.app.handleSettingsInputKey(.{ .codepoint = vaxis.Key.backspace });
+    try sendSettingsAscii(&ctx.app, "200");
+
+    // Pressing Enter twice must keep the form open and never double the fields.
+    _ = try ctx.app.handleSettingsInputKey(.{ .codepoint = vaxis.Key.enter });
+    _ = try ctx.app.handleSettingsInputKey(.{ .codepoint = vaxis.Key.enter });
+
+    try std.testing.expectEqual(Mode.edit_settings, ctx.app.mode);
+
+    const focus_text = try ctx.app.focus_input.toOwnedContents(allocator);
+    defer allocator.free(focus_text);
+    const rest_text = try ctx.app.rest_input.toOwnedContents(allocator);
+    defer allocator.free(rest_text);
+    try std.testing.expectEqualStrings("200", focus_text);
+    try std.testing.expectEqualStrings("5", rest_text);
+
+    // Stored durations remain untouched in memory and on disk.
+    try std.testing.expectEqual(timer.Durations.defaults, ctx.app.loaded.durations);
+    var ro = try store.Store.open(ctx.db_path, .read_only, .{});
+    defer ro.close();
+    var title_buf: [task.max_title_bytes]u8 = undefined;
+    const disk = try ro.load(&title_buf);
+    try std.testing.expectEqual(timer.Durations.defaults, disk.durations);
+}
+
+test "settings form saves valid durations and closes" {
+    const allocator = std.testing.allocator;
+    var ctx = try TestApp.init(allocator);
+    defer ctx.deinit(allocator);
+
+    ctx.app.openSettingsForm();
+
+    _ = try ctx.app.handleSettingsInputKey(.{ .codepoint = vaxis.Key.backspace });
+    _ = try ctx.app.handleSettingsInputKey(.{ .codepoint = vaxis.Key.backspace });
+    try sendSettingsAscii(&ctx.app, "30");
+
+    _ = try ctx.app.handleSettingsInputKey(.{ .codepoint = vaxis.Key.tab });
+    _ = try ctx.app.handleSettingsInputKey(.{ .codepoint = vaxis.Key.backspace });
+    try sendSettingsAscii(&ctx.app, "10");
+
+    _ = try ctx.app.handleSettingsInputKey(.{ .codepoint = vaxis.Key.enter });
+
+    try std.testing.expectEqual(Mode.main, ctx.app.mode);
+    const expected = try timer.Durations.initMinutes(30, 10);
+    try std.testing.expectEqual(expected, ctx.app.loaded.durations);
+
+    var ro = try store.Store.open(ctx.db_path, .read_only, .{});
+    defer ro.close();
+    var title_buf: [task.max_title_bytes]u8 = undefined;
+    const disk = try ro.load(&title_buf);
+    try std.testing.expectEqual(expected, disk.durations);
 }
