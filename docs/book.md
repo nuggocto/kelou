@@ -335,8 +335,9 @@ rows that cannot fit the timestamp plus 10 columns of text. Adding or editing a
 note writes to a `0600` temp file in
 `$XDG_RUNTIME_DIR` (or `/tmp`), suspends `libvaxis` and restores cooked mode,
 runs `$VISUAL` (then `$EDITOR`, then the first of `nvim`, `vim`, `vi`, or `nano`
-on `$PATH`) through `sh -c '$EDITOR_CMD "$1"'`, and re-enters raw mode and the
-alt screen on exit. Because `vx.resetState` disables mode 2048 (`in_band_resize`)
+on `$PATH`) through `sh -c '<editor> "$1"'` (with a 4096-byte command limit so
+quotes inside the editor string work while the temp path stays in `$1`), and
+re-enters raw mode and the alt screen on exit. Because `vx.resetState` disables mode 2048 (`in_band_resize`)
 after `libvaxis` uninstalled its `SIGWINCH` handler, the TUI re-enables detected
 terminal features and mode 2048 when returning from the editor so subsequent
 resizes keep arriving. Empty edits cancel, and unchanged edits return without

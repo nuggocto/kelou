@@ -24,20 +24,18 @@ pub const DbStat = union(enum) {
 const CachedState = struct {
     snapshot: transition.Snapshot,
     title_buf: [task.max_title_bytes]u8 = undefined,
-    title_len: usize = 0,
-    has_title: bool = false,
+    title_len: ?usize = null,
     note_buf: [task.max_note_bytes]u8 = undefined,
-    note_len: usize = 0,
-    has_note: bool = false,
+    note_len: ?usize = null,
 
     fn title(self: *const CachedState) ?[]const u8 {
-        if (!self.has_title) return null;
-        return self.title_buf[0..self.title_len];
+        const len = self.title_len orelse return null;
+        return self.title_buf[0..len];
     }
 
     fn note(self: *const CachedState) ?[]const u8 {
-        if (!self.has_note) return null;
-        return self.note_buf[0..self.note_len];
+        const len = self.note_len orelse return null;
+        return self.note_buf[0..len];
     }
 };
 
@@ -135,14 +133,10 @@ fn loadIntoCache(db: *store.Store, out: *CachedState) store.Error!void {
     out.* = .{ .snapshot = .{ .timer = .idle, .current = null } };
     const loaded = try db.load(&out.title_buf);
     out.snapshot = loaded.snapshot;
-    if (loaded.title_len) |len| {
-        out.title_len = len;
-        out.has_title = true;
-    }
+    out.title_len = loaded.title_len;
     if (loaded.snapshot.current) |cur_id| {
         if (try db.latestNote(cur_id, &out.note_buf)) |n| {
             out.note_len = n.len;
-            out.has_note = true;
         }
     }
 }
