@@ -14,10 +14,9 @@
 
 ## Project
 
-- `PROJECT.md` is the specification. Its "Rules the implementation must
-  preserve" are requirements, not suggestions. Read the relevant section
-  before changing behavior.
-- Change `PROJECT.md` only when the user agrees to change the plan.
+- `docs/book.md` describes how Kelou works. Its "Rules the implementation must
+  preserve" are requirements, not suggestions. Read the relevant section before
+  changing behavior.
 
 ## Branches, commits and PRs
 
@@ -28,18 +27,15 @@
   from `shrek` if it does not exist) and target `shrek`. Check that the PR includes no unrelated commits.
 - Use `username-puss-in-boots` only when the user explicitly requests an experiment.
 - Do not commit, push, open, or merge a PR unless requested.
-- Never refer to work by its roadmap label in commit messages, PR titles or
-  descriptions, or code comments. The roadmap in `PROJECT.md` labels phases
-  with numbers and planned versions ("Phase 2", "the `0.0.2` work"). Those
-  labels mean nothing to someone reading the history or the code. Describe
-  the change or the missing behavior instead. Release versions are fine in
-  release commits and the changelog.
+- Describe changes by what they do, not by phase or planned-version labels.
+  Release versions are fine in release commits and the changelog.
 - Use conventional commit messages and PR titles: `fix: summary` or `fix(scope): summary`. Valid types are `feat`, `fix`, `docs`, `chore`, `refactor`, and `test`. Use the affected package or area as the scope when helpful.
 
 ## General Principles
 
-- If the repo uses `docs/book.md`, update it when a completed change alters
-  behavior, architecture, setup, or operation. Explain significant changes and tradeoffs. Use `explaining-code` when useful and `show-me` when a diagram would help.
+- Update `docs/book.md` when a completed change alters behavior, architecture,
+  setup, or operation. Explain significant changes and tradeoffs. Use
+  `explaining-code` when useful and `show-me` when a diagram would help.
 - Skip routine tool use, dead ends, and trivial edits in the write-up. Report
   failed checks that affect confidence in the result.
 - Add a decision record for significant architectural decisions as
@@ -51,8 +47,7 @@
 - Do not split code merely to reduce function length.
 - Write comments that explain why the code does something non-obvious,
   especially when a constraint or workaround would be easy to miss.
-  Don't repeat what the code already shows. Never mention roadmap labels in
-  comments.
+  Don't repeat what the code already shows.
 - Before adding complexity for a speculative or vanishingly unlikely race or security edge case, explain the concrete failure mode, likelihood, and complexity cost to the user and get their buy-in. Do not silently expand scope for theoretical robustness.
 - Stop every server, app, and display you start before you finish. Never
   detach them (`setsid`, `nohup`, `disown`) so they outlive your session. If
@@ -60,11 +55,9 @@
   starting it again. Use the `kick` CLI for processes that listen on ports,
   such as the `kelou-site` dev server. Kelou itself opens no ports.
 - Never stop, restart, reconfigure or suspend anything on the user's desktop:
-  their running Waybar, its config, or the machine itself. The manual
-  verification steps in `PROJECT.md` are for the user to run. To test the
-  watcher, run `kelou status --waybar --watch` in the foreground under
-  `timeout`, with `XDG_DATA_HOME` and `XDG_CONFIG_HOME` pointing at a
-  temporary directory.
+  their running Waybar, its config, or the machine itself. To test the watcher,
+  run `kelou status --waybar --watch` in the foreground under `timeout`, with
+  `XDG_DATA_HOME` and `XDG_CONFIG_HOME` pointing at a temporary directory.
 
 ## Testing
 
@@ -72,7 +65,7 @@
   Assertions on styling values, colors, or internal structure fail on harmless
   changes and pass on real bugs, so leave them out.
 - Test actual implementation, do not duplicate logic into tests. Checking
-  behavior against the transition table in `PROJECT.md`, or against an
+  behavior against the transition table in `docs/book.md`, or against an
   independent reference model, is not duplication.
 
 ## Deterministic Simulation Testing (DST)
@@ -87,9 +80,8 @@
 
 ## Project workflow
 
-These commands work once `build.zig` and `mise.toml` exist. A bare `zig`
-runs Arch's system package, which can differ from the pinned version, so run
-Zig through these mise tasks or `mise exec -- zig …`.
+A bare `zig` runs Arch's system package, which can differ from the pinned
+version, so run Zig through these mise tasks or `mise exec -- zig …`.
 
 - Toolchain: `mise install` (Zig 0.17.1, pinned in `mise.toml`)
 - Install dependencies: system SQLite (`pacman -S sqlite` on Arch), then

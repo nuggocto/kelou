@@ -18,7 +18,7 @@ curl -fsSL https://kelou.org/install.sh | sh
 The script downloads the latest release, checks its SHA-256, and copies
 `kelou` to `~/.local/bin`. It needs glibc 2.35 or newer and SQLite. To pick a
 release or a directory, pass options after `sh -s --`, such as
-`sh -s -- --version 0.2.2` or `sh -s -- --bin-dir "$HOME/bin"`.
+`sh -s -- --version 0.2.3` or `sh -s -- --bin-dir "$HOME/bin"`.
 
 ### Arch (AUR)
 
@@ -74,7 +74,7 @@ mise install && mise run install
 kelou
 ```
 
-- `~/.local/bin` must be on `PATH` (for source and tarball installs).
+- `~/.local/bin` must be on `PATH` (for the install script, source, and tarball installs).
 - The first build downloads its Zig dependencies.
 - To update, run `git pull` and repeat the install command.
 
@@ -99,7 +99,7 @@ Letters work in either case. Titles keep the case you type.
 | `a` | Add a task to Todo (becomes Current if none is set) |
 | `e` | Rename the selected task |
 | `d` | Mark the selected task done |
-| `x` | Delete the selected task (asks `y/n`; `y` or `Y` deletes) |
+| `x` | Delete the selected task (asks `y/n`) |
 | `n` | Open notes for the selected task (`a` add, `e` edit, `x` delete, `Esc`/`q` back) |
 | `h` | Open History (`j`/`k` move, `Enter` reopen into Todo, `Esc`/`q` back) |
 | `Space` | Start focus when idle, expired, or on a break; pause or resume focus |
@@ -148,9 +148,10 @@ Define the module in your Waybar config:
 `kelou` with `xdg-terminal-exec`, or falls back to `$TERMINAL -e`.
 
 Waybar needs `kelou` on its `PATH`. AUR and Nix installs put `kelou` on the
-default `PATH`. For source and tarball installs, if Waybar runs as a systemd
-user service (such as under `uwsm`), `~/.local/bin` may not be on `PATH`; use
-`/home/<user>/.local/bin/kelou` in `exec`, `on-click`, and `on-click-right`.
+default `PATH`. For install-script, source, and tarball installs, if Waybar runs
+as a systemd user service (such as under `uwsm`), `~/.local/bin` may not be on
+`PATH`; use `/home/<user>/.local/bin/kelou` in `exec`, `on-click`, and
+`on-click-right`.
 
 Restart Waybar after saving the config (`killall waybar && waybar &`, or your
 session's reload command).
@@ -212,8 +213,6 @@ Finish the small thing first.
 ### Data
 
 Kelou stores its database at `$XDG_DATA_HOME/kelou/kelou.db` (default
-`~/.local/share/kelou/kelou.db`). It creates the file on first launch. Opening
-`kelou` upgrades an older database automatically. Because `0.2.0` upgrades the
-database, an older `kelou` (including a bar watcher still running the old
-binary) reports that it is older than the database until it is restarted;
-restart your bar after upgrading. Delete that file to reset Kelou.
+`~/.local/share/kelou/kelou.db`), created on first launch. Opening `kelou`
+upgrades an older database automatically; if a bar watcher is still running an
+older binary, restart the bar after upgrading. Delete that file to reset Kelou.
