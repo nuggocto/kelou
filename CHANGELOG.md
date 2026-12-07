@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.3 - 2026-12-07
+
+Add the heron stage, a drop progress bar with end times, inline footer hints,
+and fixes for Greek title matching and quoted editors.
+
+- A heron and its water bowl now sit below the timer card in the full layout: it
+  bends to drink during focus, shifts onto one leg during a break, sleeps when
+  paused or idle, and looks up when time is up. Pressing `m` stops its
+  animation.
+- The full-layout progress bar now draws one drop per minute in groups of five
+  (scaling to coarser steps for long intervals or narrower terminals), with the
+  current minute pulsing while running. It replaces the `of 25m` label.
+- Running intervals now show their local end time in the card title (for example
+  `Focus · until 14:30`).
+- `q quit`, `Esc/q back`, and `Ctrl-C quit` now sit inline with the other footer
+  keys instead of pinned to the right, reversing the 0.2.2 right-alignment
+  change.
+- Accented Greek capital letters (`Ά`, `Έ`, `Ϊ`, and the rest) now match their
+  lowercase forms when checking for duplicate unfinished task titles.
+- `$VISUAL` and `$EDITOR` commands with quotes (such as `emacsclient -a ""`) now
+  work when editing notes.
+- In the compact layout, the `Done today` heading is now bold with a dim count,
+  matching `Todo`.
+
 ## 0.2.2 - 2026-12-07
 
 Remove the `?` key list overlay and clean up unused code.

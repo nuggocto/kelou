@@ -26,7 +26,7 @@ Installs `/usr/bin/kelou` and pulls in `sqlite`.
 Needs system SQLite (`libsqlite3`) and glibc 2.35 or newer.
 
 ```sh
-VERSION=0.2.2
+VERSION=0.2.3
 URL="https://github.com/nuggocto/kelou/releases/download/v${VERSION}/kelou-${VERSION}-x86_64-linux.tar.gz"
 curl -fsSLO "$URL"
 curl -fsSLO "${URL}.sha256"
