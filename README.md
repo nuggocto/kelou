@@ -99,8 +99,8 @@ Letters work in either case. Titles keep the case you type.
 
 The timer card shows snow, petals, fireflies, or leaves for the current season
 (Northern by default; switch to Southern in Settings), and a heron beside a
-water bowl sits below the card. Animation stops when the terminal loses focus
-or when motion is off (`m`).
+water bowl sits below the card. Particles freeze while the timer is paused, and
+all animation stops when the terminal loses focus or motion is off (`m`).
 
 Notes open in `$VISUAL`, then `$EDITOR`, then the first of `nvim`, `vim`, `vi`,
 or `nano` on `$PATH`. Close the TUI anytime. A running timer keeps counting down

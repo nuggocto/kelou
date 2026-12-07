@@ -230,7 +230,6 @@ const bowl_rows = [_]BowlRow{
 const water_calm = "..wwwwwwwwwwww";
 const ripple_1 = "..www.wwww.www";
 const ripple_2 = "..ww.wwwwww.ww";
-const ripple_3 = "..www.wwww.www";
 const water_drop_hit = "..wwwwww.wwwww";
 
 const ExtraPixel = struct { x: usize, y: usize, kind: Kind };
@@ -331,7 +330,7 @@ const grid_dip_1 = bakeGrid(
     &.{ .{ .x = 39, .y = 8, .kind = .water }, .{ .x = 36, .y = 8, .kind = .water } },
     ripple_2,
 );
-const grid_dip_2 = bakeGrid(.dip, &.{.{ .x = 40, .y = 7, .kind = .water }}, ripple_3);
+const grid_dip_2 = bakeGrid(.dip, &.{.{ .x = 40, .y = 7, .kind = .water }}, ripple_1);
 const grid_dip_3 = bakeGrid(.dip, &.{}, ripple_1);
 const grid_lean_drop_0 = bakeGrid(.lean, &.{.{ .x = 33, .y = 8, .kind = .water }}, water_calm);
 const grid_lean_drop_1 = bakeGrid(.lean, &.{.{ .x = 33, .y = 9, .kind = .water }}, water_calm);

@@ -301,8 +301,8 @@ scenes track the timer state:
 
 | State | Motion on | Motion off |
 | --- | --- | --- |
-| Focus running | Stands beside the bowl; a drop hangs from its beak and splashes into the water | Static standing pose |
-| Break running | Rests on one leg, lifting its foot as the bowl ripples | Static one-leg pose |
+| Focus running | Bends to the bowl and drinks; a drop falls back into the water before it straightens up | Static standing pose |
+| Break running | Stands, then shifts onto one leg | Static one-leg pose |
 | Paused | Tucked asleep on one leg with rising `z z Z` | Static tucked pose with one `z` |
 | Idle (`Ready`) | Settled asleep beside the bowl with rising `z z Z` | Static resting pose with one `z` |
 | Expired (`Time's up` / `Break over`) | Head up, alert, with a blinking `!` | Static alert pose with `!` |
