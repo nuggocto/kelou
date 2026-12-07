@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.4 - 2026-12-07
+
+Fix Settings input doubling on failed saves and add a one-line Linux installer
+and demo to the README.
+
+- The Settings form no longer doubles the Focus and Break fields when a save
+  fails on an out-of-range duration or a database error.
+- Added a demo and a one-line installer for any x86_64 Linux distribution with
+  glibc 2.35 or newer (`curl -fsSL https://kelou.org/install.sh | sh`) to the
+  README.
+
 ## 0.2.3 - 2026-12-07
 
 Add the heron stage, a drop progress bar with end times, inline footer hints,
