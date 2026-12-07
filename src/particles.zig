@@ -291,7 +291,6 @@ test "particles stay inside interior and never draw over occupied cells across s
             .digits_cols = 19,
             .title_cols = 23,
             .sub_cols = 34,
-            .label_cols = 6,
             .current_selected = true,
         }),
         view.computeCardLayout(.{
@@ -300,7 +299,6 @@ test "particles stay inside interior and never draw over occupied cells across s
             .digits_cols = 0,
             .title_cols = 37,
             .sub_cols = 20,
-            .label_cols = 0,
             .current_selected = false,
         }),
         view.computeCardLayout(.{
@@ -309,7 +307,6 @@ test "particles stay inside interior and never draw over occupied cells across s
             .digits_cols = 27,
             .title_cols = 30,
             .sub_cols = 38,
-            .label_cols = 7,
             .current_selected = false,
         }),
         view.computeCardLayout(.{
@@ -318,7 +315,6 @@ test "particles stay inside interior and never draw over occupied cells across s
             .digits_cols = 19,
             .title_cols = 20,
             .sub_cols = 20,
-            .label_cols = 6,
             .current_selected = true,
         }),
     };
@@ -473,7 +469,6 @@ test "drawableCell keeps a one-cell margin left and right of title and subtitle"
             .digits_cols = 0,
             .title_cols = title_cols,
             .sub_cols = sub_cols,
-            .label_cols = 0,
             .current_selected = selected,
         });
 

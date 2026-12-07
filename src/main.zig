@@ -192,6 +192,7 @@ test {
     _ = cli;
     _ = commands;
     _ = @import("editor.zig");
+    _ = @import("heron.zig");
     _ = @import("keymap.zig");
     _ = localtime;
     _ = open;

@@ -94,12 +94,13 @@ Letters work in either case. Titles keep the case you type.
 | `b` | Start a break |
 | `s` | Stop the timer |
 | `t` | Open Settings: Focus and Break minutes, plus Seasons (`Northern` or `Southern`; `Tab`/`Up`/`Down` move, `Left`/`Right`/`Space` switch Seasons, `Enter` saves, `Esc` cancels) |
-| `m` | Turn the timer card's seasonal motion on or off (remembered across restarts) |
+| `m` | Turn motion on or off: seasonal particles, heron animation, and drop pulse (remembered across restarts) |
 | `q`, `Ctrl-C` | Quit |
 
-The timer card shows snow, petals, fireflies, or leaves for the current
-season (Northern by default; switch to Southern in Settings). Motion pauses with
-the timer and stops when the terminal loses focus.
+The timer card shows snow, petals, fireflies, or leaves for the current season
+(Northern by default; switch to Southern in Settings), and a heron beside a
+water bowl sits below the card. Animation stops when the terminal loses focus
+or when motion is off (`m`).
 
 Notes open in `$VISUAL`, then `$EDITOR`, then the first of `nvim`, `vim`, `vi`,
 or `nano` on `$PATH`. Close the TUI anytime. A running timer keeps counting down

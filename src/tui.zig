@@ -5,6 +5,7 @@ const vaxis = @import("vaxis");
 const bigdigits = @import("bigdigits.zig");
 const clock = @import("clock.zig");
 const editor = @import("editor.zig");
+const heron = @import("heron.zig");
 const keymap = @import("keymap.zig");
 const localtime = @import("localtime.zig");
 const open = @import("open.zig");
@@ -25,6 +26,8 @@ comptime {
     std.debug.assert(keymap.key_escape == vaxis.Key.escape);
     std.debug.assert(keymap.key_up == vaxis.Key.up);
     std.debug.assert(keymap.key_down == vaxis.Key.down);
+    std.debug.assert(heron.cols == view.stage_width);
+    std.debug.assert(heron.rows == view.stage_height);
 }
 
 const Event = union(enum) {
@@ -212,6 +215,23 @@ const Palette = struct {
             .{ .index = color_index };
         return .{ .fg = color, .dim = dim };
     }
+
+    fn heronCellStyle(self: Palette, kind: heron.Kind, asleep: bool) vaxis.Style {
+        return switch (kind) {
+            .empty => .{},
+            .body => .{ .fg = .default, .dim = asleep },
+            .bill => .{ .fg = self.fg(3) },
+            .bowl => .{ .fg = self.fg(3), .dim = true },
+            .water => .{ .fg = self.fg(6) },
+        };
+    }
+
+    fn heronOverlayStyle(self: Palette, kind: heron.OverlayKind) vaxis.Style {
+        return switch (kind) {
+            .sleep_z => .{ .dim = true },
+            .alert_bang => .{ .fg = self.fg(5), .bold = true },
+        };
+    }
 };
 
 const AppState = struct {
@@ -281,6 +301,8 @@ const AppState = struct {
     particle_season: ?season.Season = null,
     particle_area: ?view.Rect = null,
     particles_motion_was_on: bool = false,
+    anim_tick: u64 = 0,
+    anim_scene: ?heron.Scene = null,
     terminal_focused: bool = true,
 
     fn init(
@@ -961,6 +983,16 @@ const AppState = struct {
         self.setStaticMessage(if (next) "Motion on" else "Motion off");
     }
 
+    fn syncAnim(self: *AppState, state: timer.State, step_now: bool) void {
+        const scene = heron.Scene.fromTimerState(state);
+        if (self.anim_scene != scene) {
+            self.anim_scene = scene;
+            self.anim_tick = 0;
+        } else if (step_now and self.loaded.motion_enabled and self.terminal_focused) {
+            self.anim_tick +%= 1;
+        }
+    }
+
     fn syncParticles(
         self: *AppState,
         now_ms: i64,
@@ -1500,6 +1532,7 @@ fn drawMainFull(
         }
     } else |_| {}
 
+    app.syncAnim(model.state, step_particles);
     const card = drawTimerCard(win, app, model);
     app.syncParticles(now_ms, model.state, card.particle_area, step_particles);
     if (app.loaded.motion_enabled) drawParticles(win, app, &card);
@@ -1518,18 +1551,37 @@ fn drawMainFull(
         const modal_end = if (quote_row >= list_start + modal_rows) quote_row else msg_row;
         const modal_start = modal_end -| modal_rows;
         const list_end = modal_start -| 1;
-        _ = drawFullLists(win, app, model, ox, w, list_start, list_end);
+        _ = drawFullLists(win, app, model, ox, ox + w - 2, list_start, list_end);
         if (modal_start >= list_start -| 1) {
             drawModalAt(win, app, modal_start, ox + 2, ox + 16, ox + w - 2);
         }
         draw_quote = quote_row >= modal_start + modal_rows;
     } else {
         // Keep the quote row reserved when lists have comfortable room; on tight
-        // full heights (like 60x20 with a 4-row wrapped footer), let Todo use
+        // full heights (like 60x20 with a wrapped footer), let Todo use
         // those rows and draw the quote only if the lists leave it free.
         const list_end = if (quote_row >= list_start + 4) quote_row -| 1 else msg_row;
-        const lists_end = drawFullLists(win, app, model, ox, w, list_start, list_end);
+        const split = splitFullLists(app, model, list_end -| list_start);
+        const has_lists = (split.todo >= 2 and model.todo.len > 0) or
+            (split.done >= 2 and model.done_today.len > 0);
+        const quote_reserved = quote_row >= list_start and (!has_lists or list_end < quote_row);
+        const stage_rect: ?view.Rect = if (app.mode == .main) view.computeStageRect(.{
+            .content_x = ox,
+            .content_w = w,
+            .card_bottom_y = card.outer.y + card.outer.h,
+            .quote_row = quote_row,
+            .quote_drawn = quote_reserved,
+            .has_lists = has_lists,
+        }) else null;
+        const list_right: u16 = if (stage_rect) |sr|
+            (if (has_lists) sr.x - 2 else ox + w - 2)
+        else
+            ox + w - 2;
+        const lists_end = drawFullLists(win, app, model, ox, list_right, list_start, list_end);
         draw_quote = quote_row >= list_start and (lists_end == list_start or quote_row > lists_end);
+        if (draw_quote) {
+            if (stage_rect) |sr| drawHeronStage(win, app, model.state, sr);
+        }
     }
 
     if (draw_quote) {
@@ -1567,11 +1619,11 @@ fn drawTimerCard(
     const expired_hint = "b for a break, Space for another focus";
     const sub_text: ?[]const u8 = if (is_expired) expired_hint else note_display;
 
-    var label_buf: [16]u8 = undefined;
-    const interval_label: []const u8 = if (model.interval_minutes > 0)
-        view.formatIntervalLabel(&label_buf, model.interval_minutes)
-    else
-        "";
+    var until_buf: [view.max_until_suffix_bytes]u8 = undefined;
+    const title_suffix: []const u8 = if (model.deadline_ms) |deadline| blk: {
+        const raw = view.formatUntilSuffix(&until_buf, deadline, localtime.LocalTime.system);
+        break :blk app.render_arena.allocator().dupe(u8, raw) catch "";
+    } else "";
 
     const digits_cols: u16 = if (model.countdownText()) |cd|
         bigdigits.displayWidth(cd)
@@ -1584,7 +1636,6 @@ fn drawTimerCard(
         .digits_cols = digits_cols,
         .title_cols = @intCast(win.gwidth(model.task_text)),
         .sub_cols = if (sub_text) |s| @intCast(win.gwidth(s)) else 0,
-        .label_cols = @intCast(interval_label.len),
         .current_selected = cur_selected,
     });
 
@@ -1592,8 +1643,10 @@ fn drawTimerCard(
         win,
         card.outer,
         view.cardTitle(model.state),
+        title_suffix,
         app.palette.cardBorderStyle(model.state),
         app.palette.stateStyle(model.state),
+        app.palette.barFilledStyle(model.state),
     );
 
     if (model.countdownText()) |cd| {
@@ -1654,36 +1707,82 @@ fn drawTimerCard(
         if (app.render_arena.allocator().dupe(u8, ready_hint)) |copy| {
             printClipped(win, card.bottom_y, card.title_x, card.title_max_w, copy, .{ .dim = true });
         } else |_| {}
-    } else {
-        if (card.bar_w > 0) {
-            const filled: u16 = if (model.progress) |p|
-                view.progressFill(p.elapsed_ms, p.interval_ms, card.bar_w)
-            else
-                card.bar_w;
-            drawProgressBar(
-                win,
-                card.bottom_y,
-                card.bar_x,
-                card.bar_w,
-                filled,
-                app.palette.barFilledStyle(model.state),
-            );
-        }
-        if (interval_label.len > 0) {
-            if (app.render_arena.allocator().dupe(u8, interval_label)) |copy| {
-                printClipped(
-                    win,
-                    card.bottom_y,
-                    card.label_x,
-                    card.interior.x + card.interior.w -| card.label_x,
-                    copy,
-                    .{ .dim = true },
-                );
-            } else |_| {}
-        }
+    } else if (view.computeDropsLayout(model.interval_minutes, card.bar_w)) |drops| {
+        const spent: u16 = if (model.progress) |p|
+            drops.spentCount(p.elapsed_ms, p.interval_ms)
+        else
+            drops.count;
+        const is_running = model.state == .focus_running or model.state == .rest_running;
+        const pulse = is_running and app.loaded.motion_enabled and app.terminal_focused;
+        drawDropsBar(
+            win,
+            card.bottom_y,
+            card.bar_x,
+            drops,
+            spent,
+            pulse,
+            app.anim_tick,
+            app.palette.barFilledStyle(model.state),
+        );
     }
 
     return card;
+}
+
+fn drawDropsBar(
+    win: vaxis.Window,
+    row: u16,
+    col: u16,
+    drops: view.DropsLayout,
+    spent: u16,
+    pulse: bool,
+    tick: u64,
+    filled_style: vaxis.Style,
+) void {
+    const dim_style: vaxis.Style = .{ .dim = true };
+    var i: u16 = 0;
+    while (i < drops.count) : (i += 1) {
+        const glyph: []const u8 = if (i < spent)
+            "●"
+        else if (i == spent)
+            (if (pulse and tick % 4 < 2) "●" else "○")
+        else
+            "·";
+        const style = if (i <= spent) filled_style else dim_style;
+        win.writeCell(col + view.DropsLayout.offset(i), row, .{
+            .char = .{ .grapheme = glyph, .width = 1 },
+            .style = style,
+        });
+    }
+}
+
+fn drawHeronStage(
+    win: vaxis.Window,
+    app: *const AppState,
+    state: timer.State,
+    rect: view.Rect,
+) void {
+    const f = heron.frame(
+        heron.Scene.fromTimerState(state),
+        app.anim_tick,
+        app.loaded.motion_enabled,
+    );
+    for (0..heron.rows) |r| {
+        for (0..heron.cols) |c| {
+            const cell = f.cells[r][c];
+            if (cell.kind == .empty) continue;
+            win.writeCell(rect.x + @as(u16, @intCast(c)), rect.y + @as(u16, @intCast(r)), .{
+                .char = .{ .grapheme = cell.glyph, .width = 1 },
+                .style = app.palette.heronCellStyle(cell.kind, f.asleep),
+            });
+        }
+    }
+    for (f.overlays()) |ov| {
+        win.writeCell(rect.x + ov.x, rect.y + ov.y, .{
+            .char = .{ .grapheme = ov.text, .width = 1 },
+            .style = app.palette.heronOverlayStyle(ov.kind),
+        });
+    }
 }
 
 fn drawParticles(win: vaxis.Window, app: *const AppState, card: *const view.CardLayout) void {
@@ -1940,16 +2039,9 @@ fn drawFooterAt(
         if (y >= win.height) break;
 
         var x: u16 = origin_x;
-        for (row.left(), 0..) |h, i| {
+        for (row.items(), 0..) |h, i| {
             if (i > 0) x += view.hint_gap;
             x = drawHint(win, y, x, h);
-        }
-
-        if (row.right) |h| {
-            const rw: u16 = @intCast(h.width());
-            if (rw <= avail) {
-                _ = drawHint(win, y, origin_x + avail - rw, h);
-            }
         }
     }
 }
@@ -1965,8 +2057,10 @@ fn drawRoundedBox(
     win: vaxis.Window,
     rect: view.Rect,
     title: []const u8,
+    title_suffix: []const u8,
     border_style: vaxis.Style,
     title_style: vaxis.Style,
+    suffix_style: vaxis.Style,
 ) void {
     if (rect.w < 2 or rect.h < 2) return;
     const box = win.child(.{
@@ -1980,14 +2074,21 @@ fn drawRoundedBox(
     var col: u16 = 1;
     const title_w: u16 = @intCast(box.gwidth(title));
     if (title_w > 0 and title_w + 5 <= rect.w) {
+        const suffix_w: u16 = @intCast(box.gwidth(title_suffix));
+        const show_suffix = view.cardTitleSuffixFits(rect.w, title_w, suffix_w);
         box.writeCell(1, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = border_style });
         box.writeCell(2, 0, .{ .char = .{ .grapheme = " ", .width = 1 }, .style = border_style });
         printAt(box, 0, 3, title, title_style);
-        box.writeCell(3 + title_w, 0, .{
+        var after_title: u16 = 3 + title_w;
+        if (show_suffix) {
+            printAt(box, 0, after_title, title_suffix, suffix_style);
+            after_title += suffix_w;
+        }
+        box.writeCell(after_title, 0, .{
             .char = .{ .grapheme = " ", .width = 1 },
             .style = border_style,
         });
-        col = 4 + title_w;
+        col = after_title + 1;
     }
     while (col + 1 < rect.w) : (col += 1) {
         box.writeCell(col, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = border_style });
@@ -2367,22 +2468,7 @@ fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
     );
 }
 
-fn drawFullLists(
-    win: vaxis.Window,
-    app: *AppState,
-    model: *const view.Model,
-    ox: u16,
-    w: u16,
-    start_row: u16,
-    end_row: u16,
-) u16 {
-    if (end_row <= start_row or w <= 6) return start_row;
-    const avail: usize = end_row - start_row;
-    const heading_col = ox + 2;
-    const item_col = ox + 4;
-    const right_pad = win.width -| (ox + w - 2);
-    const text_width = (ox + w - 2) -| item_col;
-
+fn splitFullLists(app: *const AppState, model: *const view.Model, avail: usize) view.ListSplit {
     const todo_rows = if (model.todo.len > 0)
         1 + model.todo.len + @intFromBool(app.todo_truncated)
     else
@@ -2391,8 +2477,26 @@ fn drawFullLists(
         1 + model.done_today.len + @intFromBool(app.done_today_truncated)
     else
         0;
+    return view.splitListRows(avail, todo_rows, done_rows, 2);
+}
 
-    const split = view.splitListRows(avail, todo_rows, done_rows, 2);
+fn drawFullLists(
+    win: vaxis.Window,
+    app: *AppState,
+    model: *const view.Model,
+    ox: u16,
+    list_right: u16,
+    start_row: u16,
+    end_row: u16,
+) u16 {
+    const heading_col = ox + 2;
+    const item_col = ox + 4;
+    if (end_row <= start_row or list_right <= item_col) return start_row;
+    const avail: usize = end_row - start_row;
+    const right_pad = win.width -| list_right;
+    const text_width = list_right -| item_col;
+
+    const split = splitFullLists(app, model, avail);
     const todo_cap = split.todo;
     const done_cap = split.done;
 
@@ -2443,7 +2547,7 @@ fn drawFullLists(
                 "Showing the oldest {d}",
                 .{view.max_todo_items},
             );
-            printAt(win, row_y, item_col, notice, .{ .dim = true });
+            printClipped(win, row_y, item_col, text_width, notice, .{ .dim = true });
             row_y += 1;
         }
         drawn_end = row_y;
@@ -2484,7 +2588,7 @@ fn drawFullLists(
                 "Showing the latest {d}",
                 .{view.max_done_today_items},
             );
-            printAt(win, row_y, item_col, notice, .{ .dim = true });
+            printClipped(win, row_y, item_col, text_width, notice, .{ .dim = true });
             row_y += 1;
         }
         drawn_end = row_y;

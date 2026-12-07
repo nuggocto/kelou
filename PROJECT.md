@@ -31,26 +31,27 @@ AUR, and the Nix flake.
 ```text
  kelou                                                                Sun 6 Dec
 
-╭─ Focus ──────────────────────────────────────────────────────────────────────╮
+╭─ Focus · until 14:42 ────────────────────────────────────────────────────────╮
 │                                                                              │
 │      ╻ ┏━┓   ╻ ╻ ╺━┓                                                         │
 │      ┃ ┣━┫ • ┗━┫ ┏━┛      Fix keyboard navigation                            │
 │      ╹ ┗━┛ •   ╹ ┗━╸      Next: check Tab on an empty list.                  │
 │                                                                              │
 │                                                                              │
-│  ━━━━━━━━━━━━━━━━━─────────────────────────────────────────────────  of 25m  │
+│    ● ● ● ● ●   ● ○ · · ·   · · · · ·   · · · · ·   · · · · ·                 │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-
-  Todo  2
-  ▌ Write the import example
-    Reply to the packaging issue
-
-  Done today  1
-    ✓ Reproduce the empty-list bug
+                                                           ▄▄█▙▄▄▄
+  Todo  2                                                    ▜▌
+  ▌ Write the import example                                ▗▛
+    Reply to the packaging issue                          ▄▄▟█
+                                                       ▗▟█████▘
+  Done today  1                                        ▀▀▝▗▀▗         ▀▀▀▀▀▀▀▀
+    ✓ Reproduce the empty-list bug                        ▐ ▐         ▀██████▀
+                                                          ▟ ▟           ▄██▄
 
                              "One thing at a time."
 
- Space/p pause   s stop   m motion   t settings                          q quit
+ Space/p pause   s stop   m motion   t settings   q quit
  j/k move   Enter pick   a add   e edit   d done   x del   n notes   h history
 ```
 
@@ -166,7 +167,7 @@ keys):
 | `x` | Delete the selected task |
 | `n` | View and edit notes for the selected task |
 | `t` | Open Settings: Focus (min), Break (min) and Seasons (Northern or Southern) |
-| `m` | Turn seasonal motion on or off (remembered) |
+| `m` | Turn motion on or off: seasonal particles, heron animation, and drop pulse (remembered) |
 | `h` | Open History |
 | `q`, `Ctrl-C` | Quit |
 
@@ -194,16 +195,24 @@ In the full layout, content is capped at 84 columns and centred horizontally:
   (for example `Sun 6 Dec`).
 - **Timer card.** A rounded box (`╭╮╰╯─│`) whose border and top-left title take
   the state colour: `Focus`, `Break`, `Paused`, `Time's up`, or `Ready` (dim)
-  when idle. Interior height is 7 rows, or 9 rows when the terminal has 28 or
-  more rows.
+  when idle. While running, the title appends ` · until HH:MM` (24-hour local
+  time) in the state colour without bold (`Focus · until 14:42`,
+  `Break · until 14:47`), omitted when paused, expired, idle, or when the border
+  cannot fit it. Interior height is 7 rows, or 9 rows when the terminal has 28
+  or more rows.
   - While an interval is running or paused, the countdown renders in three-row
     digits built from heavy box-drawing characters in the state colour. The
     digits draw the exact string the shared countdown formatter produces,
     including the `H:MM:SS` form for an hour or more (up to `3:00:00`), so the
     card and the bar always agree. Beside the digits sit the Current title in
     bold and the latest note dim below it.
-  - The last interior row holds the progress bar (same elapsed/remaining fill
-    rule) with a dim `of <N>m` label on the right (for example `of 25m`).
+  - The last interior row holds a **drop progress bar** aligned with the digits
+    and `Ready` hint: one drop per minute (or the smallest step in 2, 3, 5, 10,
+    15, or 30 minutes whose drops fit the row), grouped in fives. Spent drops
+    draw `●` in the state colour, the current drop draws `○` in the state colour
+    (pulsing `●`/`○` every 500 ms while running, motion is on, and the terminal
+    is focused; still `○` while paused), upcoming drops draw dim `·`, and
+    expired intervals draw every drop full `●` without pulsing.
   - `Ready` shows the Current title, the latest note, and a dim hint on the
     bottom interior row using the saved durations (`Space starts a 25 min focus
     · b a 5 min break`), with no digits.
@@ -222,8 +231,8 @@ In the full layout, content is capped at 84 columns and centred horizontally:
 - **Key hints footer.** Shows every key that applies in two groups, wrapping at
   hint boundaries instead of dropping hints. Each key is bold and its label is
   dim, separated by three spaces.
-  - Group A starts on row 1 with the state keys, then `m motion` and
-    `t settings`, with `q quit` right-aligned on row 1:
+  - Group A starts on row 1 with the state keys, then `m motion`, `t settings`,
+    and `q quit` inline at the end:
     - Running focus: `Space/p pause`, `s stop`.
     - Paused focus: `Space/p resume`, `s stop`.
     - Running break: `Space focus`, `p pause`, `s stop`.
@@ -232,18 +241,18 @@ In the full layout, content is capped at 84 columns and centred horizontally:
     - Idle: `Space focus`, `b break`.
   - Group B starts on a new row: `j/k move`, `Enter pick`, `a add`, `e edit`,
     `d done`, `x del`, `n notes`, `h history`.
-  - At 80 columns the main footer fits in two rows. On narrower terminals the
-    footer wraps onto more rows and the lists yield vertical space, keeping Todo
-    ahead of Done today. The message row stays directly above the footer.
-  - Notes (`a add`, `e edit`, `x del`, `j/k move`) and History (`Enter reopen`,
-    `j/k move`) use the same wrapper with `Esc/q back` right-aligned on the
-    first row.
+  - At 80 columns the main footer fits in two rows in every timer state. On
+    narrower terminals the footer wraps onto more rows and the lists yield
+    vertical space, keeping Todo ahead of Done today. The message row stays
+    directly above the footer.
+  - Notes (`a add`, `e edit`, `x del`, `j/k move`, `Esc/q back`) and History
+    (`Enter reopen`, `j/k move`, `Esc/q back`) use the same inline wrapper.
   - While a form or delete confirmation is open, the footer replaces the
-    underlying view's hints with that mode's keys (`Enter save`, `Esc cancel`
-    for New task / Edit title; `Tab/↑↓ next`, `←/→/Space switch`, `Enter save`,
-    `Esc cancel` for Settings; `y delete`, `any other key cancel` for delete
-    confirmations) and right-aligned `Ctrl-C quit`, using the same wrapper with
-    no inline hint row under the form.
+    underlying view's hints with that mode's keys (`Enter save`, `Esc cancel`,
+    `Ctrl-C quit` for New task / Edit title; `Tab/↑↓ next`, `←/→/Space switch`,
+    `Enter save`, `Esc cancel`, `Ctrl-C quit` for Settings; `y delete`,
+    `any other key cancel`, `Ctrl-C quit` for delete confirmations), using the
+    same inline wrapper with no hint row under the form.
 - **Notes view.** Opens with a breadcrumb header `kelou › <task title> › Notes`
   and the note count on the right. Each note shows a dim timestamp on the right
   formatted from `updated_at_ms`: `today 14:02`, `yesterday 09:10`,
@@ -261,9 +270,9 @@ summer, and Sep–Nov to autumn. Southern shifts by six months: Dec–Feb summer
 Mar–May autumn, Jun–Aug winter, and Sep–Nov spring. The TUI checks the season
 again at local midnight alongside the quote and Done today.
 
-Particles move only inside the timer card interior, above the progress bar row,
+Particles move only inside the timer card interior, above the drop bar row,
 and only in empty cells. They never draw over the digits, task title, note, or
-bar. There are at most 48 particles, scaled to about 5.5% of the interior
+drops. There are at most 48 particles, scaled to about 5.5% of the interior
 cells. Every particle draws dim, except summer fireflies at their brightest.
 
 | Season | Characters | Colours | Motion |
@@ -284,6 +293,32 @@ tests can replay any sequence. See
 `docs/decisions/0005-seasonal-motion-on-the-tui-tick.md`. Under `NO_COLOR`,
 particles keep their characters and drop their colours.
 
+### The heron
+
+Below the timer card in the full layout sits a 23×8 quadrant-block stage showing
+the heron beside its water bowl, baked at compile time from 46×16 sprites. Five
+scenes track the timer state:
+
+| State | Motion on | Motion off |
+| --- | --- | --- |
+| Focus running | Stands beside the bowl; a drop hangs from its beak and splashes into the water | Static standing pose |
+| Break running | Rests on one leg, lifting its foot as the bowl ripples | Static one-leg pose |
+| Paused | Tucked asleep on one leg with rising `z z Z` | Static tucked pose with one `z` |
+| Idle (`Ready`) | Settled asleep beside the bowl with rising `z z Z` | Static resting pose with one `z` |
+| Expired (`Time's up` / `Break over`) | Head up, alert, with a blinking `!` | Static alert pose with `!` |
+
+The heron advances on the existing 250 ms TUI tick while motion is on (`m`) and
+the terminal is focused, and resets to frame 0 when the scene changes.
+
+The stage occupies 8 rows ending 2 rows above the quote row, and draws only when
+the quote is drawn and the stage clears the card's bottom border. When neither
+list draws, the stage sits centred horizontally; when Todo or Done today draws,
+it sits right-aligned with a 2-column margin inside the content area, narrowing
+list text to end at least 2 columns before the stage (truncating with `…`) and
+hiding the stage if lists would have fewer than 24 columns of text. The stage
+hides in the compact layout, Notes, History, and while any form or delete
+confirmation is open.
+
 ### Colours
 
 The TUI uses only the terminal's 16 ANSI palette indices (never RGB), so it
@@ -293,7 +328,8 @@ dim, and italic.
 
 | Element | Style |
 | --- | --- |
-| Card border, title, big digits, and compact state | Focus running: red (1). Break running: green (2). Paused (either phase): yellow (3). Time's up / Break over: magenta (5). Ready / Idle: dim. Card title and compact state are bold (except Ready / Idle). |
+| Card border, title, big digits, and compact state | Focus running: red (1). Break running: green (2). Paused (either phase): yellow (3). Time's up / Break over: magenta (5). Ready / Idle: dim. Card title and compact state are bold (except Ready / Idle); running ` · until HH:MM` uses the state colour without bold. |
+| Drop progress bar (full layout) | Spent `●` and current `○` (pulsing `●`/`○` while running with motion on and focus): state colour. Upcoming `·`: dim. |
 | Selection cursor `▌` and selected row (Current title, Todo, Notes, History) | Blue (4), bold |
 | Section headings (`Todo`, `Done today`) | Bold heading, dim count |
 | Header (`kelou`, local date, Notes/History breadcrumbs) | Dim |
@@ -302,13 +338,12 @@ dim, and italic.
 | Done items (`✓` and title) | Green (2), dim |
 | Daily quote | Dim italic (no colour) |
 | Seasonal particles | As in the Seasons table; dim except summer fireflies at their brightest |
+| Heron stage | Body: default foreground (dim while asleep). Bill and legs: yellow (3). Bowl: yellow (3), dim. Water, drops, and splashes: cyan (6). `z`/`Z`: dim. `!`: magenta (5), bold. |
 
-In the full layout, a one-row progress bar sits on the bottom interior row of
-the card whenever the timer is running, paused, or expired (filled across its
-width when expired). In the compact layout, it sits directly under Current
-while an interval is running or paused. Elapsed cells draw `━` in the state
-colour (default foreground under `NO_COLOR`); remaining cells draw dim `─`.
-Fill uses the same remaining time as the countdown clock.
+In the compact layout, a one-row progress bar sits directly under Current while
+an interval is running or paused: elapsed cells draw `━` in the state colour
+(default foreground under `NO_COLOR`), and remaining cells draw dim `─`, using
+the same remaining time as the countdown clock.
 
 ### Storage
 

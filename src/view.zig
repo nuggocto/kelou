@@ -28,22 +28,21 @@ fn hintTextWidth(s: []const u8) usize {
 }
 
 pub const HintRow = struct {
-    left_buf: [max_hints_per_row]Hint = undefined,
-    left_len: usize = 0,
-    right: ?Hint = null,
+    items_buf: [max_hints_per_row]Hint = undefined,
+    len: usize = 0,
 
-    pub fn left(self: *const HintRow) []const Hint {
-        return self.left_buf[0..self.left_len];
+    pub fn items(self: *const HintRow) []const Hint {
+        return self.items_buf[0..self.len];
     }
 
-    pub fn leftWidth(self: *const HintRow) usize {
-        return hintsWidth(self.left());
+    pub fn width(self: *const HintRow) usize {
+        return hintsWidth(self.items());
     }
 
-    fn appendLeft(self: *HintRow, item: Hint) void {
-        std.debug.assert(self.left_len < max_hints_per_row);
-        self.left_buf[self.left_len] = item;
-        self.left_len += 1;
+    fn append(self: *HintRow, item: Hint) void {
+        std.debug.assert(self.len < max_hints_per_row);
+        self.items_buf[self.len] = item;
+        self.len += 1;
     }
 };
 
@@ -81,31 +80,18 @@ fn wrapSliceIntoRows(
     out: *WrappedHints,
     items: []const Hint,
     max_width: usize,
-    first_row: ?*HintRow,
-    first_row_budget: usize,
 ) void {
     if (items.len == 0) return;
 
     var idx: usize = 0;
-    if (first_row) |row| {
-        var used: usize = row.leftWidth();
-        while (idx < items.len) : (idx += 1) {
-            const item = items[idx];
-            const add = if (row.left_len == 0) item.width() else hint_gap + item.width();
-            if (used + add > first_row_budget) break;
-            row.appendLeft(item);
-            used += add;
-        }
-    }
-
     while (idx < items.len) {
         const row = out.pushRow();
         var used: usize = 0;
         while (idx < items.len) : (idx += 1) {
             const item = items[idx];
-            const add = if (row.left_len == 0) item.width() else hint_gap + item.width();
-            if (row.left_len > 0 and used + add > max_width) break;
-            row.appendLeft(item);
+            const add = if (row.len == 0) item.width() else hint_gap + item.width();
+            if (row.len > 0 and used + add > max_width) break;
+            row.append(item);
             used += add;
         }
     }
@@ -114,30 +100,18 @@ fn wrapSliceIntoRows(
 fn wrapHintGroups(
     group_a: []const Hint,
     group_b: []const Hint,
-    right_pinned: Hint,
     max_width: usize,
 ) WrappedHints {
     var out: WrappedHints = .{};
-
-    const right_w = right_pinned.width();
-    if (right_w <= max_width) {
-        const row0 = out.pushRow();
-        row0.right = right_pinned;
-        const row0_budget = max_width -| (right_w + hint_gap);
-        wrapSliceIntoRows(&out, group_a, max_width, row0, row0_budget);
-    } else {
-        wrapSliceIntoRows(&out, group_a, max_width, null, 0);
-        wrapSliceIntoRows(&out, &.{right_pinned}, max_width, null, 0);
-    }
-
-    wrapSliceIntoRows(&out, group_b, max_width, null, 0);
+    wrapSliceIntoRows(&out, group_a, max_width);
+    wrapSliceIntoRows(&out, group_b, max_width);
     return out;
 }
 
 /// Lays out main-view key hints into fixed-capacity rows without dropping any
-/// hint: Group A (state keys, `m motion`, `t settings`) with right-aligned
-/// `q quit` on row 0, and Group B (`j/k` through `h history`) starting on a
-/// new row, wrapping at hint boundaries when narrow.
+/// hint: Group A (state keys, `m motion`, `t settings`, `q quit`) on row 0,
+/// and Group B (`j/k` through `h history`) starting on a new row, wrapping at
+/// hint boundaries when narrow.
 pub fn fitMainHints(state: timer.State, max_width: usize) WrappedHints {
     var group_a_buf: [max_hints_per_row]Hint = undefined;
     var a_len: usize = 0;
@@ -191,6 +165,8 @@ pub fn fitMainHints(state: timer.State, max_width: usize) WrappedHints {
     a_len += 1;
     group_a_buf[a_len] = .{ .key = "t", .label = "settings" };
     a_len += 1;
+    group_a_buf[a_len] = .{ .key = "q", .label = "quit" };
+    a_len += 1;
 
     const group_b = [_]Hint{
         .{ .key = "j/k", .label = "move" },
@@ -203,59 +179,61 @@ pub fn fitMainHints(state: timer.State, max_width: usize) WrappedHints {
         .{ .key = "h", .label = "history" },
     };
 
-    return wrapHintGroups(group_a_buf[0..a_len], &group_b, .{ .key = "q", .label = "quit" }, max_width);
+    return wrapHintGroups(group_a_buf[0..a_len], &group_b, max_width);
 }
 
-/// Lays out Notes-view key hints without dropping any hint, keeping
-/// `Esc/q back` right-aligned on the first row.
+/// Lays out Notes-view key hints inline without dropping any hint.
 pub fn fitNotesHints(max_width: usize) WrappedHints {
-    const left = [_]Hint{
+    const items = [_]Hint{
         .{ .key = "a", .label = "add" },
         .{ .key = "e", .label = "edit" },
         .{ .key = "x", .label = "del" },
         .{ .key = "j/k", .label = "move" },
+        .{ .key = "Esc/q", .label = "back" },
     };
-    return wrapHintGroups(&left, &.{}, .{ .key = "Esc/q", .label = "back" }, max_width);
+    return wrapHintGroups(&items, &.{}, max_width);
 }
 
-/// Lays out History-view key hints without dropping any hint, keeping
-/// `Esc/q back` right-aligned on the first row.
+/// Lays out History-view key hints inline without dropping any hint.
 pub fn fitHistoryHints(max_width: usize) WrappedHints {
-    const left = [_]Hint{
+    const items = [_]Hint{
         .{ .key = "Enter", .label = "reopen" },
         .{ .key = "j/k", .label = "move" },
+        .{ .key = "Esc/q", .label = "back" },
     };
-    return wrapHintGroups(&left, &.{}, .{ .key = "Esc/q", .label = "back" }, max_width);
+    return wrapHintGroups(&items, &.{}, max_width);
 }
 
-/// Lays out New task / Edit title key hints with `Ctrl-C quit` right-aligned.
+/// Lays out New task / Edit title key hints inline.
 pub fn fitTitleInputHints(max_width: usize) WrappedHints {
-    const left = [_]Hint{
+    const items = [_]Hint{
         .{ .key = "Enter", .label = "save" },
         .{ .key = "Esc", .label = "cancel" },
+        .{ .key = "Ctrl-C", .label = "quit" },
     };
-    return wrapHintGroups(&left, &.{}, .{ .key = "Ctrl-C", .label = "quit" }, max_width);
+    return wrapHintGroups(&items, &.{}, max_width);
 }
 
-/// Lays out Settings key hints with `Ctrl-C quit` right-aligned on the first row.
+/// Lays out Settings key hints inline.
 pub fn fitSettingsHints(max_width: usize) WrappedHints {
-    const left = [_]Hint{
+    const items = [_]Hint{
         .{ .key = "Tab/↑↓", .label = "next" },
         .{ .key = "←/→/Space", .label = "switch" },
         .{ .key = "Enter", .label = "save" },
         .{ .key = "Esc", .label = "cancel" },
+        .{ .key = "Ctrl-C", .label = "quit" },
     };
-    return wrapHintGroups(&left, &.{}, .{ .key = "Ctrl-C", .label = "quit" }, max_width);
+    return wrapHintGroups(&items, &.{}, max_width);
 }
 
-/// Lays out delete-confirmation key hints (`y` deletes; any other key cancels)
-/// with `Ctrl-C quit` right-aligned on the first row.
+/// Lays out delete-confirmation key hints inline (`y` deletes; any other key cancels).
 pub fn fitConfirmDeleteHints(max_width: usize) WrappedHints {
-    const left = [_]Hint{
+    const items = [_]Hint{
         .{ .key = "y", .label = "delete" },
         .{ .key = "any other key", .label = "cancel" },
+        .{ .key = "Ctrl-C", .label = "quit" },
     };
-    return wrapHintGroups(&left, &.{}, .{ .key = "Ctrl-C", .label = "quit" }, max_width);
+    return wrapHintGroups(&items, &.{}, max_width);
 }
 
 pub const max_todo_items: usize = 200;
@@ -397,7 +375,6 @@ pub const CardLayout = struct {
     bottom_y: u16,
     bar_x: u16,
     bar_w: u16,
-    label_x: u16,
     occupied_buf: [max_card_occupied_rects]Rect = undefined,
     occupied_len: usize = 0,
 
@@ -436,7 +413,6 @@ pub const CardInputs = struct {
     digits_cols: u16,
     title_cols: u16,
     sub_cols: u16,
-    label_cols: u16,
     current_selected: bool,
 };
 
@@ -470,9 +446,9 @@ pub fn computeCardLayout(in: CardInputs) CardLayout {
     else
         null;
 
-    const bar_x = ox + 3;
-    const label_x = right_edge -| in.label_cols;
-    const bar_w = label_x -| (bar_x + 2);
+    // Drops start at the same column as the Ready hint (`dx`).
+    const bar_x = dx;
+    const bar_w = right_edge -| bar_x;
 
     var layout: CardLayout = .{
         .outer = outer,
@@ -489,7 +465,6 @@ pub fn computeCardLayout(in: CardInputs) CardLayout {
         .bottom_y = bottom_y,
         .bar_x = bar_x,
         .bar_w = bar_w,
-        .label_x = label_x,
     };
 
     if (has_digits) {
@@ -513,10 +488,117 @@ pub fn computeCardLayout(in: CardInputs) CardLayout {
         layout.addOccupied(.{ .x = text_x -| 1, .y = layout.sub_y, .w = sub_vis + 2, .h = 1 });
     }
 
-    // Reserve the entire bottom interior row (progress bar + label, or Ready hint).
+    // Reserve the entire bottom interior row (drops bar or Ready hint).
     layout.addOccupied(.{ .x = interior.x, .y = bottom_y, .w = interior.w, .h = 1 });
 
     return layout;
+}
+
+pub const stage_width: u16 = 23;
+pub const stage_height: u16 = 8;
+pub const min_stage_list_cols: u16 = 24;
+
+pub const StageInputs = struct {
+    content_x: u16,
+    content_w: u16,
+    /// First row below the timer card's bottom border (`card.outer.y + card.outer.h`).
+    card_bottom_y: u16,
+    quote_row: u16,
+    quote_drawn: bool,
+    has_lists: bool,
+};
+
+/// Computes the 23x8 heron stage rectangle in the full main layout, or `null`
+/// when the stage would overlap the card, leave fewer than 24 columns for list
+/// text, or appear without a quote row below it.
+pub fn computeStageRect(in: StageInputs) ?Rect {
+    if (!in.quote_drawn) return null;
+    if (in.quote_row < stage_height + 1) return null;
+    const top_y = in.quote_row - 1 - stage_height;
+    if (top_y < in.card_bottom_y) return null;
+    if (in.content_w < stage_width) return null;
+
+    if (!in.has_lists) {
+        return .{
+            .x = in.content_x + (in.content_w - stage_width) / 2,
+            .y = top_y,
+            .w = stage_width,
+            .h = stage_height,
+        };
+    }
+
+    // List text starts at `content_x + 4`, ends at least 2 cols before the
+    // stage, and the stage sits 2 cols inside the right content edge.
+    const min_total_w: u16 = 4 + min_stage_list_cols + 2 + stage_width + 2;
+    if (in.content_w < min_total_w) return null;
+    return .{
+        .x = in.content_x + in.content_w - 2 - stage_width,
+        .y = top_y,
+        .w = stage_width,
+        .h = stage_height,
+    };
+}
+
+pub const max_until_suffix_bytes: usize = " · until 23:59".len;
+
+/// Formats ` · until HH:MM` for a running interval's deadline in `lt`.
+pub fn formatUntilSuffix(
+    buf: *[max_until_suffix_bytes]u8,
+    deadline_ms: i64,
+    lt: localtime.LocalTime,
+) []const u8 {
+    const tod = lt.timeOfDay(deadline_ms);
+    return writeFixed(buf, " · until {d:0>2}:{d:0>2}", .{ tod.hour, tod.minute });
+}
+
+/// Reports whether a card top border of width `box_w` fits `title_cols` plus
+/// `suffix_cols` alongside the `╭─ `, ` `, and `╮` framing.
+pub fn cardTitleSuffixFits(box_w: u16, title_cols: u16, suffix_cols: u16) bool {
+    return suffix_cols > 0 and @as(usize, title_cols) + suffix_cols + 5 <= box_w;
+}
+
+pub const drop_steps = [_]u16{ 1, 2, 3, 5, 10, 15, 30 };
+
+/// Display width of `count` drops grouped in fives (`2n - 1 + 2*floor((n-1)/5)`).
+pub fn dropsWidth(count: u16) u16 {
+    if (count == 0) return 0;
+    return 2 * count - 1 + 2 * ((count - 1) / 5);
+}
+
+pub const DropsLayout = struct {
+    count: u16,
+    minutes_per_drop: u16,
+
+    pub fn width(self: DropsLayout) u16 {
+        return dropsWidth(self.count);
+    }
+
+    /// Column offset of drop `index` (`2*i + 2*floor(i/5)`).
+    pub fn offset(index: u16) u16 {
+        return 2 * index + 2 * (index / 5);
+    }
+
+    /// Number of spent drops (`floor(elapsed / minutes_per_drop)`), capped at `count`.
+    pub fn spentCount(self: DropsLayout, elapsed_ms: i64, interval_ms: i64) u16 {
+        if (self.count == 0 or interval_ms <= 0 or elapsed_ms <= 0) return 0;
+        if (elapsed_ms >= interval_ms) return self.count;
+        const drop_ms: i64 = @as(i64, self.minutes_per_drop) * timer.ms_per_minute;
+        const spent: i64 = @divFloor(elapsed_ms, drop_ms);
+        return @intCast(@min(spent, self.count));
+    }
+};
+
+/// Picks the smallest step from `{1, 2, 3, 5, 10, 15, 30}` minutes per drop
+/// whose `ceil(interval_minutes / step)` drops fit inside `max_width`.
+pub fn computeDropsLayout(interval_minutes: u16, max_width: u16) ?DropsLayout {
+    if (interval_minutes == 0 or max_width == 0) return null;
+    for (drop_steps) |step| {
+        const count: u16 = (interval_minutes + step - 1) / step;
+        if (dropsWidth(count) <= max_width) {
+            return .{ .count = count, .minutes_per_drop = step };
+        }
+    }
+    return null;
 }
 
 const weekday_names = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
@@ -845,6 +927,7 @@ pub const Model = struct {
     focus_minutes: u16,
     rest_minutes: u16,
     interval_minutes: u16 = 0,
+    deadline_ms: ?i64 = null,
     countdown_buf: [timer.max_formatted_len]u8 = undefined,
     countdown_len: usize = 0,
     status_buf: [32]u8 = undefined,
@@ -873,10 +956,6 @@ pub fn formatReadyHint(buf: *[64]u8, focus_min: u16, rest_min: u16) []const u8 {
         "Space starts a {d} min focus · b a {d} min break",
         .{ focus_min, rest_min },
     );
-}
-
-pub fn formatIntervalLabel(buf: *[16]u8, minutes: u16) []const u8 {
-    return writeFixed(buf, "of {d}m", .{minutes});
 }
 
 /// Computes how many of `width` cells are filled for `elapsed_ms` out of
@@ -959,6 +1038,11 @@ pub fn build(
         .paused => |p| @intCast(@divExact(p.interval_ms, timer.ms_per_minute)),
     };
 
+    const deadline_ms: ?i64 = switch (state) {
+        .focus_running, .rest_running => snapshot.timer.running.deadline_ms,
+        .idle, .focus_paused, .rest_paused, .focus_expired, .rest_expired => null,
+    };
+
     var model: Model = .{
         .state = state,
         .progress = progress,
@@ -971,6 +1055,7 @@ pub fn build(
         .focus_minutes = focus_min,
         .rest_minutes = rest_min,
         .interval_minutes = interval_min,
+        .deadline_ms = deadline_ms,
         .message = message orelse "",
     };
 
@@ -1428,14 +1513,6 @@ test "progressFill computes 0%, 50%, 100%, narrow rounding, and width 0" {
     }
 }
 
-fn hintRowWidth(row: *const HintRow) usize {
-    const lw = row.leftWidth();
-    const rw = if (row.right) |h| h.width() else 0;
-    if (lw == 0) return rw;
-    if (rw == 0) return lw;
-    return lw + hint_gap + rw;
-}
-
 test "fitMainHints keeps every applicable hint in group order without overflowing" {
     const StateExpect = struct { state: timer.State, state_hints: []const Hint };
     const states = [_]StateExpect{
@@ -1497,6 +1574,7 @@ test "fitMainHints keeps every applicable hint in group order without overflowin
     const group_a_tail = [_]Hint{
         .{ .key = "m", .label = "motion" },
         .{ .key = "t", .label = "settings" },
+        .{ .key = "q", .label = "quit" },
     };
     const group_b = [_]Hint{
         .{ .key = "j/k", .label = "move" },
@@ -1508,120 +1586,118 @@ test "fitMainHints keeps every applicable hint in group order without overflowin
         .{ .key = "n", .label = "notes" },
         .{ .key = "h", .label = "history" },
     };
-    const want_right: ?Hint = .{ .key = "q", .label = "quit" };
 
     for (states) |entry| {
-        var want_left: [16]Hint = undefined;
+        var want: [16]Hint = undefined;
         var wn: usize = 0;
         for (entry.state_hints) |h| {
-            want_left[wn] = h;
+            want[wn] = h;
             wn += 1;
         }
         for (group_a_tail) |h| {
-            want_left[wn] = h;
+            want[wn] = h;
             wn += 1;
         }
         const group_a_len = wn;
         for (group_b) |h| {
-            want_left[wn] = h;
+            want[wn] = h;
             wn += 1;
         }
 
         for ([_]usize{ 78, 58, 48 }) |w| {
             const wrapped = fitMainHints(entry.state, w);
             if (w == 78) try std.testing.expectEqual(@as(usize, 2), wrapped.rows().len);
-            try std.testing.expectEqualDeep(want_right, wrapped.rows()[0].right);
 
-            var got_left: [16]Hint = undefined;
+            var got: [16]Hint = undefined;
             var gn: usize = 0;
             var group_b_starts_new_row = false;
             for (wrapped.rows(), 0..) |row, ri| {
-                try std.testing.expect(hintRowWidth(&row) <= w);
-                if (ri > 0) try std.testing.expectEqual(@as(?Hint, null), row.right);
-                if (gn == group_a_len and ri > 0 and row.left().len > 0) {
+                try std.testing.expect(row.width() <= w);
+                if (gn == group_a_len and ri > 0 and row.items().len > 0) {
                     group_b_starts_new_row = true;
                 }
-                for (row.left()) |h| {
-                    got_left[gn] = h;
+                for (row.items()) |h| {
+                    got[gn] = h;
                     gn += 1;
                 }
             }
             try std.testing.expect(group_b_starts_new_row);
-            try std.testing.expectEqualDeep(want_left[0..wn], got_left[0..gn]);
+            try std.testing.expectEqualDeep(want[0..wn], got[0..gn]);
         }
     }
 }
 
-test "fitNotesHints and fitHistoryHints wrap without dropping and keep Esc/q back" {
-    const want_right: ?Hint = .{ .key = "Esc/q", .label = "back" };
-    const want_notes_left = [_]Hint{
+test "fitNotesHints and fitHistoryHints wrap without dropping and include Esc/q back inline" {
+    const want_notes = [_]Hint{
         .{ .key = "a", .label = "add" },
         .{ .key = "e", .label = "edit" },
         .{ .key = "x", .label = "del" },
         .{ .key = "j/k", .label = "move" },
+        .{ .key = "Esc/q", .label = "back" },
     };
-    const want_history_left = [_]Hint{
+    const want_history = [_]Hint{
         .{ .key = "Enter", .label = "reopen" },
         .{ .key = "j/k", .label = "move" },
+        .{ .key = "Esc/q", .label = "back" },
     };
 
     for ([_]usize{ 78, 58, 48, 30 }) |w| {
         const n = fitNotesHints(w);
-        try std.testing.expectEqualDeep(want_right, n.rows()[0].right);
         var got_n: [8]Hint = undefined;
         var ni: usize = 0;
         for (n.rows()) |row| {
-            try std.testing.expect(hintRowWidth(&row) <= w);
-            for (row.left()) |h| {
+            try std.testing.expect(row.width() <= w);
+            for (row.items()) |h| {
                 got_n[ni] = h;
                 ni += 1;
             }
         }
-        try std.testing.expectEqualDeep(&want_notes_left, got_n[0..ni]);
+        try std.testing.expectEqualDeep(&want_notes, got_n[0..ni]);
 
         const h = fitHistoryHints(w);
-        try std.testing.expectEqualDeep(want_right, h.rows()[0].right);
         var got_h: [8]Hint = undefined;
         var hi: usize = 0;
         for (h.rows()) |row| {
-            try std.testing.expect(hintRowWidth(&row) <= w);
-            for (row.left()) |item| {
+            try std.testing.expect(row.width() <= w);
+            for (row.items()) |item| {
                 got_h[hi] = item;
                 hi += 1;
             }
         }
-        try std.testing.expectEqualDeep(&want_history_left, got_h[0..hi]);
+        try std.testing.expectEqualDeep(&want_history, got_h[0..hi]);
     }
 }
 
-test "form and delete confirmation footers wrap without dropping and right-align Ctrl-C quit" {
-    const want_right: ?Hint = .{ .key = "Ctrl-C", .label = "quit" };
+test "form and delete confirmation footers wrap without dropping and include Ctrl-C quit inline" {
     const Case = struct {
         fit: *const fn (usize) WrappedHints,
-        want_left: []const Hint,
+        want: []const Hint,
     };
     const cases = [_]Case{
         .{
             .fit = fitTitleInputHints,
-            .want_left = &.{
+            .want = &.{
                 .{ .key = "Enter", .label = "save" },
                 .{ .key = "Esc", .label = "cancel" },
+                .{ .key = "Ctrl-C", .label = "quit" },
             },
         },
         .{
             .fit = fitSettingsHints,
-            .want_left = &.{
+            .want = &.{
                 .{ .key = "Tab/↑↓", .label = "next" },
                 .{ .key = "←/→/Space", .label = "switch" },
                 .{ .key = "Enter", .label = "save" },
                 .{ .key = "Esc", .label = "cancel" },
+                .{ .key = "Ctrl-C", .label = "quit" },
             },
         },
         .{
             .fit = fitConfirmDeleteHints,
-            .want_left = &.{
+            .want = &.{
                 .{ .key = "y", .label = "delete" },
                 .{ .key = "any other key", .label = "cancel" },
+                .{ .key = "Ctrl-C", .label = "quit" },
             },
         },
     };
@@ -1629,18 +1705,16 @@ test "form and delete confirmation footers wrap without dropping and right-align
     for (cases) |c| {
         for ([_]usize{ 78, 58, 48 }) |w| {
             const wrapped = c.fit(w);
-            try std.testing.expectEqualDeep(want_right, wrapped.rows()[0].right);
             var got: [8]Hint = undefined;
             var n: usize = 0;
-            for (wrapped.rows(), 0..) |row, ri| {
-                try std.testing.expect(hintRowWidth(&row) <= w);
-                if (ri > 0) try std.testing.expectEqual(@as(?Hint, null), row.right);
-                for (row.left()) |h| {
+            for (wrapped.rows()) |row| {
+                try std.testing.expect(row.width() <= w);
+                for (row.items()) |h| {
                     got[n] = h;
                     n += 1;
                 }
             }
-            try std.testing.expectEqualDeep(c.want_left, got[0..n]);
+            try std.testing.expectEqualDeep(c.want, got[0..n]);
         }
     }
 
@@ -1674,7 +1748,6 @@ test "chooseLayout switches at 60x20 and computeCardLayout keeps occupied cells 
             .digits_cols = 17,
             .title_cols = 23,
             .sub_cols = 33,
-            .label_cols = 6,
             .current_selected = true,
         },
         .{
@@ -1683,7 +1756,6 @@ test "chooseLayout switches at 60x20 and computeCardLayout keeps occupied cells 
             .digits_cols = 23,
             .title_cols = 50,
             .sub_cols = 40,
-            .label_cols = 7,
             .current_selected = false,
         },
         .{
@@ -1692,7 +1764,6 @@ test "chooseLayout switches at 60x20 and computeCardLayout keeps occupied cells 
             .digits_cols = 0,
             .title_cols = 20,
             .sub_cols = 30,
-            .label_cols = 0,
             .current_selected = true,
         },
     };
@@ -1708,6 +1779,8 @@ test "chooseLayout switches at 60x20 and computeCardLayout keeps occupied cells 
             card.interior.x + card.interior.w - 1,
             card.bottom_y,
         ));
+        // Drops start at the same column as the Ready hint (`ox + 5`).
+        try std.testing.expectEqual(contentOriginX(c.term_w) + 5, card.bar_x);
         // Title cell (and cursor if selected) is covered.
         if (card.title_max_w > 0) {
             try std.testing.expect(card.isOccupied(card.title_x, card.title_y));
@@ -1721,6 +1794,130 @@ test "chooseLayout switches at 60x20 and computeCardLayout keeps occupied cells 
             try std.testing.expect(card.isOccupied(dp.x + c.digits_cols - 1, dp.y + 2));
         }
     }
+}
+
+test "computeDropsLayout scales step for long intervals and spentCount matches minute boundaries" {
+    // 25 min fits at 1 min/drop inside the 80-column card bar width (72 cols).
+    const card80 = computeCardLayout(.{
+        .term_w = 80,
+        .term_h = 24,
+        .digits_cols = 17,
+        .title_cols = 10,
+        .sub_cols = 0,
+        .current_selected = false,
+    });
+    const d25 = computeDropsLayout(25, card80.bar_w).?;
+    try std.testing.expectEqual(@as(u16, 1), d25.minutes_per_drop);
+    try std.testing.expectEqual(@as(u16, 25), d25.count);
+    try std.testing.expectEqual(@as(u16, 57), d25.width());
+    try std.testing.expect(d25.width() <= card80.bar_w);
+    // Group gap after every 5 drops: drop 4 at offset 8, drop 5 at offset 12.
+    try std.testing.expectEqual(@as(u16, 8), DropsLayout.offset(4));
+    try std.testing.expectEqual(@as(u16, 12), DropsLayout.offset(5));
+    try std.testing.expectEqual(d25.width() - 1, DropsLayout.offset(d25.count - 1));
+
+    // Spent-drop count at 0 ms, 59 999 ms, 60 000 ms, and full 25m interval.
+    const interval_25m = 25 * timer.ms_per_minute;
+    try std.testing.expectEqual(@as(u16, 0), d25.spentCount(0, interval_25m));
+    try std.testing.expectEqual(@as(u16, 0), d25.spentCount(59_999, interval_25m));
+    try std.testing.expectEqual(@as(u16, 1), d25.spentCount(60_000, interval_25m));
+    try std.testing.expectEqual(@as(u16, 25), d25.spentCount(interval_25m, interval_25m));
+
+    // 180 min falls back to a larger step and fits at the 60-column minimum.
+    const card60 = computeCardLayout(.{
+        .term_w = 60,
+        .term_h = 20,
+        .digits_cols = 23,
+        .title_cols = 10,
+        .sub_cols = 0,
+        .current_selected = false,
+    });
+    const d180 = computeDropsLayout(180, card60.bar_w).?;
+    try std.testing.expect(d180.minutes_per_drop > 1);
+    try std.testing.expect(d180.width() <= card60.bar_w);
+    try std.testing.expectEqual(d180.count, d180.spentCount(timer.max_duration_ms, timer.max_duration_ms));
+}
+
+test "computeStageRect centres without lists, right-aligns with lists, and hides when tight" {
+    // 80x24: card occupies rows 2..10 (card_bottom_y = 11), quote at row 20 -> stage fills rows 11..18.
+    const no_lists = computeStageRect(.{
+        .content_x = 0,
+        .content_w = 80,
+        .card_bottom_y = 11,
+        .quote_row = 20,
+        .quote_drawn = true,
+        .has_lists = false,
+    }).?;
+    try std.testing.expectEqual(Rect{ .x = 28, .y = 11, .w = 23, .h = 8 }, no_lists);
+    try std.testing.expect(no_lists.y >= 11);
+    try std.testing.expect(no_lists.y + no_lists.h < 20);
+
+    // With lists at 80x24: right-aligned with a 2-col margin (x = 55), leaving >= 24 cols for list text.
+    const with_lists = computeStageRect(.{
+        .content_x = 0,
+        .content_w = 80,
+        .card_bottom_y = 11,
+        .quote_row = 20,
+        .quote_drawn = true,
+        .has_lists = true,
+    }).?;
+    try std.testing.expectEqual(Rect{ .x = 55, .y = 11, .w = 23, .h = 8 }, with_lists);
+    try std.testing.expect(with_lists.x - 2 - 4 >= min_stage_list_cols);
+
+    // Hidden when rows are too short (quote_row 19 would put top at 10, overlapping card bottom).
+    try std.testing.expectEqual(@as(?Rect, null), computeStageRect(.{
+        .content_x = 0,
+        .content_w = 80,
+        .card_bottom_y = 11,
+        .quote_row = 19,
+        .quote_drawn = true,
+        .has_lists = false,
+    }));
+
+    // Hidden when quote is not drawn.
+    try std.testing.expectEqual(@as(?Rect, null), computeStageRect(.{
+        .content_x = 0,
+        .content_w = 80,
+        .card_bottom_y = 11,
+        .quote_row = 20,
+        .quote_drawn = false,
+        .has_lists = false,
+    }));
+
+    // Hidden when lists would drop under 24 columns (content_w 54 -> 23 cols; 55 -> 24 cols fits).
+    try std.testing.expectEqual(@as(?Rect, null), computeStageRect(.{
+        .content_x = 0,
+        .content_w = 54,
+        .card_bottom_y = 11,
+        .quote_row = 20,
+        .quote_drawn = true,
+        .has_lists = true,
+    }));
+    try std.testing.expect(computeStageRect(.{
+        .content_x = 0,
+        .content_w = 55,
+        .card_bottom_y = 11,
+        .quote_row = 20,
+        .quote_drawn = true,
+        .has_lists = true,
+    }) != null);
+}
+
+test "formatUntilSuffix respects TZ and cardTitleSuffixFits drops suffix on narrow borders" {
+    // 2026-12-06 13:30 UTC is 14:30 in Europe/Paris (UTC+1).
+    const tz = localtime.TzGuard.set("Europe/Paris");
+    defer tz.restore();
+    const deadline_ms = localtime.daysFromCivil(2026, 12, 6) * localtime.ms_per_day +
+        13 * localtime.ms_per_hour +
+        30 * localtime.ms_per_minute;
+    var buf: [max_until_suffix_bytes]u8 = undefined;
+    const suffix = formatUntilSuffix(&buf, deadline_ms, localtime.LocalTime.system);
+    try std.testing.expectEqualStrings(" · until 14:30", suffix);
+
+    // `Focus` (5 cols) + ` · until 14:30` (14 cols) + 5 framing cols = 24 cols minimum.
+    try std.testing.expect(cardTitleSuffixFits(24, 5, 14));
+    try std.testing.expect(!cardTitleSuffixFits(23, 5, 14));
+    try std.testing.expect(!cardTitleSuffixFits(80, 5, 0));
 }
 
 test "splitListRows prioritizes Todo over Done today and never exceeds avail" {
