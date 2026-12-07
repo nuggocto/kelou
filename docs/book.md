@@ -1,5 +1,23 @@
 # Kelou
 
+## Rules the implementation must preserve
+
+- Only the user finishes a task or starts the next interval. Reaching the
+  deadline changes what the views display; it does not finish the task or start
+  a break.
+- Every form of `kelou status` is read-only and never creates the database, and
+  neither does `kelou toggle`. Before the first TUI launch, status commands
+  report idle so the watcher picks up the first session without a Waybar
+  restart.
+- Both views calculate time remaining from the same saved deadline and format it
+  with the same function (`timer.formatRemaining`). Running intervals count time
+  spent asleep; paused intervals keep their saved time even if every Kelou
+  process exits.
+- A focus interval always has a Current task, and that task stays Current until
+  the interval stops.
+- Every state change is decided inside one `BEGIN IMMEDIATE` transaction, from
+  state read in that transaction.
+
 ## Building
 
 Kelou needs [mise](https://mise.jdx.dev/) (which installs the pinned Zig 0.17.1
@@ -12,31 +30,24 @@ mise run build
 mise run test
 ```
 
-`mise run build` writes `kelou` to `zig-out/bin/kelou`. `mise run test` runs
-the test suite in both `debug` and `safe` optimize modes. Use
+`mise run build` writes `kelou` to `zig-out/bin/kelou`. `mise run test` runs the
+unit and CLI test suites in both `debug` and `safe` optimize modes, including
+`src/tui.zig` (`AppState` driven against a temporary directory and SQLite
+database without a terminal, registered in `src/main.zig`). Use
 `mise run release` to build a stripped `safe` binary (`-Dstrip=false` keeps
 debug info), `mise run install` to install `kelou` into `~/.local/bin`, and
 `mise run fmt` to check formatting. GitHub Actions uses `mlugg/setup-zig`
 (reading the Zig version from `build.zig.zon`) to run formatting, safe tests,
-and the release build on every pull request and push to `shrek`;
-`mise` is for local work only, and `mise.toml` and `build.zig.zon` must name
-the same Zig version.
+and the release build on every pull request and push to `shrek`; `mise` is for
+local work only, and `mise.toml` and `build.zig.zon` must name the same Zig
+version.
 
-Pushing a `v*` tag triggers `.github/workflows/release.yml`, which checks that
-the tag matches `build.zig.zon`, builds a stripped PIE binary on Ubuntu 22.04
-with `-Doptimize=safe -Dcpu=baseline` (for a glibc 2.35 baseline and any x86_64
-CPU), packages `kelou-<version>-x86_64-linux.tar.gz` and its `.sha256`, and
-publishes the GitHub release using that version's `CHANGELOG.md` entry as notes.
-`packaging/aur/kelou-bin/` mirrors the `kelou-bin` AUR repository, which wraps
-that release tarball. `https://kelou.org/install.sh` installs the same tarball
-on any glibc distribution. It lives in the `kelou-site` repository, which
-builds it with the newest version and its SHA-256 pinned, so the site needs a
-rebuild after each release. For reproducible source builds, `flake.nix` pins
-`pkgs.zig_0_17` and builds offline from `nix/deps.nix` (generated with
-`zon2nix`); the build dereferences the `linkFarm` directory with `cp -rL` into
-`$TMPDIR` so Zig's relative paths from `--system` stay valid when running
-`uucode_generate`. See `docs/decisions/0004-release-binary-and-aur-bin.md` for
-the tradeoffs behind shipping a prebuilt binary and `kelou-bin`.
+For reproducible source builds, `flake.nix` pins `pkgs.zig_0_17` and builds
+offline from `nix/deps.nix` (generated with `zon2nix`); the build dereferences
+the `linkFarm` directory with `cp -rL` into `$TMPDIR` so Zig's relative paths
+from `--system` stay valid when running `uucode_generate`. See
+`docs/decisions/0004-release-binary-and-aur-bin.md` for the tradeoffs behind
+shipping a prebuilt binary and `kelou-bin`.
 
 ## Timer core
 
@@ -48,12 +59,10 @@ argument, so tests can drive the real code with an injected clock and replay
 any seeded run.
 
 A running interval stores its UTC target deadline and its own duration rather
-than decrementing a counter on disk every second. Pausing replaces the
-deadline with the remaining milliseconds; resuming sets a new deadline from
-that saved value. Because the deadline is a wall-clock timestamp, time spent
-suspended or powered off still counts, no background daemon is needed, and the
-TUI and Waybar watcher agree on the remaining time by reading the same record
-and running the same formatting function.
+than decrementing a counter on disk every second. Pausing replaces the deadline
+with the remaining milliseconds; resuming sets a new deadline from that saved
+value. Because the deadline is a wall-clock timestamp, time spent suspended or
+powered off still counts and no background daemon is needed.
 
 Local calendar days (`src/localtime.zig`) sit behind an injectable `LocalTime`
 interface. `LocalTime.system` converts UTC epoch milliseconds with libc
@@ -62,6 +71,26 @@ and day rather than dividing Unix seconds by `86400` (which uses UTC). Local
 midnight and the next midnight come from `mktime` with `tm_isdst = -1` on
 today's and tomorrow's `00:00`, rather than adding 24 hours, so 23-hour
 spring-forward and 25-hour fall-back DST days land on the real midnight.
+
+### State transitions
+
+The table covers actions on the Current task. Marking another task done,
+deleting it, or reopening it from History never touches the timer; neither do
+adding a task, editing a title, changing notes, or changing settings.
+
+`start_focus` is refused when there is no Current task. `FocusExpired` and
+`BreakExpired` are never stored: a running timer is expired once `now_ms`
+reaches its deadline, and each action checks that inside its transaction.
+
+| State | `switch_task` | `mark_done` | `toggle` | `start_focus` | `start_break` | `stop` | `delete_task` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `Idle` | Switch Current | Mark done; clear Current | No-op | → `FocusRunning` | → `BreakRunning` | No-op | Delete; clear Current |
+| `FocusRunning` | Refused (stop focus first) | Stop timer; mark done; clear Current | → `FocusPaused` | No-op | Refused (stop focus first) | → `Idle` | Refused (stop focus first) |
+| `FocusPaused` | Refused (stop focus first) | Stop timer; mark done; clear Current | → `FocusRunning` | No-op | Refused (stop focus first) | → `Idle` | Refused (stop focus first) |
+| `FocusExpired` | Stop timer; switch Current | Stop timer; mark done; clear Current | No-op | → `FocusRunning` | → `BreakRunning` | → `Idle` | Stop timer; delete; clear Current |
+| `BreakRunning` | Switch Current (break continues) | Mark done; clear Current (break continues) | → `BreakPaused` | → `FocusRunning` | No-op | → `Idle` | Delete; clear Current (break continues) |
+| `BreakPaused` | Switch Current (break stays paused) | Mark done; clear Current (break stays paused) | → `BreakRunning` | → `FocusRunning` | No-op | → `Idle` | Delete; clear Current (break stays paused) |
+| `BreakExpired` | Stop timer; switch Current | Stop timer; mark done; clear Current | No-op | → `FocusRunning` | → `BreakRunning` | → `Idle` | Stop timer; delete; clear Current |
 
 ## Storage
 
@@ -199,7 +228,9 @@ Waybar module example:
 
 On Omarchy 4.5+, Omarchy Shell runs a command on an interval instead of reading
 a stream, so its bar module polls `kelou status --waybar` every second with
-`kelou open` and `kelou toggle` for clicks.
+`kelou open` and `kelou toggle` for clicks. Both `kelou status --waybar` and
+the watcher build `tooltip` from the Current task title followed by `\n` and
+the latest note, which renders as a line break on both Waybar and Omarchy Shell.
 
 ## TUI
 
@@ -216,8 +247,8 @@ terminal. After entering the alternate screen, it sets the terminal window title
 to `Kelou` via `setTitle` so compositor rules and `kelou open` can find and
 focus an open window.
 
-Keys in the current build (letter shortcuts are case-insensitive; typing into
-an input keeps the case you type):
+Keys (letter shortcuts are case-insensitive; typing into an input keeps the case
+you type):
 
 - `j` / `k` or `Up` / `Down`: move selection across Current and Todo
 - `Enter`: switch Current to the selected Todo task (refused while focus is active)
@@ -368,8 +399,7 @@ keep arriving. Empty edits cancel, and unchanged edits return without writing
 so viewing an older note does not bump its `updated_at_ms`; edits over 4 KiB,
 invalid bytes, or a database replacement while the editor was open keep the
 previous note, leave the temp file intact, and display its path on the message
-line. The Waybar watcher also loads the Current task's latest note and appends
-it after a newline in the JSON `tooltip`.
+line.
 
 Because `libvaxis`'s event loop owns terminal reads, the TUI spawns one helper
 thread that polls an `eventfd` with a 250 ms timeout and posts `.tick` and
@@ -394,3 +424,27 @@ helper thread sets an atomic `quit_requested` flag before posting `.quit`, and
 the main loop checks that flag after every event so a full event queue cannot
 drop shutdown. Normal `defer`s leave the alternate screen and restore terminal
 mode; `vaxis.Panic` handles terminal recovery on panics.
+
+## Releasing
+
+1. Open a release PR that bumps `.version` in `build.zig.zon`, updates the
+   `VERSION=` example in `README.md`, and adds a `CHANGELOG.md` entry.
+2. Merge the PR, then tag `vX.Y.Z` with the annotation `kelou X.Y.Z` and push
+   the tag.
+3. `.github/workflows/release.yml` checks that the tag matches `build.zig.zon`,
+   builds a stripped PIE binary on Ubuntu 22.04 with
+   `-Doptimize=safe -Dcpu=baseline` (for a glibc 2.35 baseline and any x86_64
+   CPU), and publishes `kelou-<version>-x86_64-linux.tar.gz` and its `.sha256`
+   to the GitHub release using that version's `CHANGELOG.md` entry as notes.
+   Verify the checksum and `kelou --version`.
+4. Update `pkgver` and `sha256sums` in `packaging/aur/kelou-bin/`, regenerate
+   `.SRCINFO` (`makepkg --printsrcinfo > .SRCINFO`), push to the AUR, and
+   commit the published `PKGBUILD` and `.SRCINFO` back to this repository so
+   they match what is published.
+5. Check that the Nix flake builds from the tag.
+6. `install.sh` is generated by the `kelou-site` repository
+   (`src/lib/install-script.ts`) with the newest version and its SHA-256
+   pinned. Redeploy `kelou.org` with
+   `cf pages deployments create kelou-site --branch shrek` so the site's
+   changelog, version, and `install.sh` pick up the release, then check that
+   `https://kelou.org/install.sh` pins the new version.
