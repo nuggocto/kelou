@@ -28,7 +28,10 @@ with `-Doptimize=safe -Dcpu=baseline` (for a glibc 2.35 baseline and any x86_64
 CPU), packages `kelou-<version>-x86_64-linux.tar.gz` and its `.sha256`, and
 publishes the GitHub release using that version's `CHANGELOG.md` entry as notes.
 `packaging/aur/kelou-bin/` mirrors the `kelou-bin` AUR repository, which wraps
-that release tarball. For reproducible source builds, `flake.nix` pins
+that release tarball. `https://kelou.org/install.sh` installs the same tarball
+on any glibc distribution. It lives in the `kelou-site` repository, which
+builds it with the newest version and its SHA-256 pinned, so the site needs a
+rebuild after each release. For reproducible source builds, `flake.nix` pins
 `pkgs.zig_0_17` and builds offline from `nix/deps.nix` (generated with
 `zon2nix`); the build dereferences the `linkFarm` directory with `cp -rL` into
 `$TMPDIR` so Zig's relative paths from `--system` stay valid when running

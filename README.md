@@ -5,7 +5,20 @@
 A local Pomodoro timer. Pick a task in the terminal, note where to start, and
 close the window. Waybar shows the task and time left on every workspace.
 
+![Demo: adding tasks and a note, running a focus interval, quitting while kelou status keeps counting, then reopening and taking a break](docs/demo.gif)
+
 ## Install
+
+### Any Linux distribution (x86_64)
+
+```sh
+curl -fsSL https://kelou.org/install.sh | sh
+```
+
+The script downloads the latest release, checks its SHA-256, and copies
+`kelou` to `~/.local/bin`. It needs glibc 2.35 or newer and SQLite. To pick a
+release or a directory, pass options after `sh -s --`, such as
+`sh -s -- --version 0.2.2` or `sh -s -- --bin-dir "$HOME/bin"`.
 
 ### Arch (AUR)
 
@@ -69,7 +82,7 @@ kelou
 
 - AUR: `yay -R kelou-bin` (or `sudo pacman -R kelou-bin`)
 - Nix: `nix profile remove kelou`
-- Source or release binary: remove `~/.local/bin/kelou`
+- Install script, source or release binary: remove `~/.local/bin/kelou`
 
 Delete the database below for a clean slate.
 
