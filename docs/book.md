@@ -233,8 +233,9 @@ an input keeps the case you type):
 - `t`: open Settings (`Focus (min)`, `Break (min)`, and `Seasons`: `Northern`
   or `Southern`; `Tab`/`Up`/`Down` move, `Left`/`Right`/`Space` switch Seasons,
   `Enter` saves all three, `Esc` cancels)
-- `m`: turn seasonal card motion on or off (persisted in SQLite, shows
-  `Motion on` or `Motion off` in the message row)
+- `m`: turn motion on or off for seasonal card particles, the heron's animation,
+  and the drop pulse (persisted in SQLite, shows `Motion on` or `Motion off` in
+  the message row)
 - `q` or `Ctrl-C`: quit
 
 The footer key hints wrap into fixed-capacity rows via pure functions in
@@ -244,17 +245,17 @@ the main screen, Group A puts state-accurate timer keys (`Space/p pause` and
 `s stop` during running focus; `Space/p resume` and `s stop` during paused
 focus; `Space focus`, `p pause`, `s stop` during running break; `Space focus`,
 `p resume`, `s stop` during paused break; `Space focus`, `b break`, `s stop`
-when expired; `Space focus`, `b break` when idle), then `m motion` and
-`t settings`, with `q quit` right-aligned on row 1; Group B starts
-on a new row with `j/k move` through `h history`. At 80 columns this takes two
-rows; on narrower terminals the footer grows and the lists yield rows (with Todo
-keeping priority over Done today). Notes and History use the same wrapper with
-`Esc/q back` right-aligned on row 1. While a form or delete
-confirmation is open (`new_task`, `edit_title`, `edit_settings`,
-`confirm_delete`, `confirm_delete_note`), the footer replaces the underlying
-view's hints with that mode's keys (`fitTitleInputHints`, `fitSettingsHints`,
-`fitConfirmDeleteHints`) and right-aligned `Ctrl-C quit`, with no inline hint
-line under the form.
+when expired; `Space focus`, `b break` when idle), then `m motion`,
+`t settings`, and `q quit` inline at the end; Group B starts on a new row with
+`j/k move` through `h history`. At 80 columns this takes two rows in every timer
+state; on narrower terminals the footer grows and the lists yield rows (with
+Todo keeping priority over Done today). Notes and History use the same wrapper
+with `Esc/q back` inline at the end. While a form or delete confirmation is open
+(`new_task`, `edit_title`, `edit_settings`, `confirm_delete`,
+`confirm_delete_note`), the footer replaces the underlying view's hints with
+that mode's keys (`fitTitleInputHints`, `fitSettingsHints`,
+`fitConfirmDeleteHints`) and inline `Ctrl-C quit`, with no hint line under the
+form.
 
 The main screen picks between two layouts via `view.chooseLayout`:
 
@@ -263,16 +264,30 @@ The main screen picks between two layouts via `view.chooseLayout`:
   (formatted via the injected `localtime.LocalTime`). Below it sits a rounded
   timer card (`╭╮╰╯─│`, 7 interior rows or 9 at 28+ terminal rows) whose border
   and title take the state colour (`Ready`, `Focus`, `Break`, `Paused`,
-  `Time's up`, or `Break over`). When active or expired, `src/bigdigits.zig`
-  renders the exact string from `timer.formatRemaining` (including `H:MM:SS`
-  and `00:00`) in three-row heavy box-drawing glyphs beside the bold Current
-  title and dim latest note (or the magenta prompt on expiry), with the
-  progress bar and `of <N>m` label on the bottom interior row. `Ready` shows
-  the title, note, and a dim duration hint instead of digits.
+  `Time's up`, or `Break over`). Running intervals append ` · until HH:MM`
+  (24-hour local time via `view.formatUntilSuffix`) in the state colour without
+  bold when the top border can fit it. When active or expired,
+  `src/bigdigits.zig` renders the exact string from `timer.formatRemaining`
+  (including `H:MM:SS` and `00:00`) in three-row heavy box-drawing glyphs beside
+  the bold Current title and dim latest note (or the magenta prompt on expiry).
+  The bottom interior row holds the drop progress bar (`view.computeDropsLayout`
+  and `drawDropsBar`): one drop per minute (or the smallest step in 2, 3, 5, 10,
+  15, or 30 minutes that fits), grouped in fives and aligned with the digits and
+  `Ready` hint, with `●` for spent drops, `○` for the current drop (pulsing
+  `●`/`○` every 500 ms while running, motion is on, and the terminal is
+  focused), dim `·` for upcoming drops, and all `●` on expiry. `Ready` shows the
+  title, note, and a dim duration hint instead of digits.
   `view.computeCardLayout` computes the card interior and occupied-cell
-  rectangles in one place. Below the card, bold **Todo** and **Done today** headings show dim counts, indented
-  items with `▌` on the selected row and dim green `✓` on completed tasks, and
-  a centred dim-italic daily quote above the footer.
+  rectangles in one place. Below the card, bold **Todo** and **Done today**
+  headings show dim counts, indented items with `▌` on the selected row and dim
+  green `✓` on completed tasks, and a centred dim-italic daily quote above the
+  footer. When the quote is drawn and 8 rows fit between the card bottom and two
+  rows above the quote, `src/heron.zig` draws the 23×8 quadrant-block heron and
+  water bowl (`view.computeStageRect`): centred when no lists draw, or
+  right-aligned with a 2-column margin when lists draw, narrowing list text to
+  end at least 2 columns before the stage and hiding the stage if lists would
+  have fewer than 24 columns. The heron hides in compact layout, subviews, and
+  while forms or delete confirmations are open.
 - **Compact layout (under 60 columns or 20 rows).** Falls back to the
   single-column layout (`Current`, progress bar, `Last note`, `Durations`,
   `Todo`, and `Done today`), using `▌` for selection, `✓` on completed tasks,
@@ -284,22 +299,27 @@ that task disappears). The timer card title and note, the compact `Current` and
 `Last note` rows, Todo, Done today, History rows, and note lines (before their
 timestamp) all cut to fit on a grapheme boundary and end with `…` through
 `truncateWithEllipsis` into the per-frame render arena. Text that fits stays
-unchanged. `src/season.zig` computes the calendar season (`winter`,
-`spring`, `summer`, `autumn`) from the local month via `localtime.LocalTime`
-and the `southern_seasons` setting, shifting Northern seasons by six months
-when `Southern` is selected. `src/particles.zig` runs the seasonal particle
-field in a fixed 48-slot array with no heap allocation, seeded once at startup
-from the clock. Particles scale to about 5.5% of the card interior above the
-progress bar (capped at 48), step on the existing 250 ms TUI tick, and filter
-through `particles.drawableCell` against `CardLayout.occupied` so they never
-cover digits, titles, notes, hints, or the bar. The TUI enables DEC private mode
-1004 (`\x1b[?1004h`) for `focus_in`/`focus_out` events without enabling mouse
-tracking, and disables it on exit and while handing the terminal to an external
-note editor. Particles animate in Ready, Focus, Break, and expired states,
-freeze while Paused or unfocused (assuming focused if the terminal never reports
-focus), hide when motion is off (`m`) or in the compact layout, reset when the
-season, card interior size, or motion toggle changes, and drop colours while
-keeping characters under `NO_COLOR`. See
+unchanged. `src/season.zig` computes the calendar season (`winter`, `spring`,
+`summer`, `autumn`) from the local month via `localtime.LocalTime` and the
+`southern_seasons` setting, shifting Northern seasons by six months when
+`Southern` is selected. `src/particles.zig` runs the seasonal particle field in
+a fixed 48-slot array with no heap allocation, seeded once at startup from the
+clock. Particles scale to about 5.5% of the card interior above the drop bar
+(capped at 48), step on the existing 250 ms TUI tick, and filter through
+`particles.drawableCell` against `CardLayout.occupied` so they never cover
+digits, titles, notes, hints, or drops. `src/heron.zig` bakes its 46×16 sprite
+frames into 23×8 quadrant-block grids at compile time and maps each timer state
+to a scene (`focus`, `rest`, `paused`, `idle`, `expired`); `AppState.syncAnim`
+advances a shared tick counter on the 250 ms TUI tick while motion is on and the
+terminal is focused, resetting to 0 on scene changes, driving both the heron
+scenes and the drop pulse. The TUI enables DEC private mode 1004 (`\x1b[?1004h`)
+for `focus_in`/`focus_out` events without enabling mouse tracking, and disables
+it on exit and while handing the terminal to an external note editor. Particles
+animate in Ready, Focus, Break, and expired states, freeze while Paused or
+unfocused (assuming focused if the terminal never reports focus), hide when
+motion is off (`m`) or in the compact layout, reset when the season, card
+interior size, or motion toggle changes, and drop colours while keeping
+characters under `NO_COLOR`. See
 `docs/decisions/0005-seasonal-motion-on-the-tui-tick.md`.
 
 History (`h`) opens with a dim `kelou › History` breadcrumb on row 0 aligned
