@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.0 - 2026-12-12
+
+Kelou 1.0 keeps your existing tasks, notes, timer, and settings. This release
+fixes problems when two windows are open and reduces the size of the binary.
+
+- The cursor stays on the selected note when another window removes an earlier
+  note. If the selected note changes or disappears, Kelou cancels the delete
+  prompt. A failed refresh also cancels pending task and note deletions.
+- Each press of `m` toggles the saved motion setting, even when two windows
+  change it in quick succession.
+- Adding the first task after a break ends leaves the timer at “Break over”.
+- Kelou reports an invalid saved interval instead of crashing while drawing it.
+- The heron uses less space in the executable. Kelou skips redraws of static
+  screens and avoids rebuilding unchanged Waybar output on every poll.
+
 ## 0.2.4 - 2026-12-07
 
 Fix Settings input doubling on failed saves and add a one-line Linux installer

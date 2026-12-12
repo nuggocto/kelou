@@ -2,8 +2,8 @@
 
 [![CI](https://github.com/nuggocto/kelou/actions/workflows/ci.yml/badge.svg?branch=shrek)](https://github.com/nuggocto/kelou/actions/workflows/ci.yml)
 
-A local Pomodoro timer. Pick a task in the terminal, note where to start, and
-close the window. Waybar shows the task and time left on every workspace.
+A local Pomodoro timer. Pick a task in the terminal and press Space to start.
+You can close the window and follow the countdown in Waybar or Omarchy Shell.
 
 ![Demo: adding tasks and a note, running a focus interval, quitting while kelou status keeps counting, then reopening and taking a break](docs/demo.gif)
 
@@ -39,7 +39,7 @@ Installs `/usr/bin/kelou` and pulls in `sqlite`.
 Needs system SQLite (`libsqlite3`) and glibc 2.35 or newer.
 
 ```sh
-VERSION=0.2.4
+VERSION=1.0.0
 URL="https://github.com/nuggocto/kelou/releases/download/v${VERSION}/kelou-${VERSION}-x86_64-linux.tar.gz"
 curl -fsSLO "$URL"
 curl -fsSLO "${URL}.sha256"
