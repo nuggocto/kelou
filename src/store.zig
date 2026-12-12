@@ -236,8 +236,8 @@ const sql_reopen_task =
 const sql_delete_task = "DELETE FROM tasks WHERE id = ?1;";
 const sql_update_settings =
     "UPDATE state SET focus_minutes = ?1, rest_minutes = ?2, southern_seasons = ?3 WHERE id = 1;";
-const sql_update_motion =
-    "UPDATE state SET motion_enabled = ?1 WHERE id = 1;";
+const sql_toggle_motion =
+    "UPDATE state SET motion_enabled = 1 - motion_enabled WHERE id = 1 RETURNING motion_enabled;";
 
 const sql_list_todo =
     \\SELECT t.id, t.title, t.created_at_ms, t.completed_at_ms
@@ -468,17 +468,8 @@ pub const Store = struct {
         const task_id = try insertTaskRow(&self.db, title, now_ms);
 
         if (loaded.snapshot.current == null) {
-            const outcome = transition.decide(
-                loaded.snapshot,
-                loaded.durations,
-                .{ .switch_task = task_id },
-                now_ms,
-            );
-            switch (outcome) {
-                .changed => |change| try writeSnapshot(&self.db, change.snapshot),
-                // Focus always has a Current task, so switch_task cannot be refused here.
-                .no_op, .refused => unreachable,
-            }
+            // Assigning the first task leaves the timer alone, even after a break expires.
+            try writeSnapshot(&self.db, .{ .current = task_id, .timer = loaded.snapshot.timer });
         }
 
         try tx.commit();
@@ -758,21 +749,20 @@ pub const Store = struct {
         try tx.commit();
     }
 
-    /// Saves `motion_enabled` in one BEGIN IMMEDIATE transaction without
-    /// touching the timer or other settings.
-    pub fn setMotion(self: *Store, enabled: bool) Error!void {
+    /// Toggle the stored value so two windows can each apply one keypress.
+    pub fn toggleMotion(self: *Store) Error!bool {
         var tx = try Transaction.begin(&self.db);
         defer tx.rollbackUnlessCommitted();
 
-        {
-            var stmt = try self.db.prepare(sql_update_motion);
+        const enabled = blk: {
+            var stmt = try self.db.prepare(sql_toggle_motion);
             defer stmt.finalize();
-
-            try stmt.bindInt64(1, @intFromBool(enabled));
-            if (try stmt.step() != .done) return error.SqliteFailed;
-        }
+            if (try stmt.step() != .row) return error.CorruptState;
+            break :blk try parseBoolFlag(stmt.columnInt64(0));
+        };
 
         try tx.commit();
+        return enabled;
     }
 
     pub fn dataVersion(self: *Store) Error!i64 {
@@ -943,7 +933,8 @@ fn parsePhase(phase_str: ?[]const u8) Error!Phase {
 
 fn isValidInterval(interval_ms: i64) bool {
     return interval_ms >= timer_mod.min_duration_ms and
-        interval_ms <= timer_mod.max_duration_ms;
+        interval_ms <= timer_mod.max_duration_ms and
+        @mod(interval_ms, timer_mod.ms_per_minute) == 0;
 }
 
 fn parseTimer(
@@ -1275,7 +1266,7 @@ test "setSettings saves durations and seasons atomically without touching timer,
     }
 }
 
-test "setMotion persists across reload and reopening" {
+test "toggleMotion persists across reload and reopening" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const path = try test_support.dbPath(std.testing.allocator, &tmp, "motion.db");
@@ -1290,7 +1281,7 @@ test "setMotion persists across reload and reopening" {
         defer s.close();
         try std.testing.expect((try s.load(&buf)).motion_enabled);
 
-        try s.setMotion(false);
+        try std.testing.expect(!try s.toggleMotion());
         try std.testing.expect(!(try s.load(&buf)).motion_enabled);
     }
 
@@ -1298,7 +1289,7 @@ test "setMotion persists across reload and reopening" {
         var r = try Store.open(path, .read_only, .{});
         defer r.close();
         try std.testing.expect(!(try r.load(&buf)).motion_enabled);
-        try std.testing.expectError(error.ReadOnly, r.setMotion(true));
+        try std.testing.expectError(error.ReadOnly, r.toggleMotion());
     }
 
     {
@@ -1306,7 +1297,7 @@ test "setMotion persists across reload and reopening" {
         defer s.close();
         try std.testing.expect(!(try s.load(&buf)).motion_enabled);
 
-        try s.setMotion(true);
+        try std.testing.expect(try s.toggleMotion());
         try std.testing.expect((try s.load(&buf)).motion_enabled);
     }
 
@@ -1529,9 +1520,19 @@ test "load rejects corrupt state rows and completed Current task" {
     var s = try Store.open(path, .create, .{ .clock = clock.Clock.fixed(&t0) });
     defer s.close();
     const tid = try s.addTask("Check", clock.Clock.fixed(&t0));
+    var buf: [task.max_title_bytes]u8 = undefined;
+    // Both rows pass SQLite's range check, but cannot represent whole minutes.
+    try s.db.exec(
+        "UPDATE state SET timer_kind='running',timer_phase='focus'," ++
+            "deadline_ms=1700000060001,interval_ms=60001 WHERE id=1;",
+    );
+    try std.testing.expectError(error.CorruptState, s.load(&buf));
+    try s.db.exec(
+        "UPDATE state SET timer_kind='paused',deadline_ms=NULL,remaining_ms=1000 WHERE id=1;",
+    );
+    try std.testing.expectError(error.CorruptState, s.load(&buf));
     try s.db.exec("PRAGMA ignore_check_constraints = ON;");
 
-    var buf: [task.max_title_bytes]u8 = undefined;
     try s.db.exec(
         "UPDATE state SET current_task_id=1,timer_kind='paused',timer_phase='focus'," ++
             "deadline_ms=NULL,remaining_ms=0,interval_ms=60000 WHERE id=1;",
@@ -1545,6 +1546,19 @@ test "load rejects corrupt state rows and completed Current task" {
     );
     try s.db.exec("UPDATE tasks SET completed_at_ms=1700000000000 WHERE id=1;");
     try std.testing.expectError(error.CorruptState, s.load(&buf));
+}
+
+test "adding the first task preserves an expired break" {
+    const start: i64 = 1_700_000_000_000;
+    const end = start + Durations.defaults.rest_ms;
+    var s = try Store.open(":memory:", .create, .{ .clock = clock.Clock.fixed(&start) });
+    defer s.close();
+    const before = try s.apply(.start_break, clock.Clock.fixed(&start));
+    const id = try s.addTask("First", clock.Clock.fixed(&end));
+    var buf: [task.max_title_bytes]u8 = undefined;
+    const after = (try s.load(&buf)).snapshot;
+    try std.testing.expectEqual(id, after.current.?);
+    try std.testing.expectEqualDeep(before.changed.snapshot.timer, after.timer);
 }
 
 test "addTask sets Current when empty and appends to Todo otherwise" {

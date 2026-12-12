@@ -23,6 +23,7 @@ pub const DbStat = union(enum) {
 
 const CachedState = struct {
     snapshot: transition.Snapshot,
+    rendered_seconds: ?u32 = null,
     title_buf: [task.max_title_bytes]u8 = undefined,
     title_len: ?usize = null,
     note_buf: [task.max_note_bytes]u8 = undefined,
@@ -181,8 +182,12 @@ fn renderAndEmit(
 ) !void {
     const cached = &state.cached.?;
     const now_ms = platform.nowMs();
-    const timer_state = timer_mod.stateAt(cached.snapshot.timer, now_ms);
     const remaining_ms = timer_mod.remainingMs(cached.snapshot.timer, now_ms);
+    // Each reload clears this value, even if a note changed within the same second.
+    const seconds = timer_mod.remainingSeconds(remaining_ms);
+    if (cached.rendered_seconds == seconds) return;
+
+    const timer_state = timer_mod.stateAt(cached.snapshot.timer, now_ms);
 
     var bar_buf: [bar.max_text_len]u8 = undefined;
     const display = bar.render(&bar_buf, timer_state, remaining_ms, cached.title());
@@ -192,6 +197,7 @@ fn renderAndEmit(
     var line_buf: [waybar.max_line_bytes]u8 = undefined;
     const line = waybar.formatLine(&line_buf, display, tooltip) catch unreachable;
     try emitIfChanged(Platform, state, platform, line);
+    cached.rendered_seconds = seconds;
 }
 
 fn emitIdle(comptime Platform: type, state: *WatchState, platform: *Platform) !void {
@@ -354,6 +360,8 @@ test "watcher: external toggle shows Paused and expiry shows Time's up" {
         .steps = &.{
             .{ .callback = Ctx.toggle },
             .{ .callback = Ctx.toggle },
+            .{ .tick = 250 },
+            .{ .tick = 750 },
             .{ .tick = focus_ms + 2_000 },
             .stop,
         },
@@ -362,9 +370,11 @@ test "watcher: external toggle shows Paused and expiry shows Time's up" {
     defer plat.deinit();
 
     try std.testing.expectError(error.EndOfScript, run(SimPlatform, &plat, db_path));
-    try std.testing.expectEqual(@as(usize, 4), plat.lines.items.len);
+    try std.testing.expectEqual(@as(usize, 5), plat.lines.items.len);
     try std.testing.expect(std.mem.startsWith(u8, plat.lines.items[1], "{\"text\":\"Paused · "));
-    try std.testing.expect(std.mem.startsWith(u8, plat.lines.items[3], "{\"text\":\"Time's up · "));
+    try std.testing.expect(std.mem.startsWith(u8, plat.lines.items[2], "{\"text\":\"25:00 · "));
+    try std.testing.expect(std.mem.startsWith(u8, plat.lines.items[3], "{\"text\":\"24:59 · "));
+    try std.testing.expect(std.mem.startsWith(u8, plat.lines.items[4], "{\"text\":\"Time's up · "));
 }
 
 test "watcher: delete -> idle, replace -> new content, newer schema -> error" {

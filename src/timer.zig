@@ -146,16 +146,20 @@ pub fn remainingMs(timer: Timer, now_ms: i64) i64 {
     };
 }
 
-/// Formats `remaining_ms` rounded up to whole seconds as `MM:SS` under an hour
-/// and `H:MM:SS` from an hour up.
-pub fn formatRemaining(buf: *[max_formatted_len]u8, remaining_ms: i64) []const u8 {
+pub fn remainingSeconds(remaining_ms: i64) u32 {
     std.debug.assert(remaining_ms >= 0);
     std.debug.assert(remaining_ms <= max_duration_ms);
 
-    const total_seconds: u32 = @intCast(@divTrunc(
+    return @intCast(@divTrunc(
         remaining_ms + ms_per_second - 1,
         ms_per_second,
     ));
+}
+
+/// Formats `remaining_ms` rounded up to whole seconds as `MM:SS` under an hour
+/// and `H:MM:SS` from an hour up.
+pub fn formatRemaining(buf: *[max_formatted_len]u8, remaining_ms: i64) []const u8 {
+    const total_seconds = remainingSeconds(remaining_ms);
     const hours = total_seconds / 3_600;
     const minutes = (total_seconds % 3_600) / 60;
     const seconds = total_seconds % 60;

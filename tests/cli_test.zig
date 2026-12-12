@@ -831,6 +831,14 @@ test "TUI Notes shows breadcrumb and today timestamp; History shows breadcrumb, 
     // and the `today HH:MM` timestamp render.
     out.clearRetainingCapacity();
     try writeAllFd(pty.master_fd, "n");
+    try waitForPtyText(allocator, pty.master_fd, &out, "Notes", 2_000);
+
+    // Request a full frame. In a differential update, the date can share
+    // characters with the count, leaving only part of "1 note" on the wire.
+    out.clearRetainingCapacity();
+    var ws: std.posix.winsize = .{ .row = 24, .col = 81, .xpixel = 0, .ypixel = 0 };
+    if (linux.errno(linux.ioctl(pty.master_fd, linux.T.IOCSWINSZ, @intFromPtr(&ws))) != .SUCCESS)
+        return error.ResizeFailed;
     try waitForPtyText(allocator, pty.master_fd, &out, "›", 2_000);
     try waitForPtyText(allocator, pty.master_fd, &out, "Bread-Task", 2_000);
     try waitForPtyText(allocator, pty.master_fd, &out, "Notes", 2_000);

@@ -469,6 +469,18 @@ const AppState = struct {
     }
 
     fn reload(self: *AppState) !void {
+        // An error replaces the prompt, so a later 'y' must not confirm a deletion.
+        errdefer switch (self.mode) {
+            .confirm_delete_note => {
+                self.mode = .notes;
+                self.confirm_delete_note = null;
+            },
+            .confirm_delete => {
+                self.mode = .main;
+                self.confirm_delete = null;
+            },
+            else => {},
+        };
         const db = self.activeDb() orelse return error.CantOpen;
         // Read data_version before loading so a commit in between leaves
         // last_data_version behind and triggers a reload on the next check.
@@ -521,8 +533,6 @@ const AppState = struct {
         self.todo_truncated = capped_todo.truncated;
         self.done_today = capped_done.items;
         self.done_today_truncated = capped_done.truncated;
-        self.last_data_version = version;
-        self.last_day_number = day_num;
         _ = self.selected();
 
         if (self.quote_loaded_day == null or self.quote_loaded_day.? != day_num) {
@@ -534,6 +544,8 @@ const AppState = struct {
         } else if (self.mode == .history) {
             try self.reloadHistory();
         }
+        self.last_data_version = version;
+        self.last_day_number = day_num;
     }
 
     fn quoteLine(self: *const AppState) []const u8 {
@@ -599,6 +611,7 @@ const AppState = struct {
     fn reloadNotes(self: *AppState) !void {
         const db = self.activeDb() orelse return error.CantOpen;
         const target = self.notes_task orelse return;
+        const selected_id = if (self.notes.len > 0) self.notes[self.note_index].id else null;
         self.notes = &.{};
         self.notes_truncated = false;
         _ = self.notes_arena.reset(.retain_capacity);
@@ -616,7 +629,25 @@ const AppState = struct {
         const capped = capSlice(store.NoteRow, raw_notes, view.max_notes_items, true);
         self.notes = capped.items;
         self.notes_truncated = capped.truncated;
+        // Another window may have shifted the rows or pushed this note out of the list.
+        if (selected_id) |id| {
+            for (self.notes, 0..) |note, index| {
+                if (note.id == id) {
+                    self.note_index = index;
+                    break;
+                }
+            } else self.note_line_offset = 0;
+        }
         clampListCursor(self.notes.len, &self.note_index, &self.note_scroll);
+        if (self.confirm_delete_note) |pending| {
+            if (self.notes.len == 0 or self.notes[self.note_index].id != pending.id or
+                self.notes[self.note_index].updated_at_ms != pending.updated_at_ms)
+            {
+                self.mode = .notes;
+                self.confirm_delete_note = null;
+                self.setStaticMessage(storeErrorMessage(error.NoteChanged));
+            }
+        }
     }
 
     fn pushRow(self: *AppState, row: ListRow) bool {
@@ -656,16 +687,24 @@ const AppState = struct {
         self.setStaticMessage(null);
     }
 
-    fn syncOnTick(self: *AppState) void {
+    /// Keep polling static views so external writes and midnight still trigger a redraw.
+    fn syncOnTick(self: *AppState, layout: view.LayoutKind) bool {
         if (self.hasDatabaseChanged()) {
             self.reopenDatabase();
-            return;
+            return true;
         }
-        const db = self.activeDb() orelse return;
-        const version = db.dataVersion() catch return;
+        const db = self.activeDb() orelse return true;
+        const version = db.dataVersion() catch return true;
         const day_num = localtime.LocalTime.system.dayNumber(clock.nowMs(self.io));
-        if (version == self.last_data_version and day_num == self.last_day_number) return;
-        self.reloadOrReport();
+        if (version != self.last_data_version or day_num != self.last_day_number) {
+            self.reloadOrReport();
+            return true;
+        }
+        return switch (self.mode) {
+            .notes, .confirm_delete_note, .history => false,
+            else => self.loaded.snapshot.timer == .running or
+                (layout == .full and self.loaded.motion_enabled and self.terminal_focused),
+        };
     }
 
     fn applyOutcome(self: *AppState, outcome: transition.Outcome) void {
@@ -971,8 +1010,7 @@ const AppState = struct {
 
     fn toggleMotion(self: *AppState) void {
         const db = self.requireDb() orelse return;
-        const next = !self.loaded.motion_enabled;
-        db.setMotion(next) catch |err| {
+        const next = db.toggleMotion() catch |err| {
             self.setStaticMessage(storeErrorMessage(err));
             return;
         };
@@ -1305,8 +1343,10 @@ pub fn run(
                 try drawAndRender(&vx, &tty, &app, false);
             },
             .tick => {
-                app.syncOnTick();
-                try drawAndRender(&vx, &tty, &app, true);
+                const win = vx.window();
+                if (app.syncOnTick(view.chooseLayout(win.width, win.height))) {
+                    try drawAndRender(&vx, &tty, &app, true);
+                }
             },
         }
     }
@@ -1768,7 +1808,7 @@ fn drawHeronStage(
             const cell = f.cells[r][c];
             if (cell.kind == .empty) continue;
             win.writeCell(rect.x + @as(u16, @intCast(c)), rect.y + @as(u16, @intCast(r)), .{
-                .char = .{ .grapheme = cell.glyph, .width = 1 },
+                .char = .{ .grapheme = cell.glyph(), .width = 1 },
                 .style = app.palette.heronCellStyle(cell.kind, f.asleep),
             });
         }
@@ -2476,6 +2516,47 @@ fn splitFullLists(app: *const AppState, model: *const view.Model, avail: usize) 
     return view.splitListRows(avail, todo_rows, done_rows, 2);
 }
 
+fn drawTodoRows(win: vaxis.Window, app: *AppState, model: *const view.Model, area: ListArea) u16 {
+    app.render_rows.clearRetainingCapacity();
+    for (model.todo) |item| {
+        if (!app.pushRow(.{ .text = item.title })) break;
+    }
+    const sel_idx: ?usize = if (model.selected) |s| blk: {
+        if (s.is_current) break :blk null;
+        break :blk app.selection.last_index - @as(usize, @intFromBool(model.has_task));
+    } else null;
+    return drawScrollingList(
+        win,
+        app.render_arena.allocator(),
+        area,
+        app.render_rows.items,
+        sel_idx,
+        &app.selection.scroll_offset,
+        0,
+        app.palette.selectedStyle(),
+    );
+}
+
+fn drawDoneRows(
+    win: vaxis.Window,
+    app: *AppState,
+    items: []const store.TaskRow,
+    top: u16,
+    col: u16,
+    text_width: u16,
+) u16 {
+    const style = app.palette.doneTitleStyle();
+    const title_width = text_width -| 2;
+    var row = top;
+    for (items) |item| {
+        printAt(win, row, col, "✓ ", style);
+        const title = truncateWithEllipsis(win, app.render_arena.allocator(), item.title, title_width);
+        printClipped(win, row, col + 2, title_width, title, style);
+        row += 1;
+    }
+    return row;
+}
+
 fn drawFullLists(
     win: vaxis.Window,
     app: *AppState,
@@ -2513,31 +2594,13 @@ fn drawFullLists(
         const body_cap = todo_cap - 1;
         const todo_notice = app.todo_truncated and body_cap >= 2;
         const todo_list_cap = body_cap - @intFromBool(todo_notice);
-        app.render_rows.clearRetainingCapacity();
-        for (model.todo) |item| {
-            if (!app.pushRow(.{ .text = item.title })) break;
-        }
-        const sel_idx: ?usize = if (model.selected) |s| blk: {
-            if (s.is_current) break :blk null;
-            break :blk app.selection.last_index - @as(usize, @intFromBool(model.has_task));
-        } else null;
-        const drawn = drawScrollingList(
-            win,
-            app.render_arena.allocator(),
-            .{
-                .top = row_y,
-                .bottom = row_y + @as(u16, @intCast(todo_list_cap)),
-                .cursor_col = heading_col,
-                .text_col = item_col,
-                .right_pad = right_pad,
-            },
-            app.render_rows.items,
-            sel_idx,
-            &app.selection.scroll_offset,
-            0,
-            app.palette.selectedStyle(),
-        );
-        row_y += drawn;
+        row_y += drawTodoRows(win, app, model, .{
+            .top = row_y,
+            .bottom = row_y + @as(u16, @intCast(todo_list_cap)),
+            .cursor_col = heading_col,
+            .text_col = item_col,
+            .right_pad = right_pad,
+        });
         if (todo_notice and row_y < end_row) {
             const notice = std.fmt.comptimePrint(
                 "Showing the oldest {d}",
@@ -2565,20 +2628,8 @@ fn drawFullLists(
         const body_cap = done_cap - 1;
         const done_notice = app.done_today_truncated and body_cap >= 2;
         const done_item_cap = @min(model.done_today.len, body_cap - @intFromBool(done_notice));
-        const done_style = app.palette.doneTitleStyle();
-        const done_title_w = text_width -| 2;
-        for (model.done_today[0..done_item_cap]) |item| {
-            if (row_y >= end_row) break;
-            printAt(win, row_y, item_col, "✓ ", done_style);
-            const title_disp = truncateWithEllipsis(
-                win,
-                app.render_arena.allocator(),
-                item.title,
-                done_title_w,
-            );
-            printClipped(win, row_y, item_col + 2, done_title_w, title_disp, done_style);
-            row_y += 1;
-        }
+        const items = model.done_today[0..@min(done_item_cap, end_row - row_y)];
+        row_y = drawDoneRows(win, app, items, row_y, item_col, text_width);
         if (done_notice and row_y < end_row) {
             const notice = std.fmt.comptimePrint(
                 "Showing the latest {d}",
@@ -2641,31 +2692,13 @@ fn drawLists(
             2,
             model.todo.len,
         );
-        app.render_rows.clearRetainingCapacity();
-        for (model.todo) |item| {
-            if (!app.pushRow(.{ .text = item.title })) break;
-        }
-        const sel_idx: ?usize = if (model.selected) |s| blk: {
-            if (s.is_current) break :blk null;
-            break :blk app.selection.last_index - @as(usize, @intFromBool(model.has_task));
-        } else null;
-        const drawn = drawScrollingList(
-            win,
-            app.render_arena.allocator(),
-            .{
-                .top = row_y,
-                .bottom = row_y + @as(u16, @intCast(todo_list_cap)),
-                .cursor_col = layout_cursor_col,
-                .text_col = layout_value_col,
-                .right_pad = layout_pad,
-            },
-            app.render_rows.items,
-            sel_idx,
-            &app.selection.scroll_offset,
-            0,
-            app.palette.selectedStyle(),
-        );
-        row_y += drawn;
+        row_y += drawTodoRows(win, app, model, .{
+            .top = row_y,
+            .bottom = row_y + @as(u16, @intCast(todo_list_cap)),
+            .cursor_col = layout_cursor_col,
+            .text_col = layout_value_col,
+            .right_pad = layout_pad,
+        });
         if (todo_notice and row_y < end_row) {
             const notice = std.fmt.comptimePrint(
                 "Showing the oldest {d}",
@@ -2691,27 +2724,8 @@ fn drawLists(
             1,
             model.done_today.len,
         );
-        const done_title_w = text_width -| 2;
-        for (model.done_today[0..done_item_cap]) |item| {
-            if (row_y >= end_row) break;
-            const done_style = app.palette.doneTitleStyle();
-            printAt(win, row_y, layout_value_col, "✓ ", done_style);
-            const title_disp = truncateWithEllipsis(
-                win,
-                app.render_arena.allocator(),
-                item.title,
-                done_title_w,
-            );
-            printClipped(
-                win,
-                row_y,
-                layout_value_col + 2,
-                done_title_w,
-                title_disp,
-                done_style,
-            );
-            row_y += 1;
-        }
+        const items = model.done_today[0..@min(done_item_cap, end_row - row_y)];
+        row_y = drawDoneRows(win, app, items, row_y, layout_value_col, text_width);
         if (done_notice and row_y < end_row) {
             const notice = std.fmt.comptimePrint(
                 "Showing the latest {d}",
@@ -2907,6 +2921,81 @@ const TestApp = struct {
         self.tmp.cleanup();
     }
 };
+
+test "note selection and pending deletion follow the note across external changes" {
+    var ctx = try TestApp.init(std.testing.allocator);
+    defer ctx.deinit(std.testing.allocator);
+    const app = &ctx.app;
+    var other = try store.Store.open(ctx.db_path, .read_write, .{});
+    defer other.close();
+    const t: i64 = 1_700_000_000_000;
+    const clk = clock.Clock.fixed(&t);
+    const id = try other.addTask("Notes", clk);
+    const a = try other.addNote(id, t, "Alpha", clk);
+    const b = try other.addNote(id, t, "Bravo", clk);
+    const c = try other.addNote(id, t, "Charlie", clk);
+    try std.testing.expect(app.syncOnTick(.full));
+    _ = try app.handleKey(.{ .codepoint = 'n' }, 80, 24);
+    _ = try app.handleKey(.{ .codepoint = 'j' }, 80, 24);
+    _ = try app.handleKey(.{ .codepoint = 'x' }, 80, 24);
+
+    try other.deleteNote(a, t);
+    try std.testing.expect(app.syncOnTick(.full));
+    try std.testing.expectEqual(b, app.notes[app.note_index].id);
+    _ = try app.handleKey(.{ .codepoint = 'y' }, 80, 24);
+    try std.testing.expectEqual(@as(usize, 1), app.notes.len);
+    try std.testing.expectEqual(c, app.notes[0].id);
+
+    _ = try app.handleKey(.{ .codepoint = 'x' }, 80, 24);
+    const later = t + 1;
+    try other.editNote(c, t, "Revised", clock.Clock.fixed(&later));
+    try std.testing.expect(app.syncOnTick(.full));
+    try std.testing.expectEqual(Mode.notes, app.mode);
+    try std.testing.expectEqualStrings("Revised", app.notes[app.note_index].body);
+
+    _ = try app.handleKey(.{ .codepoint = 'x' }, 80, 24);
+    try other.deleteNote(c, later);
+    try std.testing.expect(app.syncOnTick(.full));
+    try std.testing.expectEqual(Mode.notes, app.mode);
+    try std.testing.expectEqual(@as(usize, 0), app.notes.len);
+}
+
+test "a reload error cancels a task or note deletion when it replaces the prompt" {
+    var ctx = try TestApp.init(std.testing.allocator);
+    defer ctx.deinit(std.testing.allocator);
+    const app = &ctx.app;
+    const db = app.activeDb().?;
+    const t: i64 = 1_700_000_000_000;
+    const clk = clock.Clock.fixed(&t);
+    const id = try db.addTask("Keep", clk);
+    _ = try db.addNote(id, t, "Keep this too", clk);
+    try app.reload();
+
+    for ([_]Mode{ .main, .notes }) |mode| {
+        if (mode == .notes) _ = try app.handleKey(.{ .codepoint = 'n' }, 80, 24);
+        _ = try app.handleKey(.{ .codepoint = 'x' }, 80, 24);
+        try std.testing.expect(app.isDeleteConfirm());
+        try db.db.exec("PRAGMA user_version = 99;");
+        app.reloadOrReport();
+        try db.db.exec(std.fmt.comptimePrint("PRAGMA user_version = {d};", .{store.schema_version}));
+        _ = try app.handleKey(.{ .codepoint = 'y' }, 80, 24);
+        try std.testing.expect(try db.hasTask(id, t));
+        var buf: [task.max_note_bytes]u8 = undefined;
+        try std.testing.expect((try db.latestNote(id, &buf)) != null);
+    }
+}
+
+test "motion toggles use the saved setting even before the next refresh" {
+    var ctx = try TestApp.init(std.testing.allocator);
+    defer ctx.deinit(std.testing.allocator);
+    var other = try store.Store.open(ctx.db_path, .read_write, .{});
+    defer other.close();
+    try std.testing.expect(!try other.toggleMotion());
+    ctx.app.toggleMotion();
+    var buf: [task.max_title_bytes]u8 = undefined;
+    try std.testing.expect((try other.load(&buf)).motion_enabled);
+    try std.testing.expectEqualStrings("Motion on", ctx.app.activeMessage().?);
+}
 
 fn sendSettingsAscii(app: *AppState, text: []const u8) !void {
     for (text, 0..) |ch, i| {

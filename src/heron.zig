@@ -48,9 +48,14 @@ pub const Scene = enum {
     }
 };
 
-pub const Cell = struct {
-    glyph: []const u8,
+// Store one byte per cell across all poses and resolve the shared glyph at draw time.
+pub const Cell = packed struct {
+    mask: u4,
     kind: Kind,
+
+    pub fn glyph(self: Cell) []const u8 {
+        return quad[self.mask];
+    }
 };
 
 pub const Grid = [rows][cols]Cell;
@@ -309,7 +314,7 @@ fn bakeGrid(
                 }
             }
             grid[r][c] = .{
-                .glyph = quad[mask],
+                .mask = mask,
                 .kind = winner,
             };
         }

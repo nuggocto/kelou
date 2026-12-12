@@ -112,12 +112,12 @@ and `tasks(completed_at_ms)`. Migrating an older database runs 1 → 2 → 3 (or
 rows with the migration time from the injected clock so leftover unfinished
 tasks show up in Todo. Table `CHECK` constraints enforce valid timer shapes,
 settings flags, and note bounds in SQLite, and `Store.load` validates every
-column (including that Current is unfinished) and returns `error.CorruptState`
-instead of asserting on disk data. `Store.setSettings` validates durations and
-updates Focus, Break, and Seasons together inside one `BEGIN IMMEDIATE`
-transaction without touching the timer. `Store.setMotion` saves `motion_enabled`
-in one `BEGIN IMMEDIATE` transaction without touching the timer or other
-settings.
+column before rendering. It returns `error.CorruptState` if Current is finished
+or if a running or paused interval is not a whole number of minutes.
+`Store.setSettings` validates durations and updates Focus, Break, and Seasons
+together inside one `BEGIN IMMEDIATE` transaction without touching the timer.
+`Store.toggleMotion` flips the saved `motion_enabled` flag under the write lock
+so each keypress counts even when two windows toggle motion between refreshes.
 
 List queries (`listTodo`, `listCompletedBetween`, `listNotes`) take an
 allocator and an explicit row limit; `latestNote` copies the newest note
@@ -138,6 +138,7 @@ rechecks `PRAGMA user_version` immediately after taking the write lock (while
 schema migration uses `Transaction.beginMigration`), so an older binary cannot
 write to a database upgraded by a newer release. Adding a task runs in one
 atomic `addTask` transaction that makes it Current only when Current is empty.
+Adding a task leaves the timer unchanged, including an expired break.
 Adding and renaming refuse duplicate unfinished titles by comparing unfinished
 rows in Zig with `task.titlesEqualFold` (ASCII, Latin-1, Latin Extended-A,
 Greek, and Cyrillic case folds; accents stay distinct) instead of SQLite's
@@ -205,10 +206,10 @@ The watcher runs one 250 ms polling loop:
   retries on the next poll. On persistent errors (unsupported `user_version`,
   corrupt database, or permission failure), it closes the handle, emits
   `class: ["error"]`, and retries every 250 ms until the issue clears.
-- Renders at the current time and writes the serialized JSON line directly to
-  stdout (handling partial writes without an intermediate copy buffer) only when
-  it changes, then sleeps up to 250 ms by polling stdout (`events = 0`). The
-  watcher ignores `SIGPIPE` and treats `EPIPE` and `POLLERR`/`POLLHUP` on stdout
+- Renders JSON after each reload and whenever the rounded countdown changes.
+  It writes only changed lines to stdout, handling partial writes, then sleeps
+  up to 250 ms by polling stdout (`events = 0`). The watcher ignores `SIGPIPE`
+  and treats `EPIPE` and `POLLERR`/`POLLHUP` on stdout
   as `error.BrokenPipe`, exiting cleanly with status `0` as soon as Waybar
   closes the pipe.
 
@@ -342,11 +343,12 @@ clock. Particles scale to about 5.5% of the card interior above the drop bar
 (capped at 48), step on the existing 250 ms TUI tick, and filter through
 `particles.drawableCell` against `CardLayout.occupied` so they never cover
 digits, titles, notes, hints, or drops. `src/heron.zig` bakes its 46×16 sprite
-frames into 23×8 quadrant-block grids at compile time and maps each timer state
-to a scene (`focus`, `rest`, `paused`, `idle`, `expired`); `AppState.syncAnim`
-advances a shared tick counter on the 250 ms TUI tick while motion is on and the
-terminal is focused, resetting to 0 on scene changes, driving both the heron
-scenes and the drop pulse. The TUI enables DEC private mode 1004 (`\x1b[?1004h`)
+frames into 23×8 quadrant-block grids at compile time. Each cell stores the
+quadrant mask and colour in one byte and looks up its glyph when drawn.
+Each timer state maps to a scene (`focus`, `rest`, `paused`, `idle`, `expired`).
+While motion is on and the terminal is focused, `AppState.syncAnim` advances
+a shared counter every 250 ms. The counter drives the heron and drop pulse
+and resets on scene changes. The TUI enables DEC private mode 1004 (`\x1b[?1004h`)
 for `focus_in`/`focus_out` events without enabling mouse tracking, and disables
 it on exit and while handing the terminal to an external note editor. Particles
 animate in Ready, Focus, Break, and expired states, freeze while Paused or
@@ -381,7 +383,10 @@ on row 0 aligned with the main header and the note count (`No notes`, `1 note`,
 `3 notes`) right-aligned on the same row; long task titles truncate with `…` so
 the prefix, suffix, and count stay visible. It fetches the latest 100 notes by
 `(created_at_ms, id)` and displays them oldest first, showing
-`Showing the latest 100 notes` when older notes exist. Each note's first line
+`Showing the latest 100 notes` when older notes exist. On refresh the cursor
+follows the note by ID. If the note changes or leaves the list, Kelou cancels
+any pending deletion. A failed reload cancels pending task and note deletions
+because the error replaces the confirmation prompt. Each note's first line
 shows a right-aligned dim timestamp formatted from `updated_at_ms` by
 `view.formatNoteTimestamp` (`today 14:02`, `yesterday 09:10`,
 `Thu 4 Dec 09:15`, or `Thu 4 Dec 2025 09:15` for other years), omitted on narrow
@@ -408,8 +413,10 @@ exit. On each `.tick`, the main loop checks the database file's device and inode
 with `watch_linux.statDatabase` — reopening the store, cancelling any pending
 form or sub-view, and showing `Database changed on disk; reloaded` if the file
 was replaced or removed — then checks `PRAGMA data_version` and the local day
-number, reloading if another process wrote or local midnight passed, and
-redraws. Reloading reads `PRAGMA data_version` before calling `Store.load` and
+number. A write from another process or a change of day triggers a reload and
+redraw. Between reloads, ticks redraw only the main screen with a running
+timer or active animation. Input and resize events still redraw immediately.
+Reloading reads `PRAGMA data_version` before calling `Store.load` and
 publishes both together, so a commit between the two calls triggers another
 reload on the next check. `drawAndRender` calls `vx.render` before returning
 because `libvaxis` cells borrow the slices printed by `win.print` until render
