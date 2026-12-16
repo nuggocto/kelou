@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.2 - 2026-12-16
+
+Kelou uses less memory when scrolling through long notes and ships a smaller
+Linux binary. Existing tasks, notes, timers, and settings need no migration.
+
+- Notes now prepares only the lines visible on screen. Scrolling through a
+  large collection of multiline notes takes less CPU time.
+- The executable is about 16% smaller. The Unicode tables share repeated
+  blocks while keeping the same character widths and grapheme boundaries.
+
 ## 1.0.1 - 2026-12-16
 
 Kelou protects changes made in another window and keeps the countdown accurate

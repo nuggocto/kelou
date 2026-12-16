@@ -272,6 +272,7 @@ const AppState = struct {
     notes_title_buf: [task.max_title_bytes]u8 = undefined,
     notes_title_len: usize = 0,
     notes: []store.NoteRow = &.{},
+    note_rows: [view.max_notes_items]view.Window = undefined,
     notes_truncated: bool = false,
     note_index: usize = 0,
     note_scroll: usize = 0,
@@ -643,6 +644,13 @@ const AppState = struct {
         );
         const capped = capSlice(store.NoteRow, raw_notes, view.max_notes_items, true);
         self.notes = capped.items;
+        // Each range excludes the blank line separating adjacent notes.
+        var start: usize = 0;
+        for (self.notes, 0..) |note, i| {
+            const end = start + std.mem.count(u8, note.body, "\n") + 1;
+            self.note_rows[i] = .{ .start = start, .end = end };
+            start = end + 1;
+        }
         self.notes_truncated = capped.truncated;
         // Another window may have shifted the rows or pushed this note out of the list.
         if (selected_id) |id| {
@@ -905,7 +913,7 @@ const AppState = struct {
                 const visible_rows: usize = subviewListEnd(frame, self.notes_truncated) -|
                     frame.list_start;
                 const selected_lines: usize = if (self.notes.len > 0)
-                    std.mem.count(u8, self.notes[self.note_index].body, "\n") + 1
+                    self.note_rows[self.note_index].end - self.note_rows[self.note_index].start
                 else
                     0;
                 view.stepNoteCursor(
@@ -2003,7 +2011,6 @@ const ListRow = struct {
     style: vaxis.Style = .{},
     selectable: bool = true,
     col: ?u16 = null,
-    continuation: bool = false,
     prefix: []const u8 = "",
     right_text: []const u8 = "",
 };
@@ -2154,7 +2161,6 @@ fn drawScrollingList(
     rows: []const ListRow,
     selected_item: ?usize,
     scroll_offset: *usize,
-    span_offset: usize,
     selected_style: vaxis.Style,
 ) u16 {
     if (area.bottom <= area.top or rows.len == 0) {
@@ -2164,17 +2170,12 @@ fn drawScrollingList(
 
     const avail: usize = area.bottom - area.top;
     var sel_start: ?usize = null;
-    var sel_end: usize = 0;
     if (selected_item) |target| {
         var item_idx: usize = 0;
         for (rows, 0..) |row, r| {
             if (!row.selectable) continue;
             if (item_idx == target) {
                 sel_start = r;
-                sel_end = r;
-                while (sel_end + 1 < rows.len and rows[sel_end + 1].continuation) {
-                    sel_end += 1;
-                }
                 break;
             }
             item_idx += 1;
@@ -2183,55 +2184,50 @@ fn drawScrollingList(
 
     const focus_top: ?usize = if (sel_start) |r| blk: {
         // Keep an immediately preceding heading visible with its first item.
-        if (avail >= 2 and r > 0 and !rows[r - 1].selectable and
-            !rows[r - 1].continuation and rows[r - 1].text.len > 0)
-        {
+        if (avail >= 2 and r > 0 and !rows[r - 1].selectable and rows[r - 1].text.len > 0) {
             break :blk r - 1;
         }
         break :blk r;
     } else null;
 
-    const w = view.scrollWindow(
-        scroll_offset,
-        rows.len,
-        avail,
-        focus_top,
-        if (sel_start != null) sel_end else null,
-        span_offset,
-    );
-
-    for (rows[w.start..w.end], 0..) |row, offset| {
-        const y = area.top + @as(u16, @intCast(offset));
-        const r = w.start + offset;
-        const is_sel_first = if (sel_start) |s| r == s else false;
-        const is_sel_any = if (sel_start) |s| r >= s and r <= sel_end else false;
-
-        if (is_sel_first) printAt(win, y, area.cursor_col, "▌", selected_style);
-        if (row.text.len == 0 and row.prefix.len == 0 and row.right_text.len == 0) continue;
-
-        const col = row.col orelse area.text_col;
-        const style: vaxis.Style = if (is_sel_any) selected_style else row.style;
-        const row_right = win.width -| area.right_pad;
-        var text_col = col;
-        if (row.prefix.len > 0) {
-            const prefix_w: u16 = @intCast(win.gwidth(row.prefix));
-            printClipped(win, y, col, row_right -| col, row.prefix, style);
-            text_col = col + prefix_w;
-        }
-        const avail_w = row_right -| text_col;
-        var text_w = avail_w;
-        if (row.right_text.len > 0) {
-            const rw: u16 = @intCast(win.gwidth(row.right_text));
-            if (avail_w >= rw + 2 + min_note_text_cols_for_ts) {
-                text_w = avail_w - rw - 2;
-                printAt(win, y, row_right - rw, row.right_text, .{ .dim = true });
-            }
-        }
-        const display_text = truncateWithEllipsis(win, alloc, row.text, text_w);
-        printClipped(win, y, text_col, text_w, display_text, style);
+    const w = view.scrollWindow(scroll_offset, rows.len, avail, focus_top, sel_start, 0);
+    for (rows[w.start..w.end], w.start..) |row, r| {
+        const y = area.top + @as(u16, @intCast(r - w.start));
+        const selected = sel_start == r;
+        if (selected) printAt(win, y, area.cursor_col, "▌", selected_style);
+        drawListRow(win, alloc, area, y, row, if (selected) selected_style else row.style);
     }
-
     return @intCast(w.end - w.start);
+}
+
+fn drawListRow(
+    win: vaxis.Window,
+    alloc: std.mem.Allocator,
+    area: ListArea,
+    y: u16,
+    row: ListRow,
+    style: vaxis.Style,
+) void {
+    if (row.text.len == 0 and row.prefix.len == 0 and row.right_text.len == 0) return;
+    const col = row.col orelse area.text_col;
+    const row_right = win.width -| area.right_pad;
+    var text_col = col;
+    if (row.prefix.len > 0) {
+        const prefix_w: u16 = @intCast(win.gwidth(row.prefix));
+        printClipped(win, y, col, row_right -| col, row.prefix, style);
+        text_col = col + prefix_w;
+    }
+    const avail_w = row_right -| text_col;
+    var text_w = avail_w;
+    if (row.right_text.len > 0) {
+        const rw: u16 = @intCast(win.gwidth(row.right_text));
+        if (avail_w >= rw + 2 + min_note_text_cols_for_ts) {
+            text_w = avail_w - rw - 2;
+            printAt(win, y, row_right - rw, row.right_text, .{ .dim = true });
+        }
+    }
+    const display_text = truncateWithEllipsis(win, alloc, row.text, text_w);
+    printClipped(win, y, text_col, text_w, display_text, style);
 }
 
 const min_note_text_cols_for_ts: u16 = 10;
@@ -2325,6 +2321,45 @@ fn drawNotesHeader(win: vaxis.Window, app: *AppState, frame: SubviewFrame) void 
     }
 }
 
+fn drawNoteRows(win: vaxis.Window, app: *AppState, now_ms: i64, area: ListArea) void {
+    const alloc = app.render_arena.allocator();
+    const selected = app.note_rows[app.note_index];
+    const visible = view.scrollWindow(
+        &app.note_scroll,
+        app.note_rows[app.notes.len - 1].end,
+        area.bottom - area.top,
+        selected.start,
+        selected.end - 1,
+        app.note_line_offset,
+    );
+
+    // The screen was cleared before drawing. Gaps between ranges stay blank.
+    for (app.notes, 0..) |note, i| {
+        const rows = app.note_rows[i];
+        if (rows.end <= visible.start) continue;
+        if (rows.start >= visible.end) break;
+
+        const style: vaxis.Style = if (i == app.note_index) app.palette.selectedStyle() else .{};
+        var lines = std.mem.splitScalar(u8, note.body, '\n');
+        for (rows.start..@min(rows.end, visible.end)) |r| {
+            const line = lines.next().?;
+            if (r < visible.start) continue;
+            const y = area.top + @as(u16, @intCast(r - visible.start));
+            var timestamp: []const u8 = "";
+            if (r == rows.start) {
+                if (i == app.note_index) printAt(win, y, area.cursor_col, "▌", style);
+                var buf: [view.max_note_timestamp_bytes]u8 = undefined;
+                const text = view.formatNoteTimestamp(&buf, note.updated_at_ms, now_ms, localtime.LocalTime.system);
+                timestamp = alloc.dupe(u8, text) catch "";
+            }
+            drawListRow(win, alloc, area, y, .{
+                .text = view.expandTabs(alloc, line) catch line,
+                .right_text = timestamp,
+            }, style);
+        }
+    }
+}
+
 fn drawNotesView(win: vaxis.Window, app: *AppState, now_ms: i64) void {
     const footer_w = subviewFooterWidth(win.width, win.height);
     const hints = if (app.mode == .confirm_delete_note)
@@ -2350,48 +2385,13 @@ fn drawNotesView(win: vaxis.Window, app: *AppState, now_ms: i64) void {
             );
         }
     } else if (list_end > frame.list_start and text_width > 0) {
-        const alloc = app.render_arena.allocator();
-        app.render_rows.clearRetainingCapacity();
-        outer: for (app.notes, 0..) |note, i| {
-            if (i > 0 and !app.pushRow(.{ .text = "", .selectable = false })) break;
-            var ts_buf: [view.max_note_timestamp_bytes]u8 = undefined;
-            const raw_ts = view.formatNoteTimestamp(
-                &ts_buf,
-                note.updated_at_ms,
-                now_ms,
-                localtime.LocalTime.system,
-            );
-            const ts_copy = alloc.dupe(u8, raw_ts) catch "";
-
-            var lines = std.mem.splitScalar(u8, note.body, '\n');
-            var first = true;
-            while (lines.next()) |line| {
-                const display_line = view.expandTabs(alloc, line) catch line;
-                if (!app.pushRow(.{
-                    .text = display_line,
-                    .selectable = first,
-                    .continuation = !first,
-                    .right_text = if (first) ts_copy else "",
-                })) break :outer;
-                first = false;
-            }
-        }
-        _ = drawScrollingList(
-            win,
-            alloc,
-            .{
-                .top = frame.list_start,
-                .bottom = list_end,
-                .cursor_col = frame.cursor_col,
-                .text_col = frame.text_col,
-                .right_pad = frame.right_pad,
-            },
-            app.render_rows.items,
-            app.note_index,
-            &app.note_scroll,
-            app.note_line_offset,
-            app.palette.selectedStyle(),
-        );
+        drawNoteRows(win, app, now_ms, .{
+            .top = frame.list_start,
+            .bottom = list_end,
+            .cursor_col = frame.cursor_col,
+            .text_col = frame.text_col,
+            .right_pad = frame.right_pad,
+        });
     }
 
     if (app.notes_truncated and notice_row > frame.header_row) {
@@ -2469,7 +2469,6 @@ fn drawHistoryView(win: vaxis.Window, app: *AppState) void {
             app.render_rows.items,
             app.history_index,
             &app.history_scroll,
-            0,
             app.palette.selectedStyle(),
         );
     }
@@ -2519,7 +2518,6 @@ fn drawTodoRows(win: vaxis.Window, app: *AppState, model: *const view.Model, are
         app.render_rows.items,
         sel_idx,
         &app.selection.scroll_offset,
-        0,
         app.palette.selectedStyle(),
     );
 }
@@ -3129,4 +3127,28 @@ test "conflicting settings saves report the conflict and apply no partial edits"
     try std.testing.expectEqualStrings(storeErrorMessage(error.SettingsChanged), app.activeMessage().?);
     try std.testing.expectEqual(try timer.Durations.initMinutes(35, 5), app.loaded.durations);
     try std.testing.expect(!app.loaded.southern_seasons);
+}
+
+test "a note shortened in another window no longer traps the cursor in its old lines" {
+    var ctx = try TestApp.init(std.testing.allocator);
+    defer ctx.deinit(std.testing.allocator);
+    const app = &ctx.app;
+    var other = try store.Store.open(ctx.db_path, .read_write, .{});
+    defer other.close();
+    const t: i64 = 1_700_000_000_000;
+    const clk = clock.Clock.fixed(&t);
+    const id = try other.addTask("Review", clk);
+    const breaks: [40]u8 = @splat('\n');
+    const first = try other.addNote(id, t, "Line" ++ breaks ++ "End", clk);
+    const second = try other.addNote(id, t, "Next", clk);
+    try app.reload();
+    _ = try app.handleKey(.{ .codepoint = 'n' }, 80, 24);
+    _ = try app.handleKey(.{ .codepoint = 'j' }, 80, 24);
+    try std.testing.expectEqual(first, app.notes[app.note_index].id);
+
+    const later = t + 1;
+    try other.editNote(first, t, "Short", clock.Clock.fixed(&later));
+    try std.testing.expect(app.syncOnTick(.full));
+    _ = try app.handleKey(.{ .codepoint = 'j' }, 80, 24);
+    try std.testing.expectEqual(second, app.notes[app.note_index].id);
 }

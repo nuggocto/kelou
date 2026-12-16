@@ -11,10 +11,18 @@ pub fn build(b: *std.Build) void {
         "Strip debug info from the installed kelou binary (default: true except debug)",
     ) orelse (optimize != .debug);
 
+    const unicode = b.dependency("uucode", .{
+        .target = target,
+        .optimize = optimize,
+        .build_config_path = b.path("src/unicode_tables.zig"),
+    });
     const vaxis_dep = b.dependency("vaxis", .{
+        .external_uucode = true,
         .target = target,
         .optimize = optimize,
     });
+
+    vaxis_dep.module("vaxis").addImport("uucode", unicode.module("uucode"));
 
     const options = b.addOptions();
     options.addOption([]const u8, "version", manifest.version);

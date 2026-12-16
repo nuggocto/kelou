@@ -1050,3 +1050,43 @@ test "TUI 80x24 footer shows every idle and running-focus hint; Notes, History, 
         try pty.expectCleanExit();
     }
 }
+
+test "Notes scrolls through a tall note to the next one and back to the first line" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(data_home);
+    try tmp.dir.createDir(std.testing.io, "kelou", .default_dir);
+    const db_path = try std.fmt.allocPrintSentinel(allocator, "{s}/kelou/kelou.db", .{data_home}, 0);
+    defer allocator.free(db_path);
+
+    const now_ms: i64 = 1_700_000_000_000;
+    const clk = kelou.clock.Clock.fixed(&now_ms);
+    {
+        var db = try Store.open(db_path, .create, .{ .clock = clk });
+        defer db.close();
+        const id = try db.addTask("Review", clk);
+        const breaks: [31]u8 = @splat('\n');
+        _ = try db.addNote(id, now_ms, "Beginning" ++ breaks ++ "Final-line", clk);
+        _ = try db.addNote(id, now_ms, "SECOND", clk);
+    }
+
+    var pty = try PtyChild.spawnWithSize(allocator, data_home, null, 60, 20);
+    defer pty.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+    try waitForPtyText(allocator, pty.master_fd, &out, "Review", 2_000);
+    out.clearRetainingCapacity();
+    try writeAllFd(pty.master_fd, "n");
+    try waitForPtyText(allocator, pty.master_fd, &out, "Beginning", 2_000);
+    const down: [32]u8 = @splat('j');
+    try writeAllFd(pty.master_fd, &down);
+    try waitForPtyText(allocator, pty.master_fd, &out, "Final-line", 2_000);
+    try waitForPtyText(allocator, pty.master_fd, &out, "SECOND", 2_000);
+    out.clearRetainingCapacity();
+    try writeAllFd(pty.master_fd, "k");
+    try waitForPtyText(allocator, pty.master_fd, &out, "Beginning", 2_000);
+    try writeAllFd(pty.master_fd, "qq");
+    try pty.expectCleanExit();
+}
