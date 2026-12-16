@@ -39,7 +39,7 @@ Installs `/usr/bin/kelou` and pulls in `sqlite`.
 Needs system SQLite (`libsqlite3`) and glibc 2.35 or newer.
 
 ```sh
-VERSION=1.0.2
+VERSION=1.0.3
 URL="https://github.com/nuggocto/kelou/releases/download/v${VERSION}/kelou-${VERSION}-x86_64-linux.tar.gz"
 curl -fsSLO "$URL"
 curl -fsSLO "${URL}.sha256"
@@ -79,6 +79,9 @@ kelou
 - To update, run `git pull` and repeat the install command.
 
 ### Uninstall
+
+If you enabled the Waybar badge, run `kelou setup waybar --restore` before
+removing Kelou. Remove the `custom/kelou` module from Waybar and reload it.
 
 - AUR: `yay -R kelou-bin` (or `sudo pacman -R kelou-bin`)
 - Nix: `nix profile remove kelou`
@@ -126,7 +129,21 @@ across suspend and reboot. Kelou uses your terminal's colours and honours
 
 <img src="docs/waybar.png" width="540" alt="Waybar clock next to Kelou's water drop, countdown and task title">
 
-Add `"custom/kelou"` next to `"clock"` in `modules-center`:
+Already have the `custom/kelou` module? Upgrade Kelou, run the command
+below and reload Waybar to enable the badge.
+
+```sh
+kelou setup waybar
+```
+
+Kelou backs up your existing `style.css` in the `kelou` folder next to it,
+installs the bundled icons and CSS, and adds one import. It leaves your
+module order and click actions alone. Run `kelou setup waybar --restore`
+and reload Waybar to remove the import. Later edits to your stylesheet stay
+in place.
+
+**First time using Waybar with Kelou?** Add `"custom/kelou"` to your preferred
+module list. For example, place it next to the clock in `modules-center`:
 
 ```jsonc
 "modules-center": ["clock", "custom/kelou"],
@@ -155,9 +172,10 @@ as a systemd user service (such as under `uwsm`), `~/.local/bin` may not be on
 `PATH`; use `/home/<user>/.local/bin/kelou` in `exec`, `on-click`, and
 `on-click-right`.
 
-For the optional badge shown above, copy [examples/waybar](examples/waybar)
-to `~/.config/waybar/kelou`. Keep the five SVGs beside `kelou.css` and add
-this line to your Waybar `style.css`:
+Setup expects a writable, regular `style.css` in `$XDG_CONFIG_HOME/waybar`
+(default `~/.config/waybar`). If you manage your stylesheet with symlinks or
+use another location, copy [examples/waybar](https://github.com/nuggocto/kelou/tree/shrek/examples/waybar)
+into a `kelou` directory beside the stylesheet and add this import yourself:
 
 ```css
 @import url("kelou/kelou.css");

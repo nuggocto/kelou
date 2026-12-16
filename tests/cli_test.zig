@@ -1090,3 +1090,63 @@ test "Notes scrolls through a tall note to the next one and back to the first li
     try writeAllFd(pty.master_fd, "qq");
     try pty.expectCleanExit();
 }
+
+test "Waybar setup backs up once and restore keeps later edits" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(home);
+    const dir = try tmp.dir.createDirPathOpen(io, ".config/waybar", .{});
+    defer dir.close(io);
+    const original = "/* existing customisations, no final newline */";
+    try dir.writeFile(io, .{ .sub_path = "style.css", .data = original });
+
+    const setup = &.{ "setup", "waybar" };
+    try expectSetupExit(home, setup, 0);
+    var buf: [512]u8 = undefined;
+    try std.testing.expectEqualStrings(original, try dir.readFile(io, "kelou/style.css.1.bak", &buf));
+    const installed = try dir.readFileAlloc(io, "style.css", allocator, .limited(1024));
+    defer allocator.free(installed);
+    try std.testing.expect(std.mem.indexOf(u8, installed, "kelou/kelou.css") != null);
+    try dir.access(io, "kelou/kelou.css", .{});
+    try expectSetupExit(home, setup, 0);
+    try std.testing.expectEqualStrings(installed, try dir.readFile(io, "style.css", &buf));
+
+    const extra = "/* my later edit */\n";
+    const edited = try std.mem.concat(allocator, u8, &.{ installed, extra });
+    defer allocator.free(edited);
+    try dir.writeFile(io, .{ .sub_path = "style.css", .data = edited });
+    try expectSetupExit(home, &.{ "setup", "waybar", "--restore" }, 0);
+    try std.testing.expectEqualStrings(original ++ extra, try dir.readFile(io, "style.css", &buf));
+    try expectSetupExit(home, setup, 0);
+    try std.testing.expectEqualStrings(original, try dir.readFile(io, "kelou/style.css.1.bak", &buf));
+    try std.testing.expectEqualStrings(original ++ extra, try dir.readFile(io, "kelou/style.css.2.bak", &buf));
+}
+
+test "Waybar setup leaves a customised badge and the active stylesheet intact" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(home);
+    const dir = try tmp.dir.createDirPathOpen(io, ".config/waybar", .{});
+    defer dir.close(io);
+    try dir.createDir(io, "kelou", .default_dir);
+    try dir.writeFile(io, .{ .sub_path = "style.css", .data = "/* original */" });
+    try dir.writeFile(io, .{ .sub_path = "kelou/kelou.css", .data = "/* customised */" });
+    try expectSetupExit(home, &.{ "setup", "waybar" }, 1);
+    var buf: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("/* customised */", try dir.readFile(io, "kelou/kelou.css", &buf));
+    try std.testing.expectEqualStrings("/* original */", try dir.readFile(io, "style.css", &buf));
+}
+
+fn expectSetupExit(home: []const u8, args: []const []const u8, code: u8) !void {
+    const allocator = std.testing.allocator;
+    const result = try runKelou(allocator, home, args);
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = code }, result.term);
+}

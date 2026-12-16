@@ -37,6 +37,14 @@ pub fn databasePath(buf: []u8, env: Env) Error![:0]const u8 {
     return buf[0..total :0];
 }
 
+pub fn waybarDir(buf: []u8, env: Env) Error![:0]const u8 {
+    if (usableAbsolute(env.xdg_config_home)) |xdg| {
+        return joinPath(buf, &.{ trimTrailingSlashes(xdg), "/waybar" });
+    }
+    const home = usableAbsolute(env.home) orelse return error.NoHome;
+    return joinPath(buf, &.{ trimTrailingSlashes(home), "/.config/waybar" });
+}
+
 /// Resolves the daily quotes path (`$XDG_CONFIG_HOME/kelou/quotes.txt` or
 /// `$HOME/.config/kelou/quotes.txt`) into `buf` as a NUL-terminated path.
 pub fn quotesPath(buf: []u8, env: Env) Error![:0]const u8 {

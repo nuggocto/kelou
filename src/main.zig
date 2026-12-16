@@ -62,6 +62,7 @@ pub fn main(init: std.process.Init) !u8 {
         .status_waybar => runStatus(init.io, env, .waybar, &out_w.interface, &err_w.interface),
         .toggle => runToggle(init.io, env, &err_w.interface),
         .open => open.run(init.io, allocator, init.environ_map, &err_w.interface),
+        .setup_waybar => |action| @import("waybar_setup.zig").run(init.io, allocator, env, action, &out_w.interface, &err_w.interface),
         .status_watch => runWatch(init.io, env, &err_w.interface),
     };
 }

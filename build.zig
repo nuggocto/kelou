@@ -91,6 +91,9 @@ fn createRootModule(
             .{ .name = "vaxis", .module = vaxis_dep.module("vaxis") },
         },
     });
+    inline for (@import("src/waybar_setup.zig").asset_names) |name| {
+        mod.addAnonymousImport(name, .{ .root_source_file = b.path("examples/waybar/" ++ name) });
+    }
     mod.addOptions("build_options", options);
     mod.linkSystemLibrary("sqlite3", .{});
     return mod;

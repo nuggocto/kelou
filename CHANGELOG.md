@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.3 - 2026-12-16
+
+Kelou now ships a Waybar badge with a water drop for focus, a cup for breaks
+and a sunrise when time is up. Upgrading leaves your desktop unchanged.
+
+- If you already use `custom/kelou`, run `kelou setup waybar` and reload
+  Waybar. Kelou backs up your stylesheet and installs the theme and icons.
+- Run `kelou setup waybar --restore` and reload Waybar to remove the badge
+  without losing later edits to your stylesheet.
+
 ## 1.0.2 - 2026-12-16
 
 Kelou uses less memory when scrolling through long notes and ships a smaller
