@@ -189,7 +189,7 @@ relative. Only the TUI (`kelou`) creates the directory and database file.
   stderr message and exits `1`. Both one-shot status commands read the clock
   after the last database read so time spent waiting for a lock counts toward
   the interval.
-- `kelou setup waybar [--restore]`: enables or removes the optional badge for
+- `kelou setup waybar [--adopt | --restore]`: enables or removes the optional badge for
   an existing Waybar module. It never opens the database or signals Waybar.
 - `kelou toggle`: pauses a running interval or resumes a paused one inside
   `BEGIN IMMEDIATE`. Does nothing and exits `0` when idle, expired, or before
@@ -257,9 +257,13 @@ before atomically replacing `style.css` with a copy that includes the import.
 Repeating setup leaves the existing import and backup alone.
 
 Setup requires an existing writable, regular stylesheet up to 1 MiB. It
-refuses to replace symlinks, custom versions of the bundled files or a manual
-import. It leaves the module definition and placement in your Waybar config
-alone so you can keep custom click actions and layouts.
+leaves symlinks, custom badge files and your module configuration alone.
+
+For a manual installation, setup checks for one standalone
+`@import url("kelou/kelou.css");` line and compares all six files with the
+embedded copies. If they match, it offers `kelou setup waybar --adopt`.
+Only that command backs up the manual stylesheet and marks the import at
+its original position. Repeating it creates no additional backups.
 
 `kelou setup waybar --restore` removes only the marked import block. That
 keeps subsequent edits to the rest of the stylesheet. The backups and badge

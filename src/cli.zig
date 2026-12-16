@@ -25,7 +25,7 @@ pub const usage =
     \\  kelou --version
     \\  kelou status [--waybar [--watch]]
     \\  kelou toggle
-    \\  kelou setup waybar [--restore]
+    \\  kelou setup waybar [--adopt | --restore]
     \\  kelou open
     \\
 ;
@@ -54,6 +54,7 @@ pub fn parse(args: []const []const u8) ParseError!Command {
     if (std.mem.eql(u8, head, "setup")) {
         if (args.len < 2 or !std.mem.eql(u8, args[1], "waybar")) return error.InvalidArguments;
         if (args.len == 2) return .{ .setup_waybar = .install };
+        if (args.len == 3 and std.mem.eql(u8, args[2], "--adopt")) return .{ .setup_waybar = .adopt };
         if (args.len == 3 and std.mem.eql(u8, args[2], "--restore")) return .{ .setup_waybar = .restore };
         return error.InvalidArguments;
     }
@@ -87,6 +88,7 @@ test "parse handles every valid command and rejects unknown or extra args" {
         .{ .args = &.{"toggle"}, .want = .toggle },
         .{ .args = &.{"open"}, .want = .open },
         .{ .args = &.{ "setup", "waybar" }, .want = .{ .setup_waybar = .install } },
+        .{ .args = &.{ "setup", "waybar", "--adopt" }, .want = .{ .setup_waybar = .adopt } },
         .{ .args = &.{ "setup", "waybar", "--restore" }, .want = .{ .setup_waybar = .restore } },
         .{ .args = &.{ "setup", "waybar", "--force" }, .want = error.InvalidArguments },
         .{ .args = &.{"bogus"}, .want = error.UnknownCommand },

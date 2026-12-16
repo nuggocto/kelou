@@ -1150,3 +1150,45 @@ fn expectSetupExit(home: []const u8, args: []const []const u8, code: u8) !void {
     defer allocator.free(result.stderr);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = code }, result.term);
 }
+
+test "Waybar adoption requires consent and preserves surrounding rules" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try test_support.tempDirAbsPath(allocator, &tmp);
+    defer allocator.free(home);
+    const dir = try tmp.dir.createDirPathOpen(io, ".config/waybar", .{});
+    defer dir.close(io);
+    const setup = &.{ "setup", "waybar" };
+    const adopt = &.{ "setup", "waybar", "--adopt" };
+    const restore = &.{ "setup", "waybar", "--restore" };
+    const line = "@import url(\"kelou/kelou.css\");\n";
+    const manual = "/* before */\n" ++ line ++ "/* after */\n";
+    var buf: [512]u8 = undefined;
+
+    try dir.writeFile(io, .{ .sub_path = "style.css", .data = "" });
+    try expectSetupExit(home, setup, 0);
+    try dir.writeFile(io, .{ .sub_path = "style.css", .data = manual });
+    try expectSetupExit(home, setup, 0);
+    try expectSetupExit(home, restore, 0);
+    try std.testing.expectEqualStrings(manual, try dir.readFile(io, "style.css", &buf));
+
+    try expectSetupExit(home, adopt, 0);
+    try expectSetupExit(home, adopt, 0);
+    try std.testing.expectEqualStrings(manual, try dir.readFile(io, "kelou/style.css.2.bak", &buf));
+    try std.testing.expectError(error.FileNotFound, dir.access(io, "kelou/style.css.3.bak", .{}));
+    try expectSetupExit(home, restore, 0);
+    try std.testing.expectEqualStrings("/* before */\n/* after */\n", try dir.readFile(io, "style.css", &buf));
+
+    for ([_][]const u8{ line ++ line, "/*\n" ++ line ++ "*/", "" }) |invalid| {
+        try dir.writeFile(io, .{ .sub_path = "style.css", .data = invalid });
+        try expectSetupExit(home, adopt, 1);
+        try std.testing.expectEqualStrings(invalid, try dir.readFile(io, "style.css", &buf));
+    }
+    try dir.writeFile(io, .{ .sub_path = "style.css", .data = manual });
+    try dir.writeFile(io, .{ .sub_path = "kelou/tea-symbolic.svg", .data = "custom" });
+    try expectSetupExit(home, adopt, 1);
+    try std.testing.expectEqualStrings(manual, try dir.readFile(io, "style.css", &buf));
+    try std.testing.expectEqualStrings("custom", try dir.readFile(io, "kelou/tea-symbolic.svg", &buf));
+}

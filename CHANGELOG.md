@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4 - 2026-12-16
+
+Kelou can now manage a Waybar badge you installed by hand.
+
+- Run `kelou setup waybar` to check your existing import, stylesheet and five icons.
+- If they match, run `kelou setup waybar --adopt` to back up your stylesheet and mark the import in place.
+- Custom badge files and duplicate imports stay untouched.
+
 ## 1.0.3 - 2026-12-16
 
 Kelou now ships a Waybar badge with a water drop for focus, a cup for breaks

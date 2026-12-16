@@ -15,7 +15,7 @@ const css_import = "@import url(\"kelou/kelou.css\");";
 const block = "\n/* Added by kelou setup waybar */\n" ++ css_import ++ "\n";
 const max_style_bytes = 1024 * 1024;
 
-pub const Action = enum { install, restore };
+pub const Action = enum { install, adopt, restore };
 
 pub fn run(
     io: std.Io,
@@ -36,7 +36,8 @@ pub fn run(
             error.FileNotFound => "expected an existing Waybar style.css",
             error.UnsafeStylesheet => "style.css must be a writable regular file, not a symlink",
             error.AssetConflict => "existing badge files differ. Move the kelou directory aside first",
-            error.ManualImport => "found a manual kelou/kelou.css import. Leave it in place or remove it by hand",
+            error.ManualImport => "expected one standalone Kelou import and unmodified badge files. Left the manual setup unchanged",
+            error.NoImport => "no manual badge to adopt. Run kelou setup waybar first",
             error.StreamTooLong => "style.css exceeds 1 MiB",
             else => @errorName(e),
         };
@@ -57,9 +58,18 @@ fn apply(io: std.Io, allocator: std.mem.Allocator, path: []const u8, action: Act
     const style = try dir.readFileAlloc(io, "style.css", allocator, .limited(max_style_bytes + block.len + 1));
     defer allocator.free(style);
     const index = std.mem.indexOf(u8, style, block);
-    if (index == null and std.mem.indexOf(u8, style, "kelou/kelou.css") != null) return error.ManualImport;
+    const references = std.mem.count(u8, style, "kelou/kelou.css");
+    if (references > 1) return error.ManualImport;
+    if (index == null and references == 1) {
+        if (style.len > max_style_bytes) return error.StreamTooLong;
+        return adoptManual(io, dir, stat.permissions, style, action, out);
+    }
 
     switch (action) {
+        .adopt => {
+            if (index == null) return error.NoImport;
+            try out.writeAll("Waybar badge already managed.\n");
+        },
         .install => {
             if (index == null and style.len > max_style_bytes) return error.StreamTooLong;
             dir.createDir(io, "kelou", .default_dir) catch |e| if (e != error.PathAlreadyExists) return e;
@@ -70,27 +80,56 @@ fn apply(io: std.Io, allocator: std.mem.Allocator, path: []const u8, action: Act
 
             var backup_buf: [64]u8 = undefined;
             const backup = try saveBackup(io, badge, style, &backup_buf);
-            try writeStyle(io, dir, stat.permissions, style, block);
+            try writeStyle(io, dir, stat.permissions, style, block, "");
             try out.print("Backed up style.css to {s}/kelou/{s}\n", .{ path, backup });
             try out.writeAll("Badge enabled. Reload Waybar. If you need the custom/kelou module, see https://github.com/nuggocto/kelou#bar\n");
         },
         .restore => {
             // Removing our own block preserves edits made after installation.
             const start = index orelse return out.writeAll("No Waybar badge to restore.\n");
-            try writeStyle(io, dir, stat.permissions, style[0..start], style[start + block.len ..]);
+            try writeStyle(io, dir, stat.permissions, style[0..start], "", style[start + block.len ..]);
             try out.writeAll("Removed the badge import. Reload Waybar. Backups and icons remain in the kelou directory.\n");
         },
     }
 }
 
+fn adoptManual(io: std.Io, dir: Dir, permissions: std.Io.File.Permissions, style: []const u8, action: Action, out: *std.Io.Writer) !void {
+    const start = std.mem.indexOf(u8, style, css_import) orelse return error.ManualImport;
+    const end = start + css_import.len;
+    if (start > 0 and style[start - 1] != '\n') return error.ManualImport;
+    if (end < style.len and style[end] != '\n') return error.ManualImport;
+
+    // A standalone line can still be inside a multiline comment.
+    const before = style[0..start];
+    if (std.mem.count(u8, before, "/*") != std.mem.count(u8, before, "*/")) return error.ManualImport;
+    const badge = dir.openDir(io, "kelou", .{ .follow_symlinks = false }) catch return error.ManualImport;
+    defer badge.close(io);
+    inline for (asset_names) |name| {
+        checkAsset(io, badge, name, @embedFile(name)) catch return error.ManualImport;
+    }
+
+    if (action != .adopt) {
+        return out.writeAll("Matching manual badge found. Run kelou setup waybar --adopt to let Kelou manage it. No files changed.\n");
+    }
+    const after = style[if (end < style.len) end + 1 else end..];
+    var backup_buf: [64]u8 = undefined;
+    const backup = try saveBackup(io, badge, style, &backup_buf);
+    try writeStyle(io, dir, permissions, before, block, after);
+    try out.print("Adopted the Waybar badge. Original saved in kelou/{s}.\n", .{backup});
+}
+
 fn installAsset(io: std.Io, dir: Dir, name: []const u8, comptime contents: []const u8) !void {
-    const stat = dir.statFile(io, name, .{ .follow_symlinks = false }) catch |e| {
+    checkAsset(io, dir, name, contents) catch |e| {
         if (e != error.FileNotFound) return e;
         var file = try dir.createFileAtomic(io, name, .{});
         defer file.deinit(io);
         try file.file.writeStreamingAll(io, contents);
         return file.link(io);
     };
+}
+
+fn checkAsset(io: std.Io, dir: Dir, name: []const u8, comptime contents: []const u8) !void {
+    const stat = try dir.statFile(io, name, .{ .follow_symlinks = false });
     if (stat.kind != .file or stat.size != contents.len) return error.AssetConflict;
     var buf: [contents.len + 1]u8 = undefined;
     const existing = try dir.readFile(io, name, &buf);
@@ -113,10 +152,11 @@ fn saveBackup(io: std.Io, dir: Dir, style: []const u8, buf: []u8) ![]const u8 {
     return error.TooManyBackups;
 }
 
-fn writeStyle(io: std.Io, dir: Dir, permissions: std.Io.File.Permissions, first: []const u8, last: []const u8) !void {
+fn writeStyle(io: std.Io, dir: Dir, permissions: std.Io.File.Permissions, first: []const u8, middle: []const u8, last: []const u8) !void {
     var file = try dir.createFileAtomic(io, "style.css", .{ .replace = true, .permissions = permissions });
     defer file.deinit(io);
     try file.file.writeStreamingAll(io, first);
+    try file.file.writeStreamingAll(io, middle);
     try file.file.writeStreamingAll(io, last);
     try file.file.setPermissions(io, permissions);
     try file.file.sync(io);

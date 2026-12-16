@@ -39,7 +39,7 @@ Installs `/usr/bin/kelou` and pulls in `sqlite`.
 Needs system SQLite (`libsqlite3`) and glibc 2.35 or newer.
 
 ```sh
-VERSION=1.0.3
+VERSION=1.0.4
 URL="https://github.com/nuggocto/kelou/releases/download/v${VERSION}/kelou-${VERSION}-x86_64-linux.tar.gz"
 curl -fsSLO "$URL"
 curl -fsSLO "${URL}.sha256"
@@ -141,6 +141,12 @@ installs the bundled icons and CSS, and adds one import. It leaves your
 module order and click actions alone. Run `kelou setup waybar --restore`
 and reload Waybar to remove the import. Later edits to your stylesheet stay
 in place.
+
+**Already copied the badge by hand?** Run `kelou setup waybar` to check it.
+If the import and all six files match, Kelou offers `kelou setup waybar --adopt`.
+This saves a backup and marks the import in place. The badge looks the same.
+After adoption, `--restore` removes the import. Keep your manual setup if
+you want to manage it yourself.
 
 **First time using Waybar with Kelou?** Add `"custom/kelou"` to your preferred
 module list. For example, place it next to the clock in `modules-center`:
