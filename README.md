@@ -124,6 +124,8 @@ across suspend and reboot. Kelou uses your terminal's colours and honours
 
 #### Waybar (Hyprland)
 
+<img src="docs/waybar.png" width="540" alt="Waybar clock next to Kelou's water drop, countdown and task title">
+
 Add `"custom/kelou"` next to `"clock"` in `modules-center`:
 
 ```jsonc
@@ -153,18 +155,17 @@ as a systemd user service (such as under `uwsm`), `~/.local/bin` may not be on
 `PATH`; use `/home/<user>/.local/bin/kelou` in `exec`, `on-click`, and
 `on-click-right`.
 
-Restart Waybar after saving the config (`killall waybar && waybar &`, or your
-session's reload command).
-
-Kelou sets CSS classes on the Waybar module (`focus`, `break`, `running`,
-`paused`, `expired`, `idle`). Example rules for `style.css`:
+For the optional badge shown above, copy [examples/waybar](examples/waybar)
+to `~/.config/waybar/kelou`. Keep the five SVGs beside `kelou.css` and add
+this line to your Waybar `style.css`:
 
 ```css
-#custom-kelou.focus.running { color: #e06c75; }
-#custom-kelou.break.running { color: #98c379; }
-#custom-kelou.paused        { color: #e5c07b; }
-#custom-kelou.expired       { color: #c678dd; font-weight: bold; }
+@import url("kelou/kelou.css");
 ```
+
+Reload Waybar after saving. The drop marks focus, the cup marks a break,
+and the sunrise means time is up. The badge disappears when idle.
+For custom styles, see the [Waybar CSS classes](docs/book.md#waybar-watcher).
 
 #### Omarchy Shell (Omarchy 4.5+)
 

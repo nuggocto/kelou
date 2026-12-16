@@ -241,6 +241,17 @@ Waybar module example:
 }
 ```
 
+Waybar applies two classes to `#custom-kelou` during an interval. The first
+identifies the phase (`focus` or `break`) and the second gives its state
+(`running`, `paused` or `expired`). Idle and error each have a single class.
+
+The [optional Waybar badge](../examples/waybar/kelou.css) uses these classes
+to switch icons. GTK draws the icon to the left of the text, so a long task
+title can be shortened without hiding the icon or countdown. The SVGs use
+the GTK theme colours and need no icon font. Keep them in the same directory
+as the stylesheet. The badge adds 48 pixels of horizontal padding, so on a
+narrow bar you may want to lower `max-length`. Hover for the full task title.
+
 On Omarchy 4.5+, Omarchy Shell runs a command on an interval instead of reading
 a stream, so its bar module polls `kelou status --waybar` every second with
 `kelou open` and `kelou toggle` for clicks. Both `kelou status --waybar` and

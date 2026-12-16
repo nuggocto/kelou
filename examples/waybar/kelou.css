@@ -1,0 +1,54 @@
+/* Override these GTK colours here if Waybar uses its own palette. */
+@define-color kelou_focus mix(@theme_selected_bg_color, @theme_fg_color, 0.12);
+@define-color kelou_break @success_color;
+@define-color kelou_pause mix(@warning_color, @theme_fg_color, 0.40);
+@define-color kelou_end @error_color;
+
+#custom-kelou.running,
+#custom-kelou.paused,
+#custom-kelou.expired,
+#custom-kelou.error {
+  margin: 4px 2px;
+  padding: 0 10px 0 38px;
+  border-radius: 8px;
+  background-repeat: no-repeat;
+  background-position: 6px center, left center;
+  background-size: 18px 18px, 30px 100%;
+  box-shadow: inset 0 0 0 1px alpha(currentColor, 0.18);
+  /* The SVGs use the symbolic success slot so the ink can differ from the text. */
+  -gtk-icon-palette: success @theme_bg_color;
+  font-feature-settings: "tnum";
+}
+
+#custom-kelou.focus.running {
+  color: mix(@kelou_focus, @theme_fg_color, 0.7);
+  background-color: alpha(@kelou_focus, 0.11);
+  background-image: -gtk-recolor(url("drop-symbolic.svg")), image(@kelou_focus);
+}
+
+#custom-kelou.break.running {
+  color: mix(@kelou_break, @theme_fg_color, 0.7);
+  background-color: alpha(@kelou_break, 0.11);
+  background-image: -gtk-recolor(url("tea-symbolic.svg")), image(@kelou_break);
+}
+
+#custom-kelou.paused {
+  color: mix(@kelou_pause, @theme_fg_color, 0.7);
+  background-color: alpha(@kelou_pause, 0.11);
+  background-image: -gtk-recolor(url("pause-symbolic.svg")), image(@kelou_pause);
+}
+
+#custom-kelou.expired,
+#custom-kelou.error {
+  color: mix(@kelou_end, @theme_fg_color, 0.7);
+  background-color: alpha(@kelou_end, 0.14);
+  background-image: -gtk-recolor(url("sunrise-symbolic.svg")), image(@kelou_end);
+}
+
+#custom-kelou.error {
+  background-image: -gtk-recolor(url("alert-symbolic.svg")), image(@kelou_end);
+}
+
+#custom-kelou:not(.idle):hover {
+  box-shadow: inset 0 0 0 1px alpha(currentColor, 0.7);
+}
