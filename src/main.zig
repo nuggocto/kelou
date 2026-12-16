@@ -110,7 +110,7 @@ fn runStatus(
 ) u8 {
     var db_buf: [paths.max_path_bytes]u8 = undefined;
     const db_path = paths.databasePath(&db_buf, env) catch |err| return failPath(io, err);
-    return commands.status(io, db_path, clock.nowMs(io), format, stdout, stderr);
+    return commands.status(io, db_path, clock.Clock.system(&io), format, stdout, stderr);
 }
 
 fn runToggle(io: std.Io, env: paths.Env, stderr: *std.Io.Writer) u8 {

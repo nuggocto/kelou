@@ -265,8 +265,8 @@ const AppState = struct {
     selection: view.Selection = .{},
     mode: Mode = .main,
     edit_task: ?TaskTarget = null,
-    edit_title_buf: [task.max_title_bytes]u8 = undefined,
-    edit_title_len: usize = 0,
+    original_title_buf: [task.max_title_bytes]u8 = undefined,
+    original_title_len: usize = 0,
     confirm_delete: ?TaskTarget = null,
     notes_task: ?TaskTarget = null,
     notes_title_buf: [task.max_title_bytes]u8 = undefined,
@@ -295,6 +295,7 @@ const AppState = struct {
     focus_input: vaxis.widgets.TextInput,
     rest_input: vaxis.widgets.TextInput,
     settings_field: SettingsField = .focus,
+    original_settings: store.Settings = .{},
     settings_southern: bool = false,
     prng: std.Random.DefaultPrng,
     particles: particles.Field = .{},
@@ -431,8 +432,13 @@ const AppState = struct {
         return self.notes_title_buf[0..self.notes_title_len];
     }
 
-    fn editOriginalTitle(self: *const AppState) []const u8 {
-        return self.edit_title_buf[0..self.edit_title_len];
+    fn rememberTitle(self: *AppState, title: []const u8) void {
+        @memcpy(self.original_title_buf[0..title.len], title);
+        self.original_title_len = title.len;
+    }
+
+    fn originalTitle(self: *const AppState) []const u8 {
+        return self.original_title_buf[0..self.original_title_len];
     }
 
     fn leaveNotesView(self: *AppState, msg: ?[]const u8) void {
@@ -533,7 +539,16 @@ const AppState = struct {
         self.todo_truncated = capped_todo.truncated;
         self.done_today = capped_done.items;
         self.done_today_truncated = capped_done.truncated;
-        _ = self.selected();
+        const sel = self.selected();
+        if (self.confirm_delete) |pending| {
+            if (sel == null or sel.?.id != pending.id or sel.?.created_at_ms != pending.created_at_ms or
+                !std.mem.eql(u8, sel.?.title, self.originalTitle()))
+            {
+                self.mode = .main;
+                self.confirm_delete = null;
+                self.setStaticMessage(storeErrorMessage(error.TaskChanged));
+            }
+        }
 
         if (self.quote_loaded_day == null or self.quote_loaded_day.? != day_num) {
             self.loadQuoteForDay(day_num);
@@ -796,8 +811,7 @@ const AppState = struct {
                     return .none;
                 };
                 self.edit_task = .{ .id = sel.id, .created_at_ms = sel.created_at_ms };
-                @memcpy(self.edit_title_buf[0..sel.title.len], sel.title);
-                self.edit_title_len = sel.title.len;
+                self.rememberTitle(sel.title);
                 self.setStaticMessage(null);
                 self.mode = .edit_title;
             },
@@ -809,6 +823,7 @@ const AppState = struct {
                 const sel = self.requireSelected() orelse return .none;
                 var pbuf: [view.max_delete_prompt_bytes]u8 = undefined;
                 self.setDynamicMessage("{s}", .{view.formatDeletePrompt(&pbuf, sel.title)});
+                self.rememberTitle(sel.title);
                 self.confirm_delete = .{ .id = sel.id, .created_at_ms = sel.created_at_ms };
                 self.mode = .confirm_delete;
             },
@@ -854,7 +869,10 @@ const AppState = struct {
 
         if (isConfirmYes(key)) {
             if (target) |t| {
-                self.applyTaskAction(.{ .delete_task = t.id }, t.created_at_ms);
+                self.applyTaskAction(.{ .delete_task = .{
+                    .id = t.id,
+                    .expected_title = self.originalTitle(),
+                } }, t.created_at_ms);
             }
         }
         return .none;
@@ -991,14 +1009,13 @@ const AppState = struct {
 
     fn openSettingsForm(self: *AppState) void {
         var buf: [16]u8 = undefined;
-        const focus_min = @divExact(self.loaded.durations.focus_ms, timer.ms_per_minute);
-        const rest_min = @divExact(self.loaded.durations.rest_ms, timer.ms_per_minute);
+        self.original_settings = store.Settings.fromLoaded(self.loaded);
 
-        const focus_str = std.fmt.bufPrint(&buf, "{d}", .{focus_min}) catch return;
+        const focus_str = std.fmt.bufPrint(&buf, "{d}", .{self.original_settings.focus_minutes}) catch return;
         self.focus_input.clearRetainingCapacity();
         self.focus_input.insertSliceAtCursor(focus_str) catch return;
 
-        const rest_str = std.fmt.bufPrint(&buf, "{d}", .{rest_min}) catch return;
+        const rest_str = std.fmt.bufPrint(&buf, "{d}", .{self.original_settings.rest_minutes}) catch return;
         self.rest_input.clearRetainingCapacity();
         self.rest_input.insertSliceAtCursor(rest_str) catch return;
 
@@ -1112,7 +1129,7 @@ const AppState = struct {
                 db.renameTask(
                     target.id,
                     target.created_at_ms,
-                    self.editOriginalTitle(),
+                    self.originalTitle(),
                     valid,
                 ) catch |err| {
                     if (err == error.TaskChanged) {
@@ -1171,7 +1188,15 @@ const AppState = struct {
             const focus_min: u16 = @intCast(@divExact(durations.focus_ms, timer.ms_per_minute));
             const rest_min: u16 = @intCast(@divExact(durations.rest_ms, timer.ms_per_minute));
             const db = self.requireDb() orelse return .none;
-            db.setSettings(focus_min, rest_min, self.settings_southern) catch |err| {
+            db.setSettings(self.original_settings, .{
+                .focus_minutes = focus_min,
+                .rest_minutes = rest_min,
+                .southern_seasons = self.settings_southern,
+            }) catch |err| {
+                if (err == error.SettingsChanged) {
+                    self.mode = .main;
+                    self.reloadOrReport();
+                }
                 self.setStaticMessage(storeErrorMessage(err));
                 return .none;
             };
@@ -2106,58 +2131,20 @@ fn drawRoundedBox(
         .height = rect.h,
     });
 
-    box.writeCell(0, 0, .{ .char = .{ .grapheme = "╭", .width = 1 }, .style = border_style });
-    var col: u16 = 1;
+    _ = box.child(.{ .border = .{ .where = .all, .style = border_style } });
     const title_w: u16 = @intCast(box.gwidth(title));
     if (title_w > 0 and title_w + 5 <= rect.w) {
         const suffix_w: u16 = @intCast(box.gwidth(title_suffix));
         const show_suffix = view.cardTitleSuffixFits(rect.w, title_w, suffix_w);
-        box.writeCell(1, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = border_style });
-        box.writeCell(2, 0, .{ .char = .{ .grapheme = " ", .width = 1 }, .style = border_style });
+        printAt(box, 0, 2, " ", border_style);
         printAt(box, 0, 3, title, title_style);
         var after_title: u16 = 3 + title_w;
         if (show_suffix) {
             printAt(box, 0, after_title, title_suffix, suffix_style);
             after_title += suffix_w;
         }
-        box.writeCell(after_title, 0, .{
-            .char = .{ .grapheme = " ", .width = 1 },
-            .style = border_style,
-        });
-        col = after_title + 1;
+        printAt(box, 0, after_title, " ", border_style);
     }
-    while (col + 1 < rect.w) : (col += 1) {
-        box.writeCell(col, 0, .{ .char = .{ .grapheme = "─", .width = 1 }, .style = border_style });
-    }
-    box.writeCell(rect.w - 1, 0, .{
-        .char = .{ .grapheme = "╮", .width = 1 },
-        .style = border_style,
-    });
-
-    var r: u16 = 1;
-    while (r + 1 < rect.h) : (r += 1) {
-        box.writeCell(0, r, .{ .char = .{ .grapheme = "│", .width = 1 }, .style = border_style });
-        box.writeCell(rect.w - 1, r, .{
-            .char = .{ .grapheme = "│", .width = 1 },
-            .style = border_style,
-        });
-    }
-
-    box.writeCell(0, rect.h - 1, .{
-        .char = .{ .grapheme = "╰", .width = 1 },
-        .style = border_style,
-    });
-    col = 1;
-    while (col + 1 < rect.w) : (col += 1) {
-        box.writeCell(col, rect.h - 1, .{
-            .char = .{ .grapheme = "─", .width = 1 },
-            .style = border_style,
-        });
-    }
-    box.writeCell(rect.w - 1, rect.h - 1, .{
-        .char = .{ .grapheme = "╯", .width = 1 },
-        .style = border_style,
-    });
 }
 
 fn drawScrollingList(
@@ -2865,6 +2852,7 @@ fn storeErrorMessage(err: ReloadError) []const u8 {
         => |title_err| titleErrorMessage(title_err),
         error.InvalidDuration => "Durations must be whole minutes from 1 to 180",
         error.TaskChanged => "That task changed in another window",
+        error.SettingsChanged => "Settings changed in another window. Press t to try again",
         error.TaskNotFound => "That task no longer exists",
         error.TaskCompleted => "That task is already done",
         error.DuplicateTitle => "Already in your list",
@@ -3067,4 +3055,78 @@ test "settings form saves valid durations and closes" {
     var title_buf: [task.max_title_bytes]u8 = undefined;
     const disk = try ro.load(&title_buf);
     try std.testing.expectEqual(expected, disk.durations);
+}
+
+test "task deletion rejects renames and completion before and after a refresh" {
+    for ([_]bool{ false, true }) |refresh| {
+        var ctx = try TestApp.init(std.testing.allocator);
+        defer ctx.deinit(std.testing.allocator);
+        const app = &ctx.app;
+        var other = try store.Store.open(ctx.db_path, .read_write, .{});
+        defer other.close();
+        const t: i64 = 1_700_000_000_000;
+        const clk = clock.Clock.fixed(&t);
+        const id = try other.addTask("Original", clk);
+        _ = try other.addNote(id, t, "Keep this", clk);
+        try app.reload();
+
+        for ([_]bool{ false, true }) |complete| {
+            _ = try app.handleKey(.{ .codepoint = 'x' }, 80, 24);
+            try std.testing.expect(app.isDeleteConfirm());
+            if (complete) {
+                _ = try other.applyToTask(.{ .mark_done = id }, t, clk);
+            } else {
+                try other.renameTask(id, t, "Original", "Revised");
+            }
+            if (refresh) {
+                try std.testing.expect(app.syncOnTick(.full));
+                try std.testing.expectEqual(Mode.main, app.mode);
+            }
+            _ = try app.handleKey(.{ .codepoint = 'y' }, 80, 24);
+            var buf: [task.max_note_bytes]u8 = undefined;
+            try std.testing.expectEqualStrings("Keep this", (try other.latestNote(id, &buf)).?);
+            if (!complete) try std.testing.expectEqualStrings("Revised", app.currentTitle().?);
+        }
+    }
+}
+
+test "settings merge independent edits even if the form has seen a refresh" {
+    for ([_]bool{ false, true }) |refresh| {
+        var ctx = try TestApp.init(std.testing.allocator);
+        defer ctx.deinit(std.testing.allocator);
+        const app = &ctx.app;
+        var other = try store.Store.open(ctx.db_path, .read_write, .{});
+        defer other.close();
+        app.openSettingsForm();
+        try other.setSettings(.{}, .{ .rest_minutes = 10, .southern_seasons = true });
+        if (refresh) try std.testing.expect(app.syncOnTick(.full));
+        app.focus_input.clearRetainingCapacity();
+        try sendSettingsAscii(app, "30");
+        _ = try app.handleSettingsInputKey(.{ .codepoint = vaxis.Key.enter });
+
+        try std.testing.expectEqual(Mode.main, app.mode);
+        var buf: [task.max_title_bytes]u8 = undefined;
+        const saved = try other.load(&buf);
+        try std.testing.expectEqual(try timer.Durations.initMinutes(30, 10), saved.durations);
+        try std.testing.expect(saved.southern_seasons);
+    }
+}
+
+test "conflicting settings saves report the conflict and apply no partial edits" {
+    var ctx = try TestApp.init(std.testing.allocator);
+    defer ctx.deinit(std.testing.allocator);
+    const app = &ctx.app;
+    var other = try store.Store.open(ctx.db_path, .read_write, .{});
+    defer other.close();
+    app.openSettingsForm();
+    try other.setSettings(.{}, .{ .focus_minutes = 35 });
+    app.focus_input.clearRetainingCapacity();
+    try sendSettingsAscii(app, "30");
+    app.settings_southern = true;
+    _ = try app.handleSettingsInputKey(.{ .codepoint = vaxis.Key.enter });
+
+    try std.testing.expectEqual(Mode.main, app.mode);
+    try std.testing.expectEqualStrings(storeErrorMessage(error.SettingsChanged), app.activeMessage().?);
+    try std.testing.expectEqual(try timer.Durations.initMinutes(35, 5), app.loaded.durations);
+    try std.testing.expect(!app.loaded.southern_seasons);
 }

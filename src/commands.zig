@@ -24,7 +24,7 @@ const FilePresence = enum {
 pub fn status(
     io: std.Io,
     db_path: [:0]const u8,
-    now_ms: i64,
+    time_source: clock.Clock,
     format: StatusFormat,
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
@@ -52,13 +52,22 @@ pub fn status(
         return failStatus(stdout, stderr, db_path, err, waybar.errorReason(err), format);
     };
 
+    if (loaded.snapshot.timer == .idle) return 0;
+    var note_buf: [task.max_note_bytes]u8 = undefined;
+    const latest_note = if (format == .waybar and loaded.snapshot.current != null)
+        db.latestNote(loaded.snapshot.current.?, &note_buf) catch |err| {
+            return failStatus(stdout, stderr, db_path, err, waybar.errorReason(err), format);
+        }
+    else
+        null;
+
+    // SQLite may have waited for a writer. Sample time after the last read.
+    const now_ms = time_source.nowMs();
     const state = timer_mod.stateAt(loaded.snapshot.timer, now_ms);
     const remaining_ms = timer_mod.remainingMs(loaded.snapshot.timer, now_ms);
     const title = loaded.currentTitle(&title_buf);
     var bar_buf: [bar.max_text_len]u8 = undefined;
     const display = bar.render(&bar_buf, state, remaining_ms, title);
-
-    if (display.text.len == 0) return 0;
 
     switch (format) {
         .plain => {
@@ -67,20 +76,6 @@ pub fn status(
             };
         },
         .waybar => {
-            var note_buf: [task.max_note_bytes]u8 = undefined;
-            const latest_note: ?[]const u8 = if (loaded.snapshot.current) |cur_id|
-                db.latestNote(cur_id, &note_buf) catch |err| {
-                    return failStatus(
-                        stdout,
-                        stderr,
-                        db_path,
-                        err,
-                        waybar.errorReason(err),
-                        format,
-                    );
-                }
-            else
-                null;
             var tip_buf: [waybar.max_tooltip_bytes]u8 = undefined;
             const tooltip = waybar.formatTooltip(&tip_buf, title, latest_note);
             var line_buf: [waybar.max_line_bytes]u8 = undefined;
@@ -202,7 +197,7 @@ test "status and toggle on missing or empty file exit 0 silently and create noth
 
     try std.testing.expectEqual(
         @as(u8, 0),
-        status(std.testing.io, path, now_ms, .plain, &out, &err),
+        status(std.testing.io, path, clock.Clock.fixed(&now_ms), .plain, &out, &err),
     );
     try std.testing.expectEqual(
         @as(u8, 0),
@@ -217,7 +212,7 @@ test "status and toggle on missing or empty file exit 0 silently and create noth
     empty.close(std.testing.io);
     try std.testing.expectEqual(
         @as(u8, 0),
-        status(std.testing.io, path, now_ms, .plain, &out, &err),
+        status(std.testing.io, path, clock.Clock.fixed(&now_ms), .plain, &out, &err),
     );
     try std.testing.expectEqual(
         @as(u8, 0),
@@ -251,20 +246,20 @@ test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, 
         var err = std.Io.Writer.fixed(&eb);
         try std.testing.expectEqual(
             @as(u8, 0),
-            status(std.testing.io, path, now_ms, .plain, &out, &err),
+            status(std.testing.io, path, clock.Clock.fixed(&now_ms), .plain, &out, &err),
         );
         try std.testing.expectEqualStrings("18:42 · Fix nav\n", out.buffered());
         try std.testing.expectEqual(
             @as(u8, 0),
             toggle(std.testing.io, path, clock.Clock.fixed(&now_ms), .{}, &err),
         );
+        const resume_ms = now_ms + 60_000;
         out = std.Io.Writer.fixed(&ob);
         try std.testing.expectEqual(
             @as(u8, 0),
-            status(std.testing.io, path, now_ms + 60_000, .plain, &out, &err),
+            status(std.testing.io, path, clock.Clock.fixed(&resume_ms), .plain, &out, &err),
         );
         try std.testing.expectEqualStrings("Paused · 18:42 · Fix nav\n", out.buffered());
-        const resume_ms = now_ms + 60_000;
         try std.testing.expectEqual(
             @as(u8, 0),
             toggle(std.testing.io, path, clock.Clock.fixed(&resume_ms), .{}, &err),
@@ -273,7 +268,7 @@ test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, 
         out = std.Io.Writer.fixed(&ob);
         try std.testing.expectEqual(
             @as(u8, 0),
-            status(std.testing.io, path, exp_ms, .plain, &out, &err),
+            status(std.testing.io, path, clock.Clock.fixed(&exp_ms), .plain, &out, &err),
         );
         try std.testing.expectEqualStrings("Time's up · Fix nav\n", out.buffered());
         try std.testing.expectEqual(
@@ -310,14 +305,14 @@ test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, 
     const want_new = "kelou: this kelou is older than the database; update kelou\n";
     try std.testing.expectEqual(
         @as(u8, 1),
-        status(std.testing.io, path, now_ms, .plain, &out, &err),
+        status(std.testing.io, path, clock.Clock.fixed(&now_ms), .plain, &out, &err),
     );
     try std.testing.expectEqualStrings(want_new, err.buffered());
     out = std.Io.Writer.fixed(&ob);
     err = std.Io.Writer.fixed(&eb);
     try std.testing.expectEqual(
         @as(u8, 1),
-        status(std.testing.io, path, now_ms, .waybar, &out, &err),
+        status(std.testing.io, path, clock.Clock.fixed(&now_ms), .waybar, &out, &err),
     );
     try std.testing.expectEqualStrings(
         "{\"text\":\"Kelou: binary is out of date\"," ++
@@ -331,4 +326,43 @@ test "status and toggle handle running, paused, resumed, expired, SchemaTooNew, 
         toggle(std.testing.io, path, clock.Clock.fixed(&now_ms), .{}, &err),
     );
     try std.testing.expectEqualStrings(want_new, err.buffered());
+}
+
+test "one-shot status reads the clock after loading the timer and Waybar note" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try test_support.dbPath(std.testing.allocator, &tmp, "kelou.db");
+    defer std.testing.allocator.free(path);
+    const t: i64 = 1_700_000_000_000;
+    const clk = clock.Clock.fixed(&t);
+    var db = try Store.open(path, .create, .{ .clock = clk });
+    defer db.close();
+    const id = try db.addTask("Deadline", clk);
+
+    // A write at the instant the clock is sampled makes an early read observable.
+    const Probe = struct {
+        other: *Store,
+        note_id: store.NoteId,
+        deadline: i64,
+
+        fn nowMs(ctx: *const anyopaque) i64 {
+            const p: *const @This() = @ptrCast(@alignCast(ctx));
+            _ = p.other.apply(.stop, clock.Clock.fixed(&p.deadline)) catch unreachable;
+            p.other.deleteNote(p.note_id, t) catch unreachable;
+            return p.deadline;
+        }
+    };
+    for ([_]StatusFormat{ .plain, .waybar }) |format| {
+        const note_id = try db.addNote(id, t, "Before clock", clk);
+        const started = try db.apply(.start_focus, clk);
+        const probe = Probe{ .other = &db, .note_id = note_id, .deadline = started.changed.snapshot.timer.running.deadline_ms };
+        const at_deadline = clock.Clock{ .ctx = &probe, .now_ms_fn = Probe.nowMs };
+        var ob: [512]u8 = undefined;
+        var eb: [256]u8 = undefined;
+        var out = std.Io.Writer.fixed(&ob);
+        var err = std.Io.Writer.fixed(&eb);
+        try std.testing.expectEqual(@as(u8, 0), status(std.testing.io, path, at_deadline, format, &out, &err));
+        try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "Time's up") != null);
+        if (format == .waybar) try std.testing.expect(std.mem.indexOf(u8, out.buffered(), "Before clock") != null);
+    }
 }

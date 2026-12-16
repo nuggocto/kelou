@@ -22,11 +22,12 @@ pub const Action = union(enum) {
     start_focus,
     start_break,
     stop,
-    delete_task: TaskId,
+    delete_task: struct { id: TaskId, expected_title: []const u8 },
 
     pub fn targetTask(self: Action) ?TaskId {
         return switch (self) {
-            .switch_task, .mark_done, .delete_task => |id| id,
+            .switch_task, .mark_done => |id| id,
+            .delete_task => |target| target.id,
             .toggle, .space, .start_focus, .start_break, .stop => null,
         };
     }
@@ -186,7 +187,8 @@ pub fn decide(
             } },
         },
 
-        .delete_task => |target_id| {
+        .delete_task => |target| {
+            const target_id = target.id;
             if (snapshot.current != target_id) {
                 return .{ .changed = .{
                     .snapshot = snapshot,
@@ -292,7 +294,7 @@ test "transition table covers every cell, space, other-task, and no-Current case
     const sw_b: Action = .{ .switch_task = b };
     const sw_a: Action = .{ .switch_task = a };
     const md_a: Action = .{ .mark_done = a };
-    const dl_a: Action = .{ .delete_task = a };
+    const dl_a: Action = .{ .delete_task = .{ .id = a, .expected_title = "Task" } };
     const done_a: TaskEffect = .{ .mark_done = a };
     const del_a: TaskEffect = .{ .delete = a };
     const done_b: TaskEffect = .{ .mark_done = b };
@@ -367,8 +369,8 @@ test "transition table covers every cell, space, other-task, and no-Current case
         .{ .rest_expired, re, a, dl_a, H.e(id, null, del_a) },
         // Other-task actions never touch timer or Current
         .{ .focus_running, fr, a, .{ .mark_done = b }, H.e(fr, a, done_b) },
-        .{ .focus_running, fr, a, .{ .delete_task = b }, H.e(fr, a, del_b) },
-        .{ .idle, id, null, .{ .delete_task = b }, H.e(id, null, del_b) },
+        .{ .focus_running, fr, a, .{ .delete_task = .{ .id = b, .expected_title = "Task" } }, H.e(fr, a, del_b) },
+        .{ .idle, id, null, .{ .delete_task = .{ .id = b, .expected_title = "Task" } }, H.e(id, null, del_b) },
         // Switching to the already-Current task is a no-op
         .{ .idle, id, a, sw_a, .no_op },
         .{ .focus_running, fr, a, sw_a, .no_op },
@@ -443,7 +445,7 @@ test "seeded model test preserves invariants across random actions and clock ste
                     4 => .start_focus,
                     5 => .start_break,
                     6 => .stop,
-                    else => .{ .delete_task = tid },
+                    else => .{ .delete_task = .{ .id = tid, .expected_title = "Task" } },
                 };
                 const before = snap;
                 const b_st = timer_mod.stateAt(before.timer, now);

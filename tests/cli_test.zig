@@ -277,6 +277,13 @@ const PtyChild = struct {
         return .{ .master_fd = master_fd, .pid = @intCast(fork_rc) };
     }
 
+    fn expectCleanExit(self: *PtyChild) !void {
+        const linux = std.os.linux;
+        const st = try waitChildExit(self.pid, 2_000);
+        self.pid = 0;
+        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+    }
+
     fn deinit(self: *PtyChild) void {
         const linux = std.os.linux;
         if (self.pid > 0) {
@@ -398,9 +405,7 @@ test "TUI under PTY adds task, starts focus, agrees with status, quits, and reop
         try waitForPtyText(allocator, pty.master_fd, &out, "Next:", 2_000);
 
         try writeAllFd(pty.master_fd, "Q");
-        const st = try waitChildExit(pty.pid, 2_000);
-        pty.pid = 0;
-        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+        try pty.expectCleanExit();
     }
 
     // Verify the note persisted for the Current task.
@@ -426,9 +431,7 @@ test "TUI under PTY adds task, starts focus, agrees with status, quits, and reop
         try waitForPtyText(allocator, pty.master_fd, &out, title, 2_000);
         try waitForPtyText(allocator, pty.master_fd, &out, "Focus", 2_000);
         try writeAllFd(pty.master_fd, "q");
-        const st = try waitChildExit(pty.pid, 2_000);
-        pty.pid = 0;
-        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+        try pty.expectCleanExit();
     }
 }
 
@@ -479,7 +482,6 @@ test "kelou open passes absolute executable path to xdg-terminal-exec" {
 }
 
 test "TUI leaves a note unchanged when the editor makes no edits" {
-    const linux = std.os.linux;
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
@@ -528,9 +530,7 @@ test "TUI leaves a note unchanged when the editor makes no edits" {
         try waitForPtyText(allocator, pty.master_fd, &out, "Ready", 2_000);
 
         try writeAllFd(pty.master_fd, "Q");
-        const st = try waitChildExit(pty.pid, 2_000);
-        pty.pid = 0;
-        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+        try pty.expectCleanExit();
     }
 
     // Only the `kelou` data directory should remain; no temp note file left behind.
@@ -586,7 +586,6 @@ test "kelou explains a newer database schema instead of printing a raw error nam
 }
 
 test "TUI uses the timer card at 80x24 and falls back to compact layout at 50x16" {
-    const linux = std.os.linux;
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -616,9 +615,7 @@ test "TUI uses the timer card at 80x24 and falls back to compact layout at 50x16
         try waitForPtyText(allocator, pty.master_fd, &out, "Ready", 2_000);
 
         try writeAllFd(pty.master_fd, "q");
-        const st = try waitChildExit(pty.pid, 2_000);
-        pty.pid = 0;
-        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+        try pty.expectCleanExit();
     }
 
     // At 50x16: falls back to the compact layout with the `Current` row.
@@ -632,14 +629,11 @@ test "TUI uses the timer card at 80x24 and falls back to compact layout at 50x16
         try waitForPtyText(allocator, pty.master_fd, &out, "Card-Task", 2_000);
 
         try writeAllFd(pty.master_fd, "q");
-        const st = try waitChildExit(pty.pid, 2_000);
-        pty.pid = 0;
-        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+        try pty.expectCleanExit();
     }
 }
 
 test "TUI Settings persists Southern seasons across restart and Esc cancels changes" {
-    const linux = std.os.linux;
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -668,9 +662,7 @@ test "TUI Settings persists Southern seasons across restart and Esc cancels chan
 
         try writeAllFd(pty.master_fd, "\r");
         try writeAllFd(pty.master_fd, "q");
-        const st = try waitChildExit(pty.pid, 2_000);
-        pty.pid = 0;
-        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+        try pty.expectCleanExit();
     }
 
     // Reopen, check Southern persisted, switch to Northern then Esc to cancel, and quit.
@@ -694,9 +686,7 @@ test "TUI Settings persists Southern seasons across restart and Esc cancels chan
         try writeAllFd(pty.master_fd, "\x1b");
         try std.Io.sleep(std.testing.io, .fromMilliseconds(50), .awake);
         try writeAllFd(pty.master_fd, "q");
-        const st = try waitChildExit(pty.pid, 2_000);
-        pty.pid = 0;
-        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+        try pty.expectCleanExit();
     }
 
     // Reopen again and verify Southern is still saved.
@@ -713,14 +703,11 @@ test "TUI Settings persists Southern seasons across restart and Esc cancels chan
         try waitForPtyText(allocator, pty.master_fd, &out, "Southern", 2_000);
 
         try writeAllFd(pty.master_fd, "\x03");
-        const st = try waitChildExit(pty.pid, 2_000);
-        pty.pid = 0;
-        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+        try pty.expectCleanExit();
     }
 }
 
 test "TUI m key toggles motion, shows status message, and persists across restart" {
-    const linux = std.os.linux;
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -743,9 +730,7 @@ test "TUI m key toggles motion, shows status message, and persists across restar
         try waitForPtyText(allocator, pty.master_fd, &out, "Motion off", 2_000);
 
         try writeAllFd(pty.master_fd, "q");
-        const st = try waitChildExit(pty.pid, 2_000);
-        pty.pid = 0;
-        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+        try pty.expectCleanExit();
     }
 
     var title_buf: [kelou.task.max_title_bytes]u8 = undefined;
@@ -775,9 +760,7 @@ test "TUI m key toggles motion, shows status message, and persists across restar
         try waitForPtyText(allocator, pty.master_fd, &out, "Motion on", 2_000);
 
         try writeAllFd(pty.master_fd, "q");
-        const st = try waitChildExit(pty.pid, 2_000);
-        pty.pid = 0;
-        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+        try pty.expectCleanExit();
     }
 
     {
@@ -864,13 +847,10 @@ test "TUI Notes shows breadcrumb and today timestamp; History shows breadcrumb, 
     try waitForPtyText(allocator, pty.master_fd, &out, "Ready", 2_000);
 
     try writeAllFd(pty.master_fd, "q");
-    const st = try waitChildExit(pty.pid, 2_000);
-    pty.pid = 0;
-    try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+    try pty.expectCleanExit();
 }
 
 test "TUI Notes at 60x20 ends a cut note line with an ellipsis and keeps its timestamp" {
-    const linux = std.os.linux;
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -914,13 +894,10 @@ test "TUI Notes at 60x20 ends a cut note line with an ellipsis and keeps its tim
     try std.testing.expect(std.mem.indexOf(u8, out.items, "sixty-columns") == null);
 
     try writeAllFd(pty.master_fd, "\x03");
-    const st = try waitChildExit(pty.pid, 2_000);
-    pty.pid = 0;
-    try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+    try pty.expectCleanExit();
 }
 
 test "TUI compact layout at 50x16 ends a cut Current title with an ellipsis and keeps state text" {
-    const linux = std.os.linux;
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -952,13 +929,10 @@ test "TUI compact layout at 50x16 ends a cut Current title with an ellipsis and 
     try std.testing.expect(std.mem.indexOf(u8, out.items, "compact-terminals") == null);
 
     try writeAllFd(pty.master_fd, "q");
-    const st = try waitChildExit(pty.pid, 2_000);
-    pty.pid = 0;
-    try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+    try pty.expectCleanExit();
 }
 
 test "TUI 80x24 footer shows every idle and running-focus hint; Notes, History, and Settings footers" {
-    const linux = std.os.linux;
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1026,9 +1000,7 @@ test "TUI 80x24 footer shows every idle and running-focus hint; Notes, History, 
         try waitForPtyText(allocator, pty.master_fd, &out, "Focus", 2_000);
 
         try writeAllFd(pty.master_fd, "q");
-        const st = try waitChildExit(pty.pid, 2_000);
-        pty.pid = 0;
-        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+        try pty.expectCleanExit();
     }
 
     // 2. At 80x24 running focus: every running-focus hint renders verbatim.
@@ -1050,9 +1022,7 @@ test "TUI 80x24 footer shows every idle and running-focus hint; Notes, History, 
         }
 
         try writeAllFd(pty.master_fd, "q");
-        const st = try waitChildExit(pty.pid, 2_000);
-        pty.pid = 0;
-        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+        try pty.expectCleanExit();
     }
 
     // 3. At 60x20: Settings puts its keys in the wrapped footer (including `Esc cancel`)
@@ -1077,8 +1047,6 @@ test "TUI 80x24 footer shows every idle and running-focus hint; Notes, History, 
         try std.testing.expect(std.mem.indexOf(u8, out.items, "focus") == null);
 
         try writeAllFd(pty.master_fd, "\x03");
-        const st = try waitChildExit(pty.pid, 2_000);
-        pty.pid = 0;
-        try std.testing.expect(linux.W.IFEXITED(st) and linux.W.EXITSTATUS(st) == 0);
+        try pty.expectCleanExit();
     }
 }

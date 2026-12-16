@@ -113,60 +113,22 @@ fn wrapHintGroups(
 /// and Group B (`j/k` through `h history`) starting on a new row, wrapping at
 /// hint boundaries when narrow.
 pub fn fitMainHints(state: timer.State, max_width: usize) WrappedHints {
-    var group_a_buf: [max_hints_per_row]Hint = undefined;
-    var a_len: usize = 0;
-
-    switch (state) {
-        .focus_running => {
-            group_a_buf[a_len] = .{ .key = "Space/p", .label = "pause" };
-            a_len += 1;
-            group_a_buf[a_len] = .{ .key = "s", .label = "stop" };
-            a_len += 1;
-        },
-        .focus_paused => {
-            group_a_buf[a_len] = .{ .key = "Space/p", .label = "resume" };
-            a_len += 1;
-            group_a_buf[a_len] = .{ .key = "s", .label = "stop" };
-            a_len += 1;
-        },
-        .rest_running => {
-            group_a_buf[a_len] = .{ .key = "Space", .label = "focus" };
-            a_len += 1;
-            group_a_buf[a_len] = .{ .key = "p", .label = "pause" };
-            a_len += 1;
-            group_a_buf[a_len] = .{ .key = "s", .label = "stop" };
-            a_len += 1;
-        },
-        .rest_paused => {
-            group_a_buf[a_len] = .{ .key = "Space", .label = "focus" };
-            a_len += 1;
-            group_a_buf[a_len] = .{ .key = "p", .label = "resume" };
-            a_len += 1;
-            group_a_buf[a_len] = .{ .key = "s", .label = "stop" };
-            a_len += 1;
-        },
-        .focus_expired, .rest_expired => {
-            group_a_buf[a_len] = .{ .key = "Space", .label = "focus" };
-            a_len += 1;
-            group_a_buf[a_len] = .{ .key = "b", .label = "break" };
-            a_len += 1;
-            group_a_buf[a_len] = .{ .key = "s", .label = "stop" };
-            a_len += 1;
-        },
-        .idle => {
-            group_a_buf[a_len] = .{ .key = "Space", .label = "focus" };
-            a_len += 1;
-            group_a_buf[a_len] = .{ .key = "b", .label = "break" };
-            a_len += 1;
-        },
-    }
-
-    group_a_buf[a_len] = .{ .key = "m", .label = "motion" };
-    a_len += 1;
-    group_a_buf[a_len] = .{ .key = "t", .label = "settings" };
-    a_len += 1;
-    group_a_buf[a_len] = .{ .key = "q", .label = "quit" };
-    a_len += 1;
+    const focus: Hint = .{ .key = "Space", .label = "focus" };
+    const rest: Hint = .{ .key = "b", .label = "break" };
+    const stop: Hint = .{ .key = "s", .label = "stop" };
+    const common = [_]Hint{
+        .{ .key = "m", .label = "motion" },
+        .{ .key = "t", .label = "settings" },
+        .{ .key = "q", .label = "quit" },
+    };
+    const group_a: []const Hint = switch (state) {
+        .focus_running => &([_]Hint{ .{ .key = "Space/p", .label = "pause" }, stop } ++ common),
+        .focus_paused => &([_]Hint{ .{ .key = "Space/p", .label = "resume" }, stop } ++ common),
+        .rest_running => &([_]Hint{ focus, .{ .key = "p", .label = "pause" }, stop } ++ common),
+        .rest_paused => &([_]Hint{ focus, .{ .key = "p", .label = "resume" }, stop } ++ common),
+        .focus_expired, .rest_expired => &([_]Hint{ focus, rest, stop } ++ common),
+        .idle => &([_]Hint{ focus, rest } ++ common),
+    };
 
     const group_b = [_]Hint{
         .{ .key = "j/k", .label = "move" },
@@ -179,7 +141,7 @@ pub fn fitMainHints(state: timer.State, max_width: usize) WrappedHints {
         .{ .key = "h", .label = "history" },
     };
 
-    return wrapHintGroups(group_a_buf[0..a_len], &group_b, max_width);
+    return wrapHintGroups(group_a, &group_b, max_width);
 }
 
 /// Lays out Notes-view key hints inline without dropping any hint.

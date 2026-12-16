@@ -116,6 +116,10 @@ column before rendering. It returns `error.CorruptState` if Current is finished
 or if a running or paused interval is not a whole number of minutes.
 `Store.setSettings` validates durations and updates Focus, Break, and Seasons
 together inside one `BEGIN IMMEDIATE` transaction without touching the timer.
+The form remembers its opening values. Saving preserves changes another window
+made to untouched fields. If the windows chose different new values for the
+same field, Kelou rejects the entire save, closes the form, and reloads the
+saved settings.
 `Store.toggleMotion` flips the saved `motion_enabled` flag under the write lock
 so each keypress counts even when two windows toggle motion between refreshes.
 
@@ -148,7 +152,10 @@ and `reopenTask` check the expected `created_at_ms` (returning
 `error.TaskChanged`; mark done and reopen also require the expected completion
 state), and `editNote` and `deleteNote` check the expected `updated_at_ms`
 (returning `error.NoteChanged`) so a reused ID or concurrent edit in another
-window cannot silently overwrite or delete the wrong row.
+window cannot silently overwrite or delete the wrong row. A refresh cancels a
+task deletion if the selection, task identity, or title changes. The delete
+statement also checks the confirmed title and requires an unfinished task,
+so a rename or completion just before confirmation is safe.
 
 `Store.load` writes the Current task title into the caller's buffer and returns
 a value-safe `Loaded` struct holding only `title_len`, avoiding dangling slices
@@ -174,7 +181,9 @@ relative. Only the TUI (`kelou`) creates the directory and database file.
   (including the Current task's latest note in `tooltip`) and exits `0`, or
   prints nothing when idle or before the database exists. On a database error
   it writes the `Kelou: <reason>` error JSON line to stdout along with the
-  stderr message and exits `1`.
+  stderr message and exits `1`. Both one-shot status commands read the clock
+  after the last database read so time spent waiting for a lock counts toward
+  the interval.
 - `kelou toggle`: pauses a running interval or resumes a paused one inside
   `BEGIN IMMEDIATE`. Does nothing and exits `0` when idle, expired, or before
   the database exists. Exits `1` with one error line on stderr on busy timeout,

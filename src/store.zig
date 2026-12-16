@@ -38,6 +38,7 @@ pub const Error = sqlite.Error || task.TextError || timer_mod.Durations.Error ||
     TaskCompleted,
     DuplicateTitle,
     NoteChanged,
+    SettingsChanged,
 };
 
 /// Value snapshot returned by `Store.load`. Stores the title length rather than
@@ -55,6 +56,20 @@ pub const Loaded = struct {
         const len = self.title_len orelse return null;
         std.debug.assert(len <= task.max_title_bytes);
         return title_buf[0..len];
+    }
+};
+
+pub const Settings = struct {
+    focus_minutes: u16 = timer_mod.default_focus_minutes,
+    rest_minutes: u16 = timer_mod.default_rest_minutes,
+    southern_seasons: bool = false,
+
+    pub fn fromLoaded(loaded: Loaded) Settings {
+        return .{
+            .focus_minutes = @intCast(@divExact(loaded.durations.focus_ms, timer_mod.ms_per_minute)),
+            .rest_minutes = @intCast(@divExact(loaded.durations.rest_ms, timer_mod.ms_per_minute)),
+            .southern_seasons = loaded.southern_seasons,
+        };
     }
 };
 
@@ -233,7 +248,8 @@ const sql_mark_task_done =
 const sql_reopen_task =
     "UPDATE tasks SET completed_at_ms = NULL " ++
     "WHERE id = ?1 AND created_at_ms = ?2 AND completed_at_ms IS NOT NULL RETURNING id;";
-const sql_delete_task = "DELETE FROM tasks WHERE id = ?1;";
+const sql_delete_task =
+    "DELETE FROM tasks WHERE id = ?1 AND title = ?2 AND completed_at_ms IS NULL RETURNING id;";
 const sql_update_settings =
     "UPDATE state SET focus_minutes = ?1, rest_minutes = ?2, southern_seasons = ?3 WHERE id = 1;";
 const sql_toggle_motion =
@@ -438,7 +454,7 @@ pub const Store = struct {
 
                 if (change.task_effect) |effect| switch (effect) {
                     .mark_done => |id| try markTaskDoneRow(&self.db, id, now_ms),
-                    .delete => |id| try deleteTaskRow(&self.db, id),
+                    .delete => |id| try deleteTaskRow(&self.db, id, action.delete_task.expected_title),
                 };
 
                 try tx.commit();
@@ -723,26 +739,32 @@ pub const Store = struct {
         return buf[0..raw_body.len];
     }
 
-    /// Validates durations and saves Focus, Break, and Seasons together in one
-    /// BEGIN IMMEDIATE transaction without touching the timer.
-    pub fn setSettings(
-        self: *Store,
-        focus_minutes: u16,
-        rest_minutes: u16,
-        southern_seasons: bool,
-    ) Error!void {
-        _ = try Durations.initMinutes(focus_minutes, rest_minutes);
+    /// Merge edits against the values seen when the form opened, under the write lock.
+    pub fn setSettings(self: *Store, original: Settings, edited: Settings) Error!void {
+        _ = try Durations.initMinutes(edited.focus_minutes, edited.rest_minutes);
 
         var tx = try Transaction.begin(&self.db);
         defer tx.rollbackUnlessCommitted();
+
+        var title_buf: [task.max_title_bytes]u8 = undefined;
+        var merged = Settings.fromLoaded(try self.load(&title_buf));
+        inline for (.{ "focus_minutes", "rest_minutes", "southern_seasons" }) |field| {
+            const before = @field(original, field);
+            const after = @field(edited, field);
+            const current = @field(merged, field);
+            if (before != after) {
+                if (current != before and current != after) return error.SettingsChanged;
+                @field(merged, field) = after;
+            }
+        }
 
         {
             var stmt = try self.db.prepare(sql_update_settings);
             defer stmt.finalize();
 
-            try stmt.bindInt64(1, focus_minutes);
-            try stmt.bindInt64(2, rest_minutes);
-            try stmt.bindInt64(3, @intFromBool(southern_seasons));
+            try stmt.bindInt64(1, merged.focus_minutes);
+            try stmt.bindInt64(2, merged.rest_minutes);
+            try stmt.bindInt64(3, @intFromBool(merged.southern_seasons));
             if (try stmt.step() != .done) return error.SqliteFailed;
         }
 
@@ -1086,12 +1108,13 @@ fn markTaskDoneRow(db: *sqlite.Db, task_id: TaskId, completed_at_ms: i64) Error!
     if (try stmt.step() != .row) return error.TaskChanged;
 }
 
-fn deleteTaskRow(db: *sqlite.Db, task_id: TaskId) sqlite.Error!void {
+fn deleteTaskRow(db: *sqlite.Db, task_id: TaskId, expected_title: []const u8) Error!void {
     var stmt = try db.prepare(sql_delete_task);
     defer stmt.finalize();
 
     try stmt.bindInt64(1, @backingInt(task_id));
-    if (try stmt.step() != .done) return error.SqliteFailed;
+    try stmt.bindText(2, expected_title);
+    if (try stmt.step() != .row) return error.TaskChanged;
 }
 
 test "missing path creates nothing; create initializes schema 3 with defaults" {
@@ -1237,8 +1260,8 @@ test "setSettings saves durations and seasons atomically without touching timer,
     const running_timer = started.changed.snapshot.timer;
 
     // Invalid duration saves nothing, including Seasons.
-    try std.testing.expectError(error.InvalidDuration, s.setSettings(0, 5, true));
-    try std.testing.expectError(error.InvalidDuration, s.setSettings(25, 181, true));
+    try std.testing.expectError(error.InvalidDuration, s.setSettings(.{}, .{ .focus_minutes = 0, .rest_minutes = 5, .southern_seasons = true }));
+    try std.testing.expectError(error.InvalidDuration, s.setSettings(.{}, .{ .focus_minutes = 25, .rest_minutes = 181, .southern_seasons = true }));
     var buf: [task.max_title_bytes]u8 = undefined;
     {
         const loaded = try s.load(&buf);
@@ -1248,7 +1271,7 @@ test "setSettings saves durations and seasons atomically without touching timer,
     }
 
     // Saving Southern persists and leaves the running timer untouched.
-    try s.setSettings(45, 10, true);
+    try s.setSettings(.{}, .{ .focus_minutes = 45, .rest_minutes = 10, .southern_seasons = true });
     {
         const loaded = try s.load(&buf);
         try std.testing.expectEqual(try Durations.initMinutes(45, 10), loaded.durations);
@@ -1257,7 +1280,7 @@ test "setSettings saves durations and seasons atomically without touching timer,
     }
 
     // Saving Northern again switches back cleanly.
-    try s.setSettings(25, 5, false);
+    try s.setSettings(.{ .focus_minutes = 45, .rest_minutes = 10, .southern_seasons = true }, .{});
     {
         const loaded = try s.load(&buf);
         try std.testing.expectEqual(Durations.defaults, loaded.durations);
@@ -1344,7 +1367,7 @@ test "round trip, mark_done, reopenTask, todo order, and read_only rejection" {
     try std.testing.expectEqualStrings("Fix nav", (try r.load(&buf)).currentTitle(&buf).?);
     try std.testing.expectError(
         error.ReadOnly,
-        r.setSettings(30, 10, false),
+        r.setSettings(.{}, .{ .focus_minutes = 30, .rest_minutes = 10, .southern_seasons = false }),
     );
 
     // mark_done stops focus, clears Current, and moves task to completed list.
@@ -1430,7 +1453,7 @@ test "notes add, edit, delete, latest, validation, and cascade on task delete" {
     try std.testing.expectEqualStrings("Second", (try s.latestNote(tid, &nbuf)).?);
 
     // Deleting the task removes its remaining notes via ON DELETE CASCADE.
-    _ = try s.apply(.{ .delete_task = tid }, clock.Clock.fixed(&t2));
+    _ = try s.apply(.{ .delete_task = .{ .id = tid, .expected_title = "Write docs" } }, clock.Clock.fixed(&t2));
     var stmt = try s.db.prepare("SELECT COUNT(*) FROM notes;");
     defer stmt.finalize();
     try std.testing.expectEqual(sqlite.StepResult.row, try stmt.step());
@@ -1604,7 +1627,7 @@ test "task and note timestamp checks guard against reused IDs and concurrent edi
 
     const old_id = try s.addTask("Original", clock.Clock.fixed(&t0));
     _ = try s.addNote(old_id, t0, "Original note", clock.Clock.fixed(&t0));
-    _ = try s.applyToTask(.{ .delete_task = old_id }, t0, clock.Clock.fixed(&t0));
+    _ = try s.applyToTask(.{ .delete_task = .{ .id = old_id, .expected_title = "Original" } }, t0, clock.Clock.fixed(&t0));
 
     // SQLite reuses the deleted row's ID when inserting the replacement task.
     const new_id = try s.addTask("Replacement", clock.Clock.fixed(&t1));
@@ -1626,7 +1649,7 @@ test "task and note timestamp checks guard against reused IDs and concurrent edi
     );
     try std.testing.expectError(
         error.TaskChanged,
-        s.applyToTask(.{ .delete_task = old_id }, t0, clock.Clock.fixed(&t2)),
+        s.applyToTask(.{ .delete_task = .{ .id = old_id, .expected_title = "Original" } }, t0, clock.Clock.fixed(&t2)),
     );
     try std.testing.expectError(
         error.TaskChanged,
@@ -1706,7 +1729,7 @@ test "writes recheck schema version after acquiring BEGIN IMMEDIATE" {
     );
     try std.testing.expectError(
         error.SchemaTooNew,
-        s.setSettings(50, 10, true),
+        s.setSettings(.{}, .{ .focus_minutes = 50, .rest_minutes = 10, .southern_seasons = true }),
     );
 
     try other.exec("PRAGMA user_version = 3;");

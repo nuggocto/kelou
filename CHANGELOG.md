@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.1 - 2026-12-16
+
+Kelou protects changes made in another window and keeps the countdown accurate
+when the database is busy. Your existing database needs no migration.
+
+- If another window renames or completes a task while you are confirming
+  deletion, Kelou keeps the task and its notes.
+- Settings preserves changes to fields you left alone. If two windows choose
+  different values for the same field, Kelou cancels the save and asks you
+  to reopen Settings.
+- `kelou status` and `kelou status --waybar` now include time spent waiting
+  for the database when calculating the time left.
+
 ## 1.0.0 - 2026-12-12
 
 Kelou 1.0 keeps your existing tasks, notes, timer, and settings. This release
