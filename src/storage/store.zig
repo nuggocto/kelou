@@ -1,10 +1,13 @@
+//! SQLite reads and writes for Kelou. State changes take the write lock before reading the snapshot or clock.
+
 const std = @import("std");
-const clock = @import("clock.zig");
+
+const task = @import("../core/task.zig");
+const timer_mod = @import("../core/timer.zig");
+const transition = @import("../core/transition.zig");
+const clock = @import("../platform/clock.zig");
+
 const sqlite = @import("sqlite.zig");
-const task = @import("task.zig");
-const test_support = @import("test_support.zig");
-const timer_mod = @import("timer.zig");
-const transition = @import("transition.zig");
 
 const Durations = timer_mod.Durations;
 const Phase = timer_mod.Phase;
@@ -96,213 +99,6 @@ pub fn freeNoteRows(allocator: std.mem.Allocator, rows: []NoteRow) void {
     allocator.free(rows);
 }
 
-const sql_create_tasks_v1 =
-    \\CREATE TABLE tasks (
-    \\    id INTEGER PRIMARY KEY,
-    \\    title TEXT NOT NULL CHECK (
-    \\        length(CAST(title AS BLOB)) >= 1
-    \\        AND length(CAST(title AS BLOB)) <= 256
-    \\    )
-    \\);
-;
-
-const sql_create_state_v1 =
-    \\CREATE TABLE state (
-    \\    id INTEGER PRIMARY KEY CHECK (id = 1),
-    \\    current_task_id INTEGER REFERENCES tasks(id),
-    \\    timer_kind TEXT NOT NULL CHECK (
-    \\        timer_kind IN ('idle', 'running', 'paused')
-    \\    ),
-    \\    timer_phase TEXT CHECK (
-    \\        timer_phase IS NULL OR timer_phase IN ('focus', 'rest')
-    \\    ),
-    \\    deadline_ms INTEGER,
-    \\    remaining_ms INTEGER,
-    \\    interval_ms INTEGER CHECK (
-    \\        interval_ms IS NULL
-    \\        OR (interval_ms >= 60000 AND interval_ms <= 10800000)
-    \\    ),
-    \\    focus_minutes INTEGER NOT NULL CHECK (
-    \\        focus_minutes >= 1 AND focus_minutes <= 180
-    \\    ),
-    \\    rest_minutes INTEGER NOT NULL CHECK (
-    \\        rest_minutes >= 1 AND rest_minutes <= 180
-    \\    ),
-    \\    CHECK (
-    \\        (
-    \\            timer_kind = 'idle'
-    \\            AND timer_phase IS NULL
-    \\            AND deadline_ms IS NULL
-    \\            AND remaining_ms IS NULL
-    \\            AND interval_ms IS NULL
-    \\        ) OR (
-    \\            timer_kind = 'running'
-    \\            AND timer_phase IS NOT NULL
-    \\            AND deadline_ms IS NOT NULL
-    \\            AND remaining_ms IS NULL
-    \\            AND interval_ms IS NOT NULL
-    \\        ) OR (
-    \\            timer_kind = 'paused'
-    \\            AND timer_phase IS NOT NULL
-    \\            AND deadline_ms IS NULL
-    \\            AND remaining_ms IS NOT NULL
-    \\            AND interval_ms IS NOT NULL
-    \\            AND remaining_ms >= 1
-    \\            AND remaining_ms <= interval_ms
-    \\        )
-    \\    ),
-    \\    CHECK (
-    \\        timer_phase IS NULL
-    \\        OR timer_phase != 'focus'
-    \\        OR current_task_id IS NOT NULL
-    \\    )
-    \\);
-;
-
-const sql_insert_default_state_v1 =
-    \\INSERT INTO state (
-    \\    id, current_task_id, timer_kind, timer_phase,
-    \\    deadline_ms, remaining_ms, interval_ms,
-    \\    focus_minutes, rest_minutes
-    \\) VALUES (1, NULL, 'idle', NULL, NULL, NULL, NULL, 25, 5);
-;
-
-const sql_migrate_v2_add_created =
-    "ALTER TABLE tasks ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0;";
-const sql_migrate_v2_add_completed =
-    "ALTER TABLE tasks ADD COLUMN completed_at_ms INTEGER " ++
-    "CHECK (completed_at_ms IS NULL OR completed_at_ms > 0);";
-const sql_migrate_v2_stamp_created = "UPDATE tasks SET created_at_ms = ?1;";
-
-const sql_create_notes_v2 =
-    \\CREATE TABLE notes (
-    \\    id INTEGER PRIMARY KEY,
-    \\    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-    \\    body TEXT NOT NULL CHECK (
-    \\        length(CAST(body AS BLOB)) >= 1
-    \\        AND length(CAST(body AS BLOB)) <= 4096
-    \\    ),
-    \\    created_at_ms INTEGER NOT NULL,
-    \\    updated_at_ms INTEGER NOT NULL
-    \\);
-;
-
-const sql_create_indexes_v2 =
-    \\CREATE INDEX idx_notes_task_id ON notes(task_id);
-    \\CREATE INDEX idx_tasks_completed_at_ms ON tasks(completed_at_ms);
-;
-
-const sql_migrate_v3_add_motion =
-    "ALTER TABLE state ADD COLUMN motion_enabled INTEGER NOT NULL DEFAULT 1 " ++
-    "CHECK (motion_enabled IN (0, 1));";
-const sql_migrate_v3_add_southern =
-    "ALTER TABLE state ADD COLUMN southern_seasons INTEGER NOT NULL DEFAULT 0 " ++
-    "CHECK (southern_seasons IN (0, 1));";
-
-const sql_load_state =
-    \\SELECT
-    \\    s.current_task_id,
-    \\    s.timer_kind,
-    \\    s.timer_phase,
-    \\    s.deadline_ms,
-    \\    s.remaining_ms,
-    \\    s.interval_ms,
-    \\    s.focus_minutes,
-    \\    s.rest_minutes,
-    \\    t.title,
-    \\    t.completed_at_ms,
-    \\    t.created_at_ms,
-    \\    s.motion_enabled,
-    \\    s.southern_seasons
-    \\FROM state s
-    \\LEFT JOIN tasks t ON t.id = s.current_task_id
-    \\WHERE s.id = 1;
-;
-
-const sql_update_snapshot =
-    \\UPDATE state
-    \\SET
-    \\    current_task_id = ?1,
-    \\    timer_kind = ?2,
-    \\    timer_phase = ?3,
-    \\    deadline_ms = ?4,
-    \\    remaining_ms = ?5,
-    \\    interval_ms = ?6
-    \\WHERE id = 1;
-;
-
-const sql_insert_task =
-    "INSERT INTO tasks (title, created_at_ms) VALUES (?1, ?2) RETURNING id;";
-const sql_select_task_completed = "SELECT completed_at_ms FROM tasks WHERE id = ?1;";
-const sql_task_identity = "SELECT 1 FROM tasks WHERE id = ?1 AND created_at_ms = ?2;";
-const sql_unfinished_titles =
-    "SELECT title FROM tasks WHERE completed_at_ms IS NULL;";
-const sql_other_unfinished_titles =
-    "SELECT title FROM tasks WHERE completed_at_ms IS NULL AND id != ?1;";
-const sql_rename_task =
-    "UPDATE tasks SET title = ?1 " ++
-    "WHERE id = ?2 AND created_at_ms = ?3 AND title = ?4 RETURNING id;";
-const sql_mark_task_done =
-    "UPDATE tasks SET completed_at_ms = ?1 " ++
-    "WHERE id = ?2 AND completed_at_ms IS NULL RETURNING id;";
-const sql_reopen_task =
-    "UPDATE tasks SET completed_at_ms = NULL " ++
-    "WHERE id = ?1 AND created_at_ms = ?2 AND completed_at_ms IS NOT NULL RETURNING id;";
-const sql_delete_task =
-    "DELETE FROM tasks WHERE id = ?1 AND title = ?2 AND completed_at_ms IS NULL RETURNING id;";
-const sql_update_settings =
-    "UPDATE state SET focus_minutes = ?1, rest_minutes = ?2, southern_seasons = ?3 WHERE id = 1;";
-const sql_toggle_motion =
-    "UPDATE state SET motion_enabled = 1 - motion_enabled WHERE id = 1 RETURNING motion_enabled;";
-
-const sql_list_todo =
-    \\SELECT t.id, t.title, t.created_at_ms, t.completed_at_ms
-    \\FROM tasks t
-    \\CROSS JOIN state s
-    \\WHERE s.id = 1
-    \\  AND t.completed_at_ms IS NULL
-    \\  AND (s.current_task_id IS NULL OR t.id != s.current_task_id)
-    \\ORDER BY t.created_at_ms ASC, t.id ASC
-    \\LIMIT ?1;
-;
-
-const sql_list_completed_between =
-    \\SELECT id, title, created_at_ms, completed_at_ms
-    \\FROM tasks
-    \\WHERE completed_at_ms >= ?1 AND completed_at_ms < ?2
-    \\ORDER BY completed_at_ms DESC, id DESC
-    \\LIMIT ?3;
-;
-
-const sql_insert_note =
-    "INSERT INTO notes (task_id, body, created_at_ms, updated_at_ms) " ++
-    "VALUES (?1, ?2, ?3, ?3) RETURNING id;";
-const sql_edit_note =
-    "UPDATE notes SET body = ?1, updated_at_ms = ?2 " ++
-    "WHERE id = ?3 AND updated_at_ms = ?4 RETURNING id;";
-const sql_delete_note =
-    "DELETE FROM notes WHERE id = ?1 AND updated_at_ms = ?2 RETURNING id;";
-
-const sql_list_notes =
-    \\SELECT id, body, updated_at_ms
-    \\FROM (
-    \\    SELECT id, body, created_at_ms, updated_at_ms
-    \\    FROM notes
-    \\    WHERE task_id = ?1
-    \\    ORDER BY created_at_ms DESC, id DESC
-    \\    LIMIT ?2
-    \\)
-    \\ORDER BY created_at_ms ASC, id ASC;
-;
-
-const sql_latest_note =
-    \\SELECT body
-    \\FROM notes
-    \\WHERE task_id = ?1
-    \\ORDER BY updated_at_ms DESC, id DESC
-    \\LIMIT 1;
-;
-
 pub const Store = struct {
     db: sqlite.Db,
 
@@ -338,6 +134,25 @@ pub const Store = struct {
     pub fn load(self: *Store, title_buf: *[task.max_title_bytes]u8) Error!Loaded {
         try checkSchemaVersion(&self.db);
 
+        const sql_load_state =
+            \\SELECT
+            \\    s.current_task_id,
+            \\    s.timer_kind,
+            \\    s.timer_phase,
+            \\    s.deadline_ms,
+            \\    s.remaining_ms,
+            \\    s.interval_ms,
+            \\    s.focus_minutes,
+            \\    s.rest_minutes,
+            \\    t.title,
+            \\    t.completed_at_ms,
+            \\    t.created_at_ms,
+            \\    s.motion_enabled,
+            \\    s.southern_seasons
+            \\FROM state s
+            \\LEFT JOIN tasks t ON t.id = s.current_task_id
+            \\WHERE s.id = 1;
+        ;
         var stmt = try self.db.prepare(sql_load_state);
         defer stmt.finalize();
 
@@ -515,6 +330,9 @@ pub const Store = struct {
         defer tx.rollbackUnlessCommitted();
 
         {
+            const sql_rename_task =
+                "UPDATE tasks SET title = ?1 " ++
+                "WHERE id = ?2 AND created_at_ms = ?3 AND title = ?4 RETURNING id;";
             var stmt = try self.db.prepare(sql_rename_task);
             defer stmt.finalize();
 
@@ -544,6 +362,9 @@ pub const Store = struct {
         defer tx.rollbackUnlessCommitted();
 
         {
+            const sql_reopen_task =
+                "UPDATE tasks SET completed_at_ms = NULL " ++
+                "WHERE id = ?1 AND created_at_ms = ?2 AND completed_at_ms IS NOT NULL RETURNING id;";
             var stmt = try self.db.prepare(sql_reopen_task);
             defer stmt.finalize();
 
@@ -569,6 +390,16 @@ pub const Store = struct {
         if (max_rows == 0) return &.{};
         std.debug.assert(max_rows <= std.math.maxInt(i64));
 
+        const sql_list_todo =
+            \\SELECT t.id, t.title, t.created_at_ms, t.completed_at_ms
+            \\FROM tasks t
+            \\CROSS JOIN state s
+            \\WHERE s.id = 1
+            \\  AND t.completed_at_ms IS NULL
+            \\  AND (s.current_task_id IS NULL OR t.id != s.current_task_id)
+            \\ORDER BY t.created_at_ms ASC, t.id ASC
+            \\LIMIT ?1;
+        ;
         var stmt = try self.db.prepare(sql_list_todo);
         defer stmt.finalize();
         try stmt.bindInt64(1, @intCast(max_rows));
@@ -591,6 +422,13 @@ pub const Store = struct {
         if (max_rows == 0) return &.{};
         std.debug.assert(max_rows <= std.math.maxInt(i64));
 
+        const sql_list_completed_between =
+            \\SELECT id, title, created_at_ms, completed_at_ms
+            \\FROM tasks
+            \\WHERE completed_at_ms >= ?1 AND completed_at_ms < ?2
+            \\ORDER BY completed_at_ms DESC, id DESC
+            \\LIMIT ?3;
+        ;
         var stmt = try self.db.prepare(sql_list_completed_between);
         defer stmt.finalize();
         try stmt.bindInt64(1, start_ms);
@@ -616,6 +454,9 @@ pub const Store = struct {
 
         const now_ms = time_source.nowMs();
         const note_id = blk: {
+            const sql_insert_note =
+                "INSERT INTO notes (task_id, body, created_at_ms, updated_at_ms) " ++
+                "VALUES (?1, ?2, ?3, ?3) RETURNING id;";
             var stmt = try self.db.prepare(sql_insert_note);
             defer stmt.finalize();
 
@@ -644,6 +485,9 @@ pub const Store = struct {
 
         const now_ms = time_source.nowMs();
         {
+            const sql_edit_note =
+                "UPDATE notes SET body = ?1, updated_at_ms = ?2 " ++
+                "WHERE id = ?3 AND updated_at_ms = ?4 RETURNING id;";
             var stmt = try self.db.prepare(sql_edit_note);
             defer stmt.finalize();
 
@@ -665,6 +509,7 @@ pub const Store = struct {
         defer tx.rollbackUnlessCommitted();
 
         {
+            const sql_delete_note = "DELETE FROM notes WHERE id = ?1 AND updated_at_ms = ?2 RETURNING id;";
             var stmt = try self.db.prepare(sql_delete_note);
             defer stmt.finalize();
 
@@ -691,6 +536,17 @@ pub const Store = struct {
         if (max_rows == 0) return &.{};
         std.debug.assert(max_rows <= std.math.maxInt(i64));
 
+        const sql_list_notes =
+            \\SELECT id, body, updated_at_ms
+            \\FROM (
+            \\    SELECT id, body, created_at_ms, updated_at_ms
+            \\    FROM notes
+            \\    WHERE task_id = ?1
+            \\    ORDER BY created_at_ms DESC, id DESC
+            \\    LIMIT ?2
+            \\)
+            \\ORDER BY created_at_ms ASC, id ASC;
+        ;
         var stmt = try self.db.prepare(sql_list_notes);
         defer stmt.finalize();
         try stmt.bindInt64(1, @backingInt(task_id));
@@ -727,6 +583,13 @@ pub const Store = struct {
     ) Error!?[]const u8 {
         try checkSchemaVersion(&self.db);
 
+        const sql_latest_note =
+            \\SELECT body
+            \\FROM notes
+            \\WHERE task_id = ?1
+            \\ORDER BY updated_at_ms DESC, id DESC
+            \\LIMIT 1;
+        ;
         var stmt = try self.db.prepare(sql_latest_note);
         defer stmt.finalize();
         try stmt.bindInt64(1, @backingInt(task_id));
@@ -759,6 +622,8 @@ pub const Store = struct {
         }
 
         {
+            const sql_update_settings =
+                "UPDATE state SET focus_minutes = ?1, rest_minutes = ?2, southern_seasons = ?3 WHERE id = 1;";
             var stmt = try self.db.prepare(sql_update_settings);
             defer stmt.finalize();
 
@@ -777,6 +642,8 @@ pub const Store = struct {
         defer tx.rollbackUnlessCommitted();
 
         const enabled = blk: {
+            const sql_toggle_motion =
+                "UPDATE state SET motion_enabled = 1 - motion_enabled WHERE id = 1 RETURNING motion_enabled;";
             var stmt = try self.db.prepare(sql_toggle_motion);
             defer stmt.finalize();
             if (try stmt.step() != .row) return error.CorruptState;
@@ -842,12 +709,111 @@ fn checkSchemaVersion(db: *sqlite.Db) Error!void {
     if (version > schema_version) return error.SchemaTooNew;
 }
 
+const sql_create_tasks_v1 =
+    \\CREATE TABLE tasks (
+    \\    id INTEGER PRIMARY KEY,
+    \\    title TEXT NOT NULL CHECK (
+    \\        length(CAST(title AS BLOB)) >= 1
+    \\        AND length(CAST(title AS BLOB)) <= 256
+    \\    )
+    \\);
+;
+
+const sql_create_state_v1 =
+    \\CREATE TABLE state (
+    \\    id INTEGER PRIMARY KEY CHECK (id = 1),
+    \\    current_task_id INTEGER REFERENCES tasks(id),
+    \\    timer_kind TEXT NOT NULL CHECK (
+    \\        timer_kind IN ('idle', 'running', 'paused')
+    \\    ),
+    \\    timer_phase TEXT CHECK (
+    \\        timer_phase IS NULL OR timer_phase IN ('focus', 'rest')
+    \\    ),
+    \\    deadline_ms INTEGER,
+    \\    remaining_ms INTEGER,
+    \\    interval_ms INTEGER CHECK (
+    \\        interval_ms IS NULL
+    \\        OR (interval_ms >= 60000 AND interval_ms <= 10800000)
+    \\    ),
+    \\    focus_minutes INTEGER NOT NULL CHECK (
+    \\        focus_minutes >= 1 AND focus_minutes <= 180
+    \\    ),
+    \\    rest_minutes INTEGER NOT NULL CHECK (
+    \\        rest_minutes >= 1 AND rest_minutes <= 180
+    \\    ),
+    \\    CHECK (
+    \\        (
+    \\            timer_kind = 'idle'
+    \\            AND timer_phase IS NULL
+    \\            AND deadline_ms IS NULL
+    \\            AND remaining_ms IS NULL
+    \\            AND interval_ms IS NULL
+    \\        ) OR (
+    \\            timer_kind = 'running'
+    \\            AND timer_phase IS NOT NULL
+    \\            AND deadline_ms IS NOT NULL
+    \\            AND remaining_ms IS NULL
+    \\            AND interval_ms IS NOT NULL
+    \\        ) OR (
+    \\            timer_kind = 'paused'
+    \\            AND timer_phase IS NOT NULL
+    \\            AND deadline_ms IS NULL
+    \\            AND remaining_ms IS NOT NULL
+    \\            AND interval_ms IS NOT NULL
+    \\            AND remaining_ms >= 1
+    \\            AND remaining_ms <= interval_ms
+    \\        )
+    \\    ),
+    \\    CHECK (
+    \\        timer_phase IS NULL
+    \\        OR timer_phase != 'focus'
+    \\        OR current_task_id IS NOT NULL
+    \\    )
+    \\);
+;
+
+const sql_insert_default_state_v1 =
+    \\INSERT INTO state (
+    \\    id, current_task_id, timer_kind, timer_phase,
+    \\    deadline_ms, remaining_ms, interval_ms,
+    \\    focus_minutes, rest_minutes
+    \\) VALUES (1, NULL, 'idle', NULL, NULL, NULL, NULL, 25, 5);
+;
+
 fn applyMigrationV1(db: *sqlite.Db) sqlite.Error!void {
     try db.exec(sql_create_tasks_v1);
     try db.exec(sql_create_state_v1);
     try db.exec(sql_insert_default_state_v1);
     try db.exec("PRAGMA user_version = 1;");
 }
+
+const sql_migrate_v2_add_created =
+    "ALTER TABLE tasks ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0;";
+
+const sql_migrate_v2_add_completed =
+    "ALTER TABLE tasks ADD COLUMN completed_at_ms INTEGER " ++
+    "CHECK (completed_at_ms IS NULL OR completed_at_ms > 0);";
+
+const sql_migrate_v2_stamp_created =
+    "UPDATE tasks SET created_at_ms = ?1;";
+
+const sql_create_notes_v2 =
+    \\CREATE TABLE notes (
+    \\    id INTEGER PRIMARY KEY,
+    \\    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    \\    body TEXT NOT NULL CHECK (
+    \\        length(CAST(body AS BLOB)) >= 1
+    \\        AND length(CAST(body AS BLOB)) <= 4096
+    \\    ),
+    \\    created_at_ms INTEGER NOT NULL,
+    \\    updated_at_ms INTEGER NOT NULL
+    \\);
+;
+
+const sql_create_indexes_v2 =
+    \\CREATE INDEX idx_notes_task_id ON notes(task_id);
+    \\CREATE INDEX idx_tasks_completed_at_ms ON tasks(completed_at_ms);
+;
 
 fn applyMigrationV2(db: *sqlite.Db, now_ms: i64) sqlite.Error!void {
     try db.exec(sql_migrate_v2_add_created);
@@ -864,6 +830,14 @@ fn applyMigrationV2(db: *sqlite.Db, now_ms: i64) sqlite.Error!void {
     try db.exec(sql_create_indexes_v2);
     try db.exec("PRAGMA user_version = 2;");
 }
+
+const sql_migrate_v3_add_motion =
+    "ALTER TABLE state ADD COLUMN motion_enabled INTEGER NOT NULL DEFAULT 1 " ++
+    "CHECK (motion_enabled IN (0, 1));";
+
+const sql_migrate_v3_add_southern =
+    "ALTER TABLE state ADD COLUMN southern_seasons INTEGER NOT NULL DEFAULT 0 " ++
+    "CHECK (southern_seasons IN (0, 1));";
 
 fn applyMigrationV3(db: *sqlite.Db) sqlite.Error!void {
     try db.exec(sql_migrate_v3_add_motion);
@@ -1019,6 +993,18 @@ fn phaseToSql(phase: Phase) []const u8 {
     };
 }
 
+const sql_update_snapshot =
+    \\UPDATE state
+    \\SET
+    \\    current_task_id = ?1,
+    \\    timer_kind = ?2,
+    \\    timer_phase = ?3,
+    \\    deadline_ms = ?4,
+    \\    remaining_ms = ?5,
+    \\    interval_ms = ?6
+    \\WHERE id = 1;
+;
+
 fn writeSnapshot(db: *sqlite.Db, snapshot: Snapshot) sqlite.Error!void {
     var stmt = try db.prepare(sql_update_snapshot);
     defer stmt.finalize();
@@ -1057,6 +1043,7 @@ fn writeSnapshot(db: *sqlite.Db, snapshot: Snapshot) sqlite.Error!void {
 }
 
 fn ensureTaskIdentity(db: *sqlite.Db, task_id: TaskId, expected_created_at_ms: i64) Error!void {
+    const sql_task_identity = "SELECT 1 FROM tasks WHERE id = ?1 AND created_at_ms = ?2;";
     var stmt = try db.prepare(sql_task_identity);
     defer stmt.finalize();
 
@@ -1066,6 +1053,8 @@ fn ensureTaskIdentity(db: *sqlite.Db, task_id: TaskId, expected_created_at_ms: i
 }
 
 fn ensureTitleUnique(db: *sqlite.Db, title: []const u8, exclude_id: ?TaskId) Error!void {
+    const sql_unfinished_titles = "SELECT title FROM tasks WHERE completed_at_ms IS NULL;";
+    const sql_other_unfinished_titles = "SELECT title FROM tasks WHERE completed_at_ms IS NULL AND id != ?1;";
     var stmt = try db.prepare(if (exclude_id != null)
         sql_other_unfinished_titles
     else
@@ -1080,6 +1069,7 @@ fn ensureTitleUnique(db: *sqlite.Db, title: []const u8, exclude_id: ?TaskId) Err
 }
 
 fn ensureTaskUnfinished(db: *sqlite.Db, task_id: TaskId) Error!void {
+    const sql_select_task_completed = "SELECT completed_at_ms FROM tasks WHERE id = ?1;";
     var stmt = try db.prepare(sql_select_task_completed);
     defer stmt.finalize();
 
@@ -1089,6 +1079,7 @@ fn ensureTaskUnfinished(db: *sqlite.Db, task_id: TaskId) Error!void {
 }
 
 fn insertTaskRow(db: *sqlite.Db, title: []const u8, created_at_ms: i64) sqlite.Error!TaskId {
+    const sql_insert_task = "INSERT INTO tasks (title, created_at_ms) VALUES (?1, ?2) RETURNING id;";
     var stmt = try db.prepare(sql_insert_task);
     defer stmt.finalize();
 
@@ -1100,6 +1091,9 @@ fn insertTaskRow(db: *sqlite.Db, title: []const u8, created_at_ms: i64) sqlite.E
 
 fn markTaskDoneRow(db: *sqlite.Db, task_id: TaskId, completed_at_ms: i64) Error!void {
     std.debug.assert(completed_at_ms > 0);
+    const sql_mark_task_done =
+        "UPDATE tasks SET completed_at_ms = ?1 " ++
+        "WHERE id = ?2 AND completed_at_ms IS NULL RETURNING id;";
     var stmt = try db.prepare(sql_mark_task_done);
     defer stmt.finalize();
 
@@ -1109,6 +1103,8 @@ fn markTaskDoneRow(db: *sqlite.Db, task_id: TaskId, completed_at_ms: i64) Error!
 }
 
 fn deleteTaskRow(db: *sqlite.Db, task_id: TaskId, expected_title: []const u8) Error!void {
+    const sql_delete_task =
+        "DELETE FROM tasks WHERE id = ?1 AND title = ?2 AND completed_at_ms IS NULL RETURNING id;";
     var stmt = try db.prepare(sql_delete_task);
     defer stmt.finalize();
 
@@ -1116,6 +1112,8 @@ fn deleteTaskRow(db: *sqlite.Db, task_id: TaskId, expected_title: []const u8) Er
     try stmt.bindText(2, expected_title);
     if (try stmt.step() != .row) return error.TaskChanged;
 }
+
+const test_support = @import("../test_support.zig");
 
 test "missing path creates nothing; create initializes schema 3 with defaults" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });

@@ -1,11 +1,11 @@
 const std = @import("std");
-const bar = @import("bar.zig");
-const clock = @import("clock.zig");
-const store = @import("store.zig");
-const task = @import("task.zig");
-const test_support = @import("test_support.zig");
-const timer_mod = @import("timer.zig");
-const waybar = @import("waybar.zig");
+
+const task = @import("../core/task.zig");
+const timer_mod = @import("../core/timer.zig");
+const clock = @import("../platform/clock.zig");
+const store = @import("../storage/store.zig");
+const bar = @import("../waybar/display.zig");
+const waybar = @import("../waybar/json.zig");
 
 const OpenOptions = store.OpenOptions;
 const Store = store.Store;
@@ -182,6 +182,8 @@ pub fn writeDbError(stderr: *std.Io.Writer, db_path: []const u8, err: CommandErr
     write_res catch return;
     stderr.flush() catch {};
 }
+
+const test_support = @import("../test_support.zig");
 
 test "status and toggle on missing or empty file exit 0 silently and create nothing" {
     var tmp = std.testing.tmpDir(.{ .iterate = true });

@@ -1,7 +1,8 @@
 const std = @import("std");
 const linux = std.os.linux;
-const paths = @import("paths.zig");
-const task = @import("task.zig");
+
+const task = @import("../core/task.zig");
+const paths = @import("../platform/paths.zig");
 
 pub const max_read_bytes: usize = task.max_note_bytes + 64;
 pub const max_command_bytes: usize = 4096;
@@ -231,7 +232,7 @@ test "chooseCommand prefers VISUAL, then EDITOR, then PATH fallbacks" {
 }
 
 test "createTempFile writes initial text to a unique 0600 file" {
-    const test_support = @import("test_support.zig");
+    const test_support = @import("../test_support.zig");
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const dir = try test_support.tempDirAbsPath(std.testing.allocator, &tmp);
@@ -254,7 +255,7 @@ test "createTempFile writes initial text to a unique 0600 file" {
 }
 
 test "runEditor honours quotes inside the editor command, preserves $1, and bounds command length" {
-    const test_support = @import("test_support.zig");
+    const test_support = @import("../test_support.zig");
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

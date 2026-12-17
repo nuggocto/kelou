@@ -1,24 +1,9 @@
 const std = @import("std");
 const linux = std.os.linux;
-const clock = @import("clock.zig");
-const store = @import("store.zig");
-const watch = @import("watch.zig");
 
-const watch_linux = @This();
-
-/// Stats the database file to return its device/inode identity or `.missing`.
-pub fn statDatabase(path: [:0]const u8) error{AccessFailed}!watch.DbStat {
-    var st: linux.Statx = undefined;
-    const rc = linux.statx(linux.AT.FDCWD, path.ptr, 0, .{ .INO = true }, &st);
-    return switch (linux.errno(rc)) {
-        .SUCCESS => .{ .present = .{
-            .dev = (@as(u64, st.dev_major) << 32) | st.dev_minor,
-            .ino = st.ino,
-        } },
-        .NOENT, .NOTDIR => .missing,
-        else => error.AccessFailed,
-    };
-}
+const clock = @import("../platform/clock.zig");
+const database_file = @import("../storage/database_file.zig");
+const store = @import("../storage/store.zig");
 
 /// Real Linux watcher platform backed by stat, POSIX poll on stdout, and stdout writes.
 /// Allocates nothing per tick and writes serialized JSON lines directly to stdout.
@@ -42,8 +27,8 @@ pub const LinuxPlatform = struct {
         return clock.nowMs(self.io);
     }
 
-    pub fn statDatabase(_: *LinuxPlatform, path: [:0]const u8) error{AccessFailed}!watch.DbStat {
-        return watch_linux.statDatabase(path);
+    pub fn statDatabase(_: *LinuxPlatform, path: [:0]const u8) error{AccessFailed}!database_file.DbStat {
+        return database_file.statDatabase(path);
     }
 
     pub fn openStore(_: *LinuxPlatform, db_path: [:0]const u8) store.Error!store.Store {

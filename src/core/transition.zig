@@ -1,4 +1,5 @@
 const std = @import("std");
+
 const timer_mod = @import("timer.zig");
 
 const Durations = timer_mod.Durations;

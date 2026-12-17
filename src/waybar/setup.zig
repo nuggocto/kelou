@@ -1,5 +1,7 @@
 const std = @import("std");
-const paths = @import("paths.zig");
+
+const paths = @import("../platform/paths.zig");
+
 const Dir = std.Io.Dir;
 
 pub const asset_names = .{
@@ -49,7 +51,13 @@ pub fn run(
     return 0;
 }
 
-fn apply(io: std.Io, allocator: std.mem.Allocator, path: []const u8, action: Action, out: *std.Io.Writer) !void {
+fn apply(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    path: []const u8,
+    action: Action,
+    out: *std.Io.Writer,
+) !void {
     const dir = try Dir.openDirAbsolute(io, path, .{});
     defer dir.close(io);
     const stat = try dir.statFile(io, "style.css", .{ .follow_symlinks = false });
@@ -93,7 +101,14 @@ fn apply(io: std.Io, allocator: std.mem.Allocator, path: []const u8, action: Act
     }
 }
 
-fn adoptManual(io: std.Io, dir: Dir, permissions: std.Io.File.Permissions, style: []const u8, action: Action, out: *std.Io.Writer) !void {
+fn adoptManual(
+    io: std.Io,
+    dir: Dir,
+    permissions: std.Io.File.Permissions,
+    style: []const u8,
+    action: Action,
+    out: *std.Io.Writer,
+) !void {
     const start = std.mem.indexOf(u8, style, css_import) orelse return error.ManualImport;
     const end = start + css_import.len;
     if (start > 0 and style[start - 1] != '\n') return error.ManualImport;
@@ -152,7 +167,14 @@ fn saveBackup(io: std.Io, dir: Dir, style: []const u8, buf: []u8) ![]const u8 {
     return error.TooManyBackups;
 }
 
-fn writeStyle(io: std.Io, dir: Dir, permissions: std.Io.File.Permissions, first: []const u8, middle: []const u8, last: []const u8) !void {
+fn writeStyle(
+    io: std.Io,
+    dir: Dir,
+    permissions: std.Io.File.Permissions,
+    first: []const u8,
+    middle: []const u8,
+    last: []const u8,
+) !void {
     var file = try dir.createFileAtomic(io, "style.css", .{ .replace = true, .permissions = permissions });
     defer file.deinit(io);
     try file.file.writeStreamingAll(io, first);

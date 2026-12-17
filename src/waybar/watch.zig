@@ -1,25 +1,15 @@
 const std = @import("std");
-const bar = @import("bar.zig");
-const clock = @import("clock.zig");
-const sqlite = @import("sqlite.zig");
-const store = @import("store.zig");
-const task = @import("task.zig");
-const test_support = @import("test_support.zig");
-const timer_mod = @import("timer.zig");
-const transition = @import("transition.zig");
-const waybar = @import("waybar.zig");
+
+const task = @import("../core/task.zig");
+const timer_mod = @import("../core/timer.zig");
+const transition = @import("../core/transition.zig");
+const database_file = @import("../storage/database_file.zig");
+const store = @import("../storage/store.zig");
+
+const bar = @import("display.zig");
+const waybar = @import("json.zig");
 
 pub const poll_interval_ms: u32 = 250;
-
-pub const FileId = struct {
-    dev: u64,
-    ino: u64,
-};
-
-pub const DbStat = union(enum) {
-    missing,
-    present: FileId,
-};
 
 const CachedState = struct {
     snapshot: transition.Snapshot,
@@ -42,7 +32,7 @@ const CachedState = struct {
 
 const WatchState = struct {
     db: ?store.Store = null,
-    db_id: ?FileId = null,
+    db_id: ?database_file.FileId = null,
     last_data_version: ?i64 = null,
     cached: ?CachedState = null,
     last_line_buf: [waybar.max_line_bytes]u8 = undefined,
@@ -237,6 +227,10 @@ fn emitIfChanged(
     state.has_emitted = true;
 }
 
+const clock = @import("../platform/clock.zig");
+const sqlite = @import("../storage/sqlite.zig");
+const test_support = @import("../test_support.zig");
+
 const SimStep = union(enum) {
     tick: i64,
     callback: *const fn (ctx: *anyopaque) anyerror!void,
@@ -261,8 +255,8 @@ const SimPlatform = struct {
         return self.now_ms;
     }
 
-    pub fn statDatabase(_: *SimPlatform, path: [:0]const u8) error{AccessFailed}!DbStat {
-        return @import("watch_linux.zig").statDatabase(path);
+    pub fn statDatabase(_: *SimPlatform, path: [:0]const u8) error{AccessFailed}!database_file.DbStat {
+        return database_file.statDatabase(path);
     }
 
     pub fn openStore(_: *SimPlatform, db_path: [:0]const u8) store.Error!store.Store {

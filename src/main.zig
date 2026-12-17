@@ -3,24 +3,25 @@ const builtin = @import("builtin");
 const build_options = @import("build_options");
 const vaxis = @import("vaxis");
 
-// Modules re-exported as `pub` are referenced by `tests/cli_test.zig`.
-pub const clock = @import("clock.zig");
-pub const localtime = @import("localtime.zig");
-pub const paths = @import("paths.zig");
-pub const sqlite = @import("sqlite.zig");
-pub const store = @import("store.zig");
-pub const task = @import("task.zig");
+// Integration tests import these modules through @import("kelou").
+pub const clock = @import("platform/clock.zig");
+pub const localtime = @import("platform/localtime.zig");
+pub const paths = @import("platform/paths.zig");
+pub const sqlite = @import("storage/sqlite.zig");
+pub const store = @import("storage/store.zig");
+pub const task = @import("core/task.zig");
 pub const test_support = @import("test_support.zig");
-pub const transition = @import("transition.zig");
-pub const view = @import("view.zig");
-pub const waybar = @import("waybar.zig");
+pub const transition = @import("core/transition.zig");
+pub const view = @import("tui/view/formatting.zig");
+pub const waybar = @import("waybar/json.zig");
 
-const cli = @import("cli.zig");
-const commands = @import("commands.zig");
-const open = @import("open.zig");
-const tui = @import("tui.zig");
-const watch = @import("watch.zig");
-const watch_linux = @import("watch_linux.zig");
+const cli = @import("cli/args.zig");
+const commands = @import("cli/commands.zig");
+const open = @import("cli/open.zig");
+const tui = @import("tui/run.zig");
+const watch = @import("waybar/watch.zig");
+const waybar_setup = @import("waybar/setup.zig");
+const watch_linux = @import("waybar/watch_linux.zig");
 
 pub const panic = vaxis.Panic;
 
@@ -62,7 +63,14 @@ pub fn main(init: std.process.Init) !u8 {
         .status_waybar => runStatus(init.io, env, .waybar, &out_w.interface, &err_w.interface),
         .toggle => runToggle(init.io, env, &err_w.interface),
         .open => open.run(init.io, allocator, init.environ_map, &err_w.interface),
-        .setup_waybar => |action| @import("waybar_setup.zig").run(init.io, allocator, env, action, &out_w.interface, &err_w.interface),
+        .setup_waybar => |action| waybar_setup.run(
+            init.io,
+            allocator,
+            env,
+            action,
+            &out_w.interface,
+            &err_w.interface,
+        ),
         .status_watch => runWatch(init.io, env, &err_w.interface),
     };
 }
@@ -189,25 +197,34 @@ test "writeTuiError routes store errors to writeDbError and others to cannot sta
 }
 
 test {
-    _ = @import("bigdigits.zig");
     _ = cli;
     _ = commands;
-    _ = @import("editor.zig");
-    _ = @import("heron.zig");
-    _ = @import("keymap.zig");
-    _ = localtime;
     _ = open;
-    _ = @import("particles.zig");
+    _ = localtime;
     _ = paths;
-    _ = @import("quotes.zig");
-    _ = @import("season.zig");
-    _ = sqlite;
-    _ = @import("timer.zig");
-    _ = transition;
+
     _ = task;
+    _ = @import("core/timer.zig");
+    _ = transition;
+    _ = sqlite;
     _ = store;
-    _ = tui;
-    _ = view;
     _ = waybar;
     _ = watch;
+
+    _ = tui;
+    _ = @import("tui/app.zig");
+    _ = @import("tui/editor.zig");
+    _ = @import("tui/keymap.zig");
+    _ = @import("tui/quotes.zig");
+    _ = @import("tui/settings.zig");
+
+    _ = view;
+    _ = @import("tui/view/hints.zig");
+    _ = @import("tui/view/layout.zig");
+    _ = @import("tui/view/model.zig");
+    _ = @import("tui/view/selection.zig");
+    _ = @import("tui/draw/bigdigits.zig");
+    _ = @import("tui/animation/heron.zig");
+    _ = @import("tui/animation/particles.zig");
+    _ = @import("tui/animation/season.zig");
 }

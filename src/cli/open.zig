@@ -1,5 +1,6 @@
 const std = @import("std");
-const paths = @import("paths.zig");
+
+const paths = @import("../platform/paths.zig");
 
 pub const max_clients_json_bytes: usize = 1024 * 1024;
 pub const window_title = "Kelou";

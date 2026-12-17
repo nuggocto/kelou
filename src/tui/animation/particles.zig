@@ -1,7 +1,9 @@
 const std = @import("std");
+
+const timer = @import("../../core/timer.zig");
+const geometry = @import("../view/layout.zig");
+
 const season = @import("season.zig");
-const timer = @import("timer.zig");
-const view = @import("view.zig");
 
 pub const max_particles: usize = 48;
 pub const density: f64 = 0.055;
@@ -94,7 +96,7 @@ fn specFor(s: season.Season) SeasonSpec {
 /// Fixed-capacity seasonal particle simulation with no heap allocation.
 pub const Field = struct {
     active_season: season.Season = .winter,
-    interior: view.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
+    interior: geometry.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     buf: [max_particles]Particle = undefined,
     len: usize = 0,
     tick: u64 = 0,
@@ -103,7 +105,7 @@ pub const Field = struct {
         return self.buf[0..self.len];
     }
 
-    pub fn targetCount(interior: view.Rect) usize {
+    pub fn targetCount(interior: geometry.Rect) usize {
         const area: usize = @as(usize, interior.w) * @as(usize, interior.h);
         if (area == 0) return 0;
         const scaled = @round(@as(f64, @floatFromInt(area)) * density);
@@ -114,7 +116,7 @@ pub const Field = struct {
     pub fn reset(
         self: *Field,
         active_season: season.Season,
-        interior: view.Rect,
+        interior: geometry.Rect,
         rng: std.Random,
     ) void {
         self.active_season = active_season;
@@ -190,7 +192,7 @@ pub fn shouldStep(state: timer.State, motion_enabled: bool, terminal_focused: bo
 
 /// Filters a particle through the timer card geometry so particles only draw
 /// inside `card.particle_area` and never overwrite occupied cells.
-pub fn drawableCell(p: Particle, card: *const view.CardLayout) ?DrawCell {
+pub fn drawableCell(p: Particle, card: *const geometry.CardLayout) ?DrawCell {
     const c = p.cell();
     if (!card.particle_area.contains(c.x, c.y)) return null;
     if (card.isOccupied(c.x, c.y)) return null;
@@ -206,7 +208,7 @@ pub fn drawableCell(p: Particle, card: *const view.CardLayout) ?DrawCell {
 fn spawn(
     p: *Particle,
     active_season: season.Season,
-    interior: view.Rect,
+    interior: geometry.Rect,
     fresh: bool,
     rng: std.Random,
 ) void {
@@ -284,8 +286,8 @@ fn wrapX(x: *f64, x0: *f64, min_x: f64, width: f64) void {
 test "particles stay inside interior and never draw over occupied cells across seasons and seeds" {
     const seasons = std.meta.tags(season.Season);
     const seeds = [_]u64{ 0, 1, 42, 0x6b656c6f, 0xdeadbeef };
-    const cards = [_]view.CardLayout{
-        view.computeCardLayout(.{
+    const cards = [_]geometry.CardLayout{
+        geometry.computeCardLayout(.{
             .term_w = 80,
             .term_h = 24,
             .digits_cols = 19,
@@ -293,7 +295,7 @@ test "particles stay inside interior and never draw over occupied cells across s
             .sub_cols = 34,
             .current_selected = true,
         }),
-        view.computeCardLayout(.{
+        geometry.computeCardLayout(.{
             .term_w = 80,
             .term_h = 24,
             .digits_cols = 0,
@@ -301,7 +303,7 @@ test "particles stay inside interior and never draw over occupied cells across s
             .sub_cols = 20,
             .current_selected = false,
         }),
-        view.computeCardLayout(.{
+        geometry.computeCardLayout(.{
             .term_w = 100,
             .term_h = 30,
             .digits_cols = 27,
@@ -309,7 +311,7 @@ test "particles stay inside interior and never draw over occupied cells across s
             .sub_cols = 38,
             .current_selected = false,
         }),
-        view.computeCardLayout(.{
+        geometry.computeCardLayout(.{
             .term_w = 60,
             .term_h = 20,
             .digits_cols = 19,
@@ -347,7 +349,7 @@ test "particles stay inside interior and never draw over occupied cells across s
 }
 
 test "same seed produces identical particle positions after N steps" {
-    const area: view.Rect = .{ .x = 1, .y = 3, .w = 78, .h = 6 };
+    const area: geometry.Rect = .{ .x = 1, .y = 3, .w = 78, .h = 6 };
     for (std.meta.tags(season.Season)) |s| {
         var prng_a = std.Random.DefaultPrng.init(0x6b656c6f);
         var prng_b = std.Random.DefaultPrng.init(0x6b656c6f);
@@ -388,7 +390,7 @@ test "particle count scales with area and caps at 48" {
 }
 
 test "fireflies drift upward on average and falling seasons drift downward" {
-    const area: view.Rect = .{ .x = 1, .y = 3, .w = 78, .h = 8 };
+    const area: geometry.Rect = .{ .x = 1, .y = 3, .w = 78, .h = 8 };
 
     for (std.meta.tags(season.Season)) |s| {
         var prng = std.Random.DefaultPrng.init(12345);
@@ -463,7 +465,7 @@ test "drawableCell keeps a one-cell margin left and right of title and subtitle"
     const title_cols: u16 = 24;
     const sub_cols: u16 = 18;
     for ([_]bool{ false, true }) |selected| {
-        const card = view.computeCardLayout(.{
+        const card = geometry.computeCardLayout(.{
             .term_w = 80,
             .term_h = 24,
             .digits_cols = 0,

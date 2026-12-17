@@ -1,7 +1,9 @@
 const std = @import("std");
-const bar = @import("bar.zig");
-const store = @import("store.zig");
-const task = @import("task.zig");
+
+const task = @import("../core/task.zig");
+const store = @import("../storage/store.zig");
+
+const bar = @import("display.zig");
 
 const error_prefix = "Kelou: ";
 const error_classes = [_][]const u8{"error"};
@@ -109,7 +111,7 @@ fn expectJson(line: []const u8, text: []const u8, tip: []const u8, cls: []const 
 }
 
 test "bar and waybar format every state, error, and escaped JSON cleanly" {
-    const timer = @import("timer.zig");
+    const timer = @import("../core/timer.zig");
     const t = "Fix nav";
     const f_ms = 18 * timer.ms_per_minute + 42 * timer.ms_per_second;
     const r_ms = 4 * timer.ms_per_minute + 12 * timer.ms_per_second;

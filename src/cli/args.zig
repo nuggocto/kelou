@@ -8,7 +8,7 @@ pub const Command = union(enum) {
     status_watch,
     toggle,
     open,
-    setup_waybar: @import("waybar_setup.zig").Action,
+    setup_waybar: @import("../waybar/setup.zig").Action,
 };
 
 pub const ParseError = error{

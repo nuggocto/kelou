@@ -1,6 +1,6 @@
 const std = @import("std");
 
-// Codepoints matching libvaxis Key constants (verified at comptime in tui.zig).
+// Codepoints matching libvaxis Key constants (verified at comptime in app.zig).
 pub const key_enter: u21 = 0x0D;
 pub const key_escape: u21 = 0x1B;
 pub const key_up: u21 = 57352;

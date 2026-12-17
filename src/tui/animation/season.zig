@@ -1,5 +1,6 @@
 const std = @import("std");
-const localtime = @import("localtime.zig");
+
+const localtime = @import("../../platform/localtime.zig");
 
 pub const Season = enum {
     winter,

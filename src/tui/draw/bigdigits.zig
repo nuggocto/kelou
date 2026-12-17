@@ -1,5 +1,6 @@
 const std = @import("std");
-const timer = @import("timer.zig");
+
+const timer = @import("../../core/timer.zig");
 
 pub const height: usize = 3;
 pub const digit_width: usize = 3;

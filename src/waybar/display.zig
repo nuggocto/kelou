@@ -1,6 +1,7 @@
 const std = @import("std");
-const task = @import("task.zig");
-const timer_mod = @import("timer.zig");
+
+const task = @import("../core/task.zig");
+const timer_mod = @import("../core/timer.zig");
 
 const State = timer_mod.State;
 

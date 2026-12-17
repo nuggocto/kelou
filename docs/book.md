@@ -32,7 +32,7 @@ mise run test
 
 `mise run build` writes `kelou` to `zig-out/bin/kelou`. `mise run test` runs the
 unit and CLI test suites in both `debug` and `safe` optimize modes, including
-`src/tui.zig` (`AppState` driven against a temporary directory and SQLite
+`src/tui/app.zig` (`AppState` driven against a temporary directory and SQLite
 database without a terminal, registered in `src/main.zig`). Use
 `mise run release` to build a stripped `safe` binary (`-Dstrip=false` keeps
 debug info), `mise run install` to install `kelou` into `~/.local/bin`, and
@@ -54,9 +54,46 @@ from `--system` stay valid when running `uucode_generate`. See
 `docs/decisions/0004-release-binary-and-aur-bin.md` for the tradeoffs behind
 shipping a prebuilt binary and `kelou-bin`.
 
+## Finding your way around the code
+
+Start at [main.zig](../src/main.zig). It dispatches the command parsed in
+[cli/args.zig](../src/cli/args.zig). The source tree follows the work each
+part of Kelou does.
+
+| Under `src/` | Where to look |
+| --- | --- |
+| `core/` | Timer arithmetic, task validation and the transition table |
+| `storage/` | SQLite bindings, queries, migrations and database file identity |
+| `platform/` | Clocks, local calendar conversion and XDG paths |
+| `cli/` | Arguments, one-shot status, toggle and the terminal launcher |
+| `waybar/` | Status text shared with the CLI, JSON, polling and badge setup |
+| `tui/` | Terminal loop, application state, key handling, settings, quotes and editor |
+| `tui/view/` | Screen model, layout, hint wrapping, formatting and selection |
+| `tui/draw/` | Frame storage and libvaxis drawing for each screen |
+| `tui/animation/` | Heron frames, particle movement and seasons |
+
+To follow a Space press, start in [tui/keymap.zig](../src/tui/keymap.zig).
+[AppState](../src/tui/app.zig) passes `.space` to
+[Store.apply](../src/storage/store.zig). The store acquires the write lock,
+loads the snapshot and samples the clock. Only then does
+[transition.decide](../src/core/transition.zig) choose between starting,
+pausing and resuming focus. After a change, the app reloads the lists and
+[drawAndRender](../src/tui/draw/frame.zig) draws the next frame.
+
+The terminal loop supplies the clock and calendar. Tests can advance the
+clock through midnight without waiting. The app owns the loaded rows and
+selection. The renderer owns the palette, frame arena, reusable drawing rows
+and animation state. See [decision 0006](decisions/0006-terminal-modules.md).
+
+Unit tests live with the code they exercise. Register modules with tests in
+the `test` block in [main.zig](../src/main.zig). The integration test root
+[cli_test.zig](../tests/cli_test.zig) imports [terminal](../tests/tui_test.zig)
+and [Waybar](../tests/waybar_test.zig) cases. The binary path comes from the
+build, and [pty.zig](../tests/pty.zig) runs terminal sessions in isolation.
+
 ## Timer core
 
-`src/timer.zig`, `src/transition.zig`, and `src/bar.zig` hold the timer state
+`src/core/timer.zig`, `src/core/transition.zig`, and `src/waybar/display.zig` hold the timer state
 machine, countdown arithmetic, and bar text formatting as pure code. None of
 them touch files, SQLite, the terminal, or the system clock. Every function
 that needs the current time takes `now_ms` (UTC Unix epoch milliseconds) as an
@@ -69,7 +106,7 @@ with the remaining milliseconds; resuming sets a new deadline from that saved
 value. Because the deadline is a wall-clock timestamp, time spent suspended or
 powered off still counts and no background daemon is needed.
 
-Local calendar days (`src/localtime.zig`) sit behind an injectable `LocalTime`
+Local calendar days (`src/platform/localtime.zig`) sit behind an injectable `LocalTime`
 interface. `LocalTime.system` converts UTC epoch milliseconds with libc
 `localtime_r` and computes the day number from the resulting local year, month,
 and day rather than dividing Unix seconds by `86400` (which uses UTC). Local
@@ -99,13 +136,13 @@ reaches its deadline, and each action checks that inside its transaction.
 
 ## Storage
 
-`src/sqlite.zig` holds hand-written `extern "c"` declarations for the 15
+`src/storage/sqlite.zig` holds hand-written `extern "c"` declarations for the 15
 SQLite functions Kelou calls, linked against the system `libsqlite3`. Keeping
 the declarations in one file avoids fetching `translate-c` for offline Arch and
 Nix builds, and the adapter tests call every declared function to catch ABI
 mismatches.
 
-`src/store.zig` manages schema version 3 across three tables: `tasks` (id,
+`src/storage/store.zig` manages schema version 3 across three tables: `tasks` (id,
 byte-bounded UTF-8 title, `created_at_ms`, and nullable positive
 `completed_at_ms`), `notes` (`task_id` with `ON DELETE CASCADE`, 1 to 4096 byte
 UTF-8 body, `created_at_ms`, and `updated_at_ms`), and a single-row `state`
@@ -203,8 +240,8 @@ relative. Only the TUI (`kelou`) creates the directory and database file.
 
 ## Waybar watcher
 
-`kelou status --waybar --watch` (`src/watch.zig`, `src/watch_linux.zig`, and
-`src/waybar.zig`) streams one line of Waybar JSON whenever the displayed state
+`kelou status --waybar --watch` (`src/waybar/watch.zig`, `src/waybar/watch_linux.zig`, and
+`src/waybar/json.zig`) streams one line of Waybar JSON whenever the displayed state
 changes. It uses fixed buffers, allocates nothing per tick, and keeps one
 `SQLITE_OPEN_READONLY` connection without holding a read transaction between
 wake-ups. See `docs/decisions/0003-poll-instead-of-inotify.md`.
@@ -286,8 +323,8 @@ the latest note, which renders as a line break on both Waybar and Omarchy Shell.
 
 ## TUI
 
-Running `kelou` opens the terminal interface built on `libvaxis` (`src/tui.zig`,
-`src/keymap.zig`, and `src/view.zig`). The TUI is the only command that creates
+Running `kelou` opens the terminal interface built on `libvaxis` (`src/tui/run.zig`,
+`src/tui/keymap.zig`, and `src/tui/app.zig`). The TUI is the only command that creates
 the data directory (`$XDG_DATA_HOME/kelou` or `~/.local/share/kelou`) and the
 SQLite database. It creates the `kelou` directory with mode `0700` (and tightens
 any existing group/other bits on startup without touching parent directories) so
@@ -325,7 +362,7 @@ you type):
 - `q` or `Ctrl-C`: quit
 
 The footer key hints wrap into fixed-capacity rows via pure functions in
-`src/view.zig` (`fitMainHints`, `fitNotesHints`, `fitHistoryHints`) without
+`src/tui/view/hints.zig` (`fitMainHints`, `fitNotesHints`, `fitHistoryHints`) without
 dropping any hint. Keys draw bold and labels dim, separated by three spaces. On
 the main screen, Group A puts state-accurate timer keys (`Space/p pause` and
 `s stop` during running focus; `Space/p resume` and `s stop` during paused
@@ -343,7 +380,7 @@ that mode's keys (`fitTitleInputHints`, `fitSettingsHints`,
 `fitConfirmDeleteHints`) and inline `Ctrl-C quit`, with no hint line under the
 form.
 
-The main screen picks between two layouts via `view.chooseLayout`:
+The main screen picks between two layouts via `geometry.chooseLayout`:
 
 - **Full layout (60+ columns and 20+ rows).** Content is capped at 84 columns
   and centred. Row 0 shows `kelou` on the left and the local date on the right
@@ -351,25 +388,25 @@ The main screen picks between two layouts via `view.chooseLayout`:
   timer card (`╭╮╰╯─│`, 7 interior rows or 9 at 28+ terminal rows) whose border
   and title take the state colour (`Ready`, `Focus`, `Break`, `Paused`,
   `Time's up`, or `Break over`). Running intervals append ` · until HH:MM`
-  (24-hour local time via `view.formatUntilSuffix`) in the state colour without
+  (24-hour local time via `formatting.formatUntilSuffix`) in the state colour without
   bold when the top border can fit it. When active or expired,
-  `src/bigdigits.zig` renders the exact string from `timer.formatRemaining`
+  `src/tui/draw/bigdigits.zig` renders the exact string from `timer.formatRemaining`
   (including `H:MM:SS` and `00:00`) in three-row heavy box-drawing glyphs beside
   the bold Current title and dim latest note (or the magenta prompt on expiry).
-  The bottom interior row holds the drop progress bar (`view.computeDropsLayout`
+  The bottom interior row holds the drop progress bar (`geometry.computeDropsLayout`
   and `drawDropsBar`): one drop per minute (or the smallest step in 2, 3, 5, 10,
   15, or 30 minutes that fits), grouped in fives and aligned with the digits and
   `Ready` hint, with `●` for spent drops, `○` for the current drop (pulsing
   `●`/`○` every 500 ms while running, motion is on, and the terminal is
   focused), dim `·` for upcoming drops, and all `●` on expiry. `Ready` shows the
   title, note, and a dim duration hint instead of digits.
-  `view.computeCardLayout` computes the card interior and occupied-cell
+  `geometry.computeCardLayout` computes the card interior and occupied-cell
   rectangles in one place. Below the card, bold **Todo** and **Done today**
   headings show dim counts, indented items with `▌` on the selected row and dim
   green `✓` on completed tasks, and a centred dim-italic daily quote above the
   footer. When the quote is drawn and 8 rows fit between the card bottom and two
-  rows above the quote, `src/heron.zig` draws the 23×8 quadrant-block heron and
-  water bowl (`view.computeStageRect`): centred when no lists draw, or
+  rows above the quote, `src/tui/animation/heron.zig` draws the 23×8 quadrant-block heron and
+  water bowl (`geometry.computeStageRect`): centred when no lists draw, or
   right-aligned with a 2-column margin when lists draw, narrowing list text to
   end at least 2 columns before the stage and hiding the stage if lists would
   have fewer than 24 columns. The heron hides in compact layout, subviews, and
@@ -385,19 +422,19 @@ that task disappears). The timer card title and note, the compact `Current` and
 `Last note` rows, Todo, Done today, History rows, and note lines (before their
 timestamp) all cut to fit on a grapheme boundary and end with `…` through
 `truncateWithEllipsis` into the per-frame render arena. Text that fits stays
-unchanged. `src/season.zig` computes the calendar season (`winter`, `spring`,
+unchanged. `src/tui/animation/season.zig` computes the calendar season (`winter`, `spring`,
 `summer`, `autumn`) from the local month via `localtime.LocalTime` and the
 `southern_seasons` setting, shifting Northern seasons by six months when
-`Southern` is selected. `src/particles.zig` runs the seasonal particle field in
+`Southern` is selected. `src/tui/animation/particles.zig` runs the seasonal particle field in
 a fixed 48-slot array with no heap allocation, seeded once at startup from the
 clock. Particles scale to about 5.5% of the card interior above the drop bar
 (capped at 48), step on the existing 250 ms TUI tick, and filter through
 `particles.drawableCell` against `CardLayout.occupied` so they never cover
-digits, titles, notes, hints, or drops. `src/heron.zig` bakes its 46×16 sprite
+digits, titles, notes, hints, or drops. `src/tui/animation/heron.zig` bakes its 46×16 sprite
 frames into 23×8 quadrant-block grids at compile time. Each cell stores the
 quadrant mask and colour in one byte and looks up its glyph when drawn.
 Each timer state maps to a scene (`focus`, `rest`, `paused`, `idle`, `expired`).
-While motion is on and the terminal is focused, `AppState.syncAnim` advances
+While motion is on and the terminal is focused, `Renderer.syncAnim` advances
 a shared counter every 250 ms. The counter drives the heron and drop pulse
 and resets on scene changes. The TUI enables DEC private mode 1004 (`\x1b[?1004h`)
 for `focus_in`/`focus_out` events without enabling mouse tracking, and disables
@@ -412,14 +449,14 @@ characters under `NO_COLOR`. See
 History (`h`) opens with a dim `kelou › History` breadcrumb on row 0 aligned
 with the main header. It loads up to 300 tasks completed before local midnight
 (`Store.listCompletedBetween(0, todayStart, 300)`) into its own per-reload
-arena and groups them by local day in `src/view.zig` (newest day first, with
+arena and groups them by local day in `src/tui/view/formatting.zig` (newest day first, with
 `Yesterday` for the local day before today and `Fri 27 Nov` for earlier dates,
 adding the year for other years). Each task row starts with `✓ ` styled like
 Done today. When the limit is reached, it displays `Showing the latest 300`.
 Pressing `Enter` reopens the selected task via `Store.reopenTask` so it returns
 to Todo.
 
-The daily quote (`src/quotes.zig`) is read only from the user's
+The daily quote (`src/tui/quotes.zig`) is read only from the user's
 `$XDG_CONFIG_HOME/kelou/quotes.txt` (default `~/.config/kelou/quotes.txt`,
 resolved by `paths.quotesPath`). Kelou ships no built-in list and never creates
 the file. On TUI start and on local midnight reloads, it reads at most 64 KiB
@@ -445,7 +482,7 @@ the list, Kelou cancels any pending deletion. A failed reload cancels pending
 task and note deletions because the error replaces the confirmation prompt.
 Each note's first line
 shows a right-aligned dim timestamp formatted from `updated_at_ms` by
-`view.formatNoteTimestamp` (`today 14:02`, `yesterday 09:10`,
+`formatting.formatNoteTimestamp` (`today 14:02`, `yesterday 09:10`,
 `Thu 4 Dec 09:15`, or `Thu 4 Dec 2025 09:15` for other years), omitted on narrow
 rows that cannot fit the timestamp plus 10 columns of text. Adding or editing a
 note writes to a `0600` temp file in
@@ -467,7 +504,7 @@ Because `libvaxis`'s event loop owns terminal reads, the TUI spawns one helper
 thread that polls an `eventfd` with a 250 ms timeout and posts `.tick` and
 `.quit` events into the `libvaxis` loop; shutdown wakes and joins it before
 exit. On each `.tick`, the main loop checks the database file's device and inode
-with `watch_linux.statDatabase` — reopening the store, cancelling any pending
+with `database_file.statDatabase` — reopening the store, cancelling any pending
 form or sub-view, and showing `Database changed on disk; reloaded` if the file
 was replaced or removed — then checks `PRAGMA data_version` and the local day
 number. A write from another process or a change of day triggers a reload and
